@@ -1492,71 +1492,6 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 ],
             ),
         );
-        let clone = self.llvm.add_function(
-            &symbol(actor.id, "state_clone"),
-            ptr.fn_type(&[ptr.into()], false),
-            Some(Linkage::Internal),
-        );
-        builder.position_at_end(self.ctx.append_basic_block(clone, "entry"));
-        if let Some(action) = recipe.clone {
-            let values = ValueEmitter {
-                module: self.module,
-                target_data: self.target_data,
-                ctx: self.ctx,
-                llvm: &self.llvm,
-                builder: &builder,
-                value: clone,
-                fault_sink: None,
-                node_walk: None,
-            };
-            let loaded = values.load_value(
-                clone.get_first_param().unwrap().into_pointer_value(),
-                layout,
-                "actor.state",
-            )?;
-            let failure = if values.calls_clone(action) {
-                let status = builder
-                    .build_alloca(self.ctx.i32_type(), "clone.failure.status")
-                    .llvm_ctx("allocate actor snapshot status")?;
-                let entry = builder.get_insert_block().expect("actor snapshot entry");
-                let block = self.ctx.append_basic_block(clone, "clone.failed");
-                builder.position_at_end(block);
-                builder
-                    .build_return(Some(&ptr.const_null()))
-                    .llvm_ctx("refuse an actor snapshot whose copy failed")?;
-                builder.position_at_end(entry);
-                Some(value_emitter::CloneFailure { status, block })
-            } else {
-                None
-            };
-            let copied = values.clone_with_failure(loaded, layout, action, failure)?;
-            let allocation = allocate(
-                self.ctx,
-                self.target_data,
-                &self.llvm,
-                &builder,
-                state_allocation_size(layout, self.module.actor_state_flag_count(actor))?,
-            )?;
-            values.store_value(allocation, layout, copied)?;
-            for index in 0..actor.fields.len() {
-                if !self.module.managed_types[&actor.fields[index].ty].tracks_occupancy() {
-                    continue;
-                }
-                let index = u32::try_from(index)
-                    .map_err(|_| CodegenError::FailClosed("actor field exceeds u32".into()))?;
-                let flag = state_field_initialized(self.ctx, &builder, allocation, layout, index)?;
-                builder
-                    .build_store(flag, self.ctx.bool_type().const_int(1, false))
-                    .llvm_ctx("initialize actor snapshot field")?;
-            }
-            builder
-                .build_return(Some(&allocation))
-                .llvm_ctx("return actor state snapshot")?;
-        } else {
-            builder
-                .build_return(Some(&ptr.const_null()))
-                .llvm_ctx("refuse copying non-copyable actor state")?;
-        }
         Ok(())
     }
 
@@ -3185,7 +3120,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     size_ty.const_int(allocation_size, false).into(),
                     callback("dispatch")?.into(),
                     callback("state_drop")?.into(),
-                    callback("state_clone")?.into(),
                     stop_release.into(),
                     capacity.into(),
                     waiters.into(),

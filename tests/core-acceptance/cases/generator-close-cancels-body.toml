@@ -1,0 +1,17 @@
+[[case]]
+id = "generator-close-cancels-body"
+intent = "Closing a generator cancels its body above a scope whose own deadline has passed."
+source = "cases/generator-close-cancels-body.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = """
+1
+-1
+drop
+closed
+end
+"""
+exit = 0

@@ -480,6 +480,8 @@ impl Forest {
         let Some(node) = self.nodes.get_mut(&node) else {
             return false;
         };
+        // With the last restart spent, other roles may not return.
+        self.all_changed |= restarts + 1 >= node.intensity;
         if !room && node.refused.is_none() {
             node.refused = role.map(|role| (role, restarts));
         }
@@ -749,7 +751,7 @@ impl Forest {
         }
         if !self.recoveries.contains(id) {
             if let Built::Up(occupant) = built {
-                self.discard(occupant);
+                self.discard(node, occupant);
             }
             if let Some(fault) = fault {
                 self.dispose(fault, Answer::Restart);

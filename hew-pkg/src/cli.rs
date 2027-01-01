@@ -1550,7 +1550,7 @@ fn fetch_locked_packages(
     sources: &resolver::RegistrySources,
     allow_unsigned: bool,
 ) -> Result<(), Failure> {
-    let mut missing = Vec::new();
+    let mut online = OnlinePackages::new(registry, sources, allow_unsigned);
     for entry in lockfile.packages.iter().filter(|e| e.source == "registry") {
         let Some(registry_id) = entry.registry.as_deref() else {
             continue;
@@ -1582,23 +1582,10 @@ fn fetch_locked_packages(
             }
             selector
         };
-        missing.push(resolver::UnresolvedDep {
-            package: entry.name.clone(),
-            requirements: vec![entry.version.clone()],
-            registry: registry_id.to_string(),
-            registry_selector,
-        });
+        online.published(registry_id, registry_selector.as_deref(), &entry.name)?;
+        online.fetch(registry_id, &entry.name, &entry.version)?;
     }
-    if missing.is_empty() {
-        return Ok(());
-    }
-    fetch_packages(
-        &missing,
-        registry,
-        &mut BTreeMap::new(),
-        Select::Pinned,
-        allow_unsigned,
-    )
+    Ok(())
 }
 
 /// Name the cause when the package cache cannot supply a locked package that
@@ -1753,9 +1740,7 @@ pub(crate) fn install_dependencies(
         BTreeMap::new()
     };
     let offline_paths = pinned_registry_paths(&offline_registry);
-    let mut confirmed_registry =
-        BTreeMap::<(String, String, String), VerifiedRegistryPackage>::new();
-    let mut fetch_progress = FetchProgress::default();
+    let mut online = OnlinePackages::new(registry, registry_sources, mode.allow_unsigned);
     let resolved = if let Some(lockfile) = &locked_lockfile {
         resolve_locked_graph(
             root,
@@ -1767,51 +1752,31 @@ pub(crate) fn install_dependencies(
         )
         .map_err(String::from)?
     } else {
-        let mut resolved = loop {
-            let pinned_paths = if mode.offline {
-                offline_paths.clone()
-            } else {
-                pinned_registry_paths(&confirmed_registry)
-            };
-            match resolver::resolve_all_pinned_with_sources(
+        let resolved = if mode.offline {
+            resolver::resolve_all_pinned_with_sources(
                 m,
                 root,
                 registry,
                 registry_sources,
-                &pinned_paths,
-            ) {
-                Ok(resolved) => break resolved,
-                Err(resolver::ResolveError::UnresolvableDeps { failures }) if mode.offline => {
-                    return Err(unresolved_message(
-                        "offline cache could not resolve:",
-                        &failures,
-                        registry,
-                    )
-                    .into());
-                }
-                Err(resolver::ResolveError::UnresolvableDeps { failures }) => {
-                    fetch_progress.begin_round(&failures)?;
-                    let confirmed_before = confirmed_registry.len();
-                    fetch_packages(
-                        &failures,
-                        registry,
-                        &mut confirmed_registry,
-                        Select::Best(registry_sources),
-                        mode.allow_unsigned,
-                    )?;
-                    if confirmed_registry.len() <= confirmed_before {
-                        return Err("registry fetch completed without making progress"
-                            .to_string()
-                            .into());
-                    }
-                }
-                Err(e) => return Err(e.to_string().into()),
-            }
+                &offline_paths,
+            )
+        } else {
+            resolver::resolve_from(m, root, registry_sources, &mut online)
         };
+        let mut resolved = resolved.map_err(|error| match error {
+            resolver::ResolveError::Registry(failure) => *failure,
+            resolver::ResolveError::UnresolvableDeps { failures } if mode.offline => {
+                unresolved_message("offline cache could not resolve:", &failures, registry).into()
+            }
+            resolver::ResolveError::UnresolvableDeps { failures } => {
+                online.no_matching_version(&failures).into()
+            }
+            error => error.to_string().into(),
+        })?;
         mark_local_publications(&mut resolved, |identity| {
             offline_registry
                 .get(identity)
-                .or_else(|| confirmed_registry.get(identity))
+                .or_else(|| online.fetched.get(identity))
                 .map(VerifiedRegistryPackage::path)
         })?;
         resolved
@@ -1870,7 +1835,8 @@ pub(crate) fn install_dependencies(
                         Some(pinned.checksum.clone()),
                     )
                 } else {
-                    let pinned = confirmed_registry
+                    let pinned = online
+                        .fetched
                         .get(&(registry_id.clone(), name.clone(), version.clone()))
                         .expect("online registry resolution must retain its verified path");
                     (
@@ -2446,15 +2412,17 @@ fn validate_locked_resolution(
     Ok(())
 }
 
-/// Which published version [`fetch_packages`] takes.
-#[derive(Debug, Clone, Copy)]
-enum Select<'a> {
-    /// The version that these sources keep, or the highest one, that every
-    /// requirement admits.
-    Best(&'a resolver::RegistrySources),
-    /// The one version named by the requirement, as a lock pins it. A version
-    /// yanked since then stays installable.
-    Pinned,
+/// The packages of the configured registries, each fetched when the graph first
+/// needs it.
+struct OnlinePackages<'a> {
+    registry: &'a registry::Registry,
+    sources: &'a resolver::RegistrySources,
+    allow_unsigned: bool,
+    /// What a registry published of a package, by registry and name.
+    published: BTreeMap<(String, String), (client::RegistryClient, Vec<index::IndexEntry>)>,
+    /// The packages in the cache that the registry confirmed in this install,
+    /// by registry, name and version.
+    fetched: BTreeMap<(String, String, String), VerifiedRegistryPackage>,
 }
 
 /// The failure to report when a registry does not answer for `name`, with what
@@ -2492,96 +2460,131 @@ fn unreachable_registry(
     .help(help)
 }
 
-/// Fetch the packages in `failures` from the registry: query its versions,
-/// select one, download it and unpack it into the package cache.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one fetch, from the resolved version to the checked archive"
-)]
-fn fetch_packages(
-    failures: &[resolver::UnresolvedDep],
-    registry: &registry::Registry,
-    confirmed_registry: &mut BTreeMap<(String, String, String), VerifiedRegistryPackage>,
-    select: Select<'_>,
-    allow_unsigned: bool,
-) -> Result<(), Failure> {
-    for failure in failures {
-        let api_client = make_client(failure.registry_selector.as_deref());
-        if api_client.registry_identity() != failure.registry {
-            return Err(format!(
-                "registry client identity mismatch for `{}`: resolver selected `{}`, client uses `{}`",
-                failure.package,
-                failure.registry,
-                api_client.registry_identity()
-            ).into());
+impl<'a> OnlinePackages<'a> {
+    fn new(
+        registry: &'a registry::Registry,
+        sources: &'a resolver::RegistrySources,
+        allow_unsigned: bool,
+    ) -> Self {
+        Self {
+            registry,
+            sources,
+            allow_unsigned,
+            published: BTreeMap::new(),
+            fetched: BTreeMap::new(),
         }
-        let registry_id = &failure.registry;
-        let name = &failure.package;
-        let requirements = &failure.requirements;
-        let requirement_summary = requirements.join(", ");
+    }
 
-        hew_compile::err!("Fetching {name} from registry... ");
-
-        // The registry is authoritative in online mode. A failed request must
-        // never admit an unconfirmed cache entry.
-        let entries = match api_client.get_package(name) {
-            Ok(entries) => entries,
-            Err(api_err) => {
-                hew_compile::errln!("failed");
-                if client::RegistryClient::is_retriable(&api_err) {
-                    return Err(unreachable_registry(&api_client, registry, name, &api_err));
+    /// Ask the registry once for the versions of `name`.
+    fn published(
+        &mut self,
+        registry_id: &str,
+        selector: Option<&str>,
+        name: &str,
+    ) -> Result<&[index::IndexEntry], Failure> {
+        let key = (registry_id.to_owned(), name.to_owned());
+        if !self.published.contains_key(&key) {
+            let client = make_client(selector);
+            if client.registry_identity() != registry_id {
+                return Err(format!(
+                    "registry client identity mismatch for `{name}`: resolver selected `{registry_id}`, client uses `{}`",
+                    client.registry_identity()
+                )
+                .into());
+            }
+            // The registry is authoritative in online mode. A failed request
+            // must never admit an unconfirmed cache entry.
+            let entries = client.get_package(name).map_err(|error| {
+                if client::RegistryClient::is_retriable(&error) {
+                    return unreachable_registry(&client, self.registry, name, &error);
                 }
-                let cache_path = registry.source_root(registry_id).join(name);
-                return Err(Failure::new(Kind::from(&api_err), format!(
-                    "registry request failed for package `{name}` version `{requirement_summary}` at `{}`: {api_err}; cached package path `{}` was not used (rerun with `hew pkg install --offline` to use cached packages)",
-                    api_client.package_url(name),
-                    cache_path.display()
-                )));
-            }
-        };
+                Failure::new(
+                    Kind::from(&error),
+                    format!(
+                        "registry request failed for package `{name}` at `{}`: {error}; cached package path `{}` was not used (rerun with `hew pkg install --offline` to use cached packages)",
+                        client.package_url(name),
+                        self.registry.source_root(registry_id).join(name).display()
+                    ),
+                )
+            })?;
+            self.published.insert(key.clone(), (client, entries));
+        }
+        Ok(&self.published[&key].1)
+    }
 
-        let selected = match select {
-            Select::Best(sources) => {
-                sources.select_entry(registry_id, name, &entries, requirements)
-            }
-            Select::Pinned => Ok(resolver::entry_for_version(&entries, &requirements[0])),
+    fn no_matching_version(&self, failures: &[resolver::UnresolvedDep]) -> String {
+        let messages: Vec<_> = failures
+            .iter()
+            .map(|failure| {
+                let key = (failure.registry.clone(), failure.package.clone());
+                let url = self.published.get(&key).map_or_else(
+                    || failure.registry.clone(),
+                    |(client, _)| client.package_url(&failure.package),
+                );
+                format!(
+                    "registry `{url}` has no version of package `{}` matching [{}]; cached package path `{}` was not used",
+                    failure.package,
+                    failure.requirements.join(", "),
+                    self.registry
+                        .source_root(&failure.registry)
+                        .join(&failure.package)
+                        .display()
+                )
+            })
+            .collect();
+        messages.join("\n")
+    }
+
+    /// The directory of `name@version`, after downloading it into the package
+    /// cache unless the registry confirms the copy there. Its registry must
+    /// have been asked for the versions first.
+    fn fetch(&mut self, registry_id: &str, name: &str, version: &str) -> Result<&Path, Failure> {
+        let key = (registry_id.to_owned(), name.to_owned(), version.to_owned());
+        if !self.fetched.contains_key(&key) {
+            let package = self.download(registry_id, name, version)?;
+            self.fetched.insert(key.clone(), package);
+        }
+        Ok(self.fetched[&key].path())
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fetch, from the published version to the checked archive"
+    )]
+    fn download(
+        &self,
+        registry_id: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<VerifiedRegistryPackage, Failure> {
+        let (client, entries) = &self.published[&(registry_id.to_owned(), name.to_owned())];
+        let Some(resolved) = resolver::entry_for_version(entries, version) else {
+            return Err(self
+                .no_matching_version(&[resolver::UnresolvedDep {
+                    package: name.to_owned(),
+                    requirements: vec![version.to_owned()],
+                    registry: registry_id.to_owned(),
+                    registry_selector: None,
+                }])
+                .into());
         };
-        let matched = match selected {
-            Ok(result) => result,
-            Err(e) => {
-                hew_compile::errln!("failed");
-                return Err(e.to_string().into());
-            }
-        };
-        let Some(resolved) = matched else {
-            hew_compile::errln!("no matching version");
-            return Err(format!(
-                "registry `{}` has no version of package `{name}` matching [{requirement_summary}]; cached package path `{}` was not used",
-                api_client.package_url(name),
-                registry.source_root(registry_id).join(name).display()
-            ).into());
-        };
-        let version = &resolved.version;
 
         validate_registry_identity(name, version)?;
         let registry_key =
-            crate::trust::verify_source(&api_client, name, &resolved, allow_unsigned)?;
-        if let Some(verified) = registry.verified_online_cache_entry(
+            crate::trust::verify_source(client, name, &resolved, self.allow_unsigned)?;
+        hew_compile::err!("Fetching {name}@{version} from registry... ");
+        if let Some(verified) = self.registry.verified_online_cache_entry(
             registry_id,
             name,
             version,
             &resolved.checksum,
-            api_client.signing_keys(),
+            client.signing_keys(),
         )? {
-            confirmed_registry.insert(
-                (registry_id.clone(), name.clone(), version.clone()),
-                VerifiedRegistryPackage {
-                    pinned: verified.pin,
-                    checksum: verified.tree_checksum,
-                },
-            );
-            hew_compile::errln!("confirmed cached {name}@{version}");
-            continue;
+            hew_compile::errln!("confirmed cached");
+            return Ok(VerifiedRegistryPackage {
+                pinned: verified.pin,
+                checksum: verified.tree_checksum,
+            });
         }
 
         let Some(ref dl_url) = resolved.dl else {
@@ -2592,12 +2595,12 @@ fn fetch_packages(
             .into());
         };
 
-        let tarball_data = match api_client.download_package_tarball(name, version, dl_url) {
+        let tarball_data = match client.download_package_tarball(name, version, dl_url) {
             Ok(data) => data,
             Err(e) => {
                 hew_compile::errln!("download failed");
                 if client::RegistryClient::is_retriable(&e) {
-                    return Err(unreachable_registry(&api_client, registry, name, &e));
+                    return Err(unreachable_registry(client, self.registry, name, &e));
                 }
                 return Err(Failure::new(
                     Kind::from(&e),
@@ -2617,7 +2620,7 @@ fn fetch_packages(
 
         validate_downloaded_registry_manifest(&tarball_data, name)?;
 
-        let lock_dir = registry.source_root(registry_id).join(".locks");
+        let lock_dir = self.registry.source_root(registry_id).join(".locks");
         std::fs::create_dir_all(&lock_dir).map_err(|error| {
             format!(
                 "could not create package cache lock directory {}: {error}",
@@ -2650,25 +2653,21 @@ fn fetch_packages(
                 }
             }
         }
-        if let Some(verified) = registry.verified_online_cache_entry(
+        if let Some(verified) = self.registry.verified_online_cache_entry(
             registry_id,
             name,
             version,
             &resolved.checksum,
-            api_client.signing_keys(),
+            client.signing_keys(),
         )? {
-            confirmed_registry.insert(
-                (registry_id.clone(), name.clone(), version.clone()),
-                VerifiedRegistryPackage {
-                    pinned: verified.pin,
-                    checksum: verified.tree_checksum,
-                },
-            );
-            hew_compile::errln!("confirmed cached {name}@{version}");
-            continue;
+            hew_compile::errln!("confirmed cached");
+            return Ok(VerifiedRegistryPackage {
+                pinned: verified.pin,
+                checksum: verified.tree_checksum,
+            });
         }
 
-        let target = registry.package_slot_for(registry_id, name, version);
+        let target = self.registry.package_slot_for(registry_id, name, version);
         let staged = crate::atomic_fs::StagedDir::new(&target).map_err(|error| {
             format!(
                 "could not stage cache entry for {name}@{version} at {}: {error}",
@@ -2700,50 +2699,49 @@ fn fetch_packages(
         let tree_checksum = checksum::compute_dir_checksum(pinned.path()).map_err(|error| {
             format!("could not verify published cache entry for {name}@{version}: {error}")
         })?;
-        confirmed_registry.insert(
-            (registry_id.clone(), name.clone(), version.clone()),
-            VerifiedRegistryPackage {
-                pinned,
-                checksum: tree_checksum,
-            },
-        );
-        hew_compile::errln!("{name}@{version}");
+        hew_compile::errln!("ok");
+        Ok(VerifiedRegistryPackage {
+            pinned,
+            checksum: tree_checksum,
+        })
+    }
+}
+
+impl resolver::Packages for OnlinePackages<'_> {
+    fn versions(
+        &mut self,
+        registry: &str,
+        selector: Option<&str>,
+        package: &str,
+    ) -> Result<Vec<resolver::OfferedVersion>, resolver::ResolveError> {
+        let kept = self.sources.kept(registry, package);
+        let entries = self
+            .published(registry, selector, package)
+            .map_err(|failure| resolver::ResolveError::Registry(Box::new(failure)))?;
+        Ok(entries
+            .iter()
+            .filter_map(|entry| {
+                let version = semver::Version::parse(&entry.vers).ok()?;
+                // The version to keep stays available after it was yanked.
+                (!entry.yanked.is_yanked() || kept == Some(&version)).then(|| {
+                    resolver::OfferedVersion {
+                        version,
+                        hew: entry.hew.clone(),
+                    }
+                })
+            })
+            .collect())
     }
 
-    Ok(())
-}
-
-const MAX_FETCH_ROUNDS: usize = 1024;
-
-#[derive(Debug, Default)]
-struct FetchProgress {
-    rounds: usize,
-    previous_failures: Option<Vec<(String, String, Vec<String>)>>,
-}
-
-impl FetchProgress {
-    fn begin_round(&mut self, failures: &[resolver::UnresolvedDep]) -> Result<(), String> {
-        if self.rounds >= MAX_FETCH_ROUNDS {
-            return Err(format!(
-                "registry fetch exceeded the finite limit of {MAX_FETCH_ROUNDS} rounds"
-            ));
-        }
-        let signature = failures
-            .iter()
-            .map(|failure| {
-                (
-                    failure.registry.clone(),
-                    failure.package.clone(),
-                    failure.requirements.clone(),
-                )
-            })
-            .collect::<Vec<_>>();
-        if self.previous_failures.as_ref() == Some(&signature) {
-            return Err("registry fetch repeated without making resolver progress".to_string());
-        }
-        self.previous_failures = Some(signature);
-        self.rounds += 1;
-        Ok(())
+    fn directory(
+        &mut self,
+        registry: &str,
+        package: &str,
+        version: &str,
+    ) -> Result<PathBuf, resolver::ResolveError> {
+        self.fetch(registry, package, version)
+            .map(Path::to_path_buf)
+            .map_err(|failure| resolver::ResolveError::Registry(Box::new(failure)))
     }
 }
 
@@ -4660,23 +4658,6 @@ mod tests {
 
     use super::*;
     use crate::publish::publish_local_package;
-
-    #[test]
-    fn fetch_progress_rejects_repeated_non_progress() {
-        let failures = vec![resolver::UnresolvedDep {
-            package: "foo".to_string(),
-            requirements: vec!["1.0.0".to_string()],
-            registry: config::default_registry_identity(),
-            registry_selector: None,
-        }];
-        let mut progress = FetchProgress::default();
-
-        progress.begin_round(&failures).unwrap();
-        let error = progress.begin_round(&failures).unwrap_err();
-
-        assert!(error.contains("repeated without making resolver progress"));
-        assert_eq!(progress.rounds, 1);
-    }
 
     #[test]
     fn ensure_gitignore_entry_creates_file() {

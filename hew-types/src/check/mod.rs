@@ -3825,17 +3825,18 @@ impl Checker {
         let trait_object_layouts = self.finalize_trait_object_layouts();
         // Also resolve inferred call type args so the enrichment layer can
         // fill in explicit type annotations for the codegen.
-        let mut resolved_call_type_args: HashMap<SpanKey, Vec<Ty>> =
-            std::mem::take(&mut self.call_type_args)
-                .into_iter()
-                .map(|(k, args)| {
-                    let resolved: Vec<Ty> = args
-                        .iter()
-                        .map(|a| self.finalize_type_for_handoff(a))
-                        .collect();
-                    (k, resolved)
-                })
-                .collect();
+        let mut resolved_call_type_args: HashMap<SpanKey, Vec<Ty>> = self
+            .call_type_args
+            .take_rows()
+            .into_iter()
+            .map(|(k, args)| {
+                let resolved: Vec<Ty> = args
+                    .iter()
+                    .map(|a| self.finalize_type_for_handoff(a))
+                    .collect();
+                (k, resolved)
+            })
+            .collect();
         self.report_unsettled_call_type_args(&resolved_call_type_args);
         self.complete_associated_schema_arguments(&mut resolved_call_type_args);
 
@@ -3857,7 +3858,7 @@ impl Checker {
         // before those facts are moved into the checked-program handoff.
         self.report_completion_call_cycles();
         let checked_impl_body_callees = self.checked_impl_body_callees();
-        self.call_type_args = resolved_call_type_args;
+        self.call_type_args = resolved_call_type_args.into();
         self.trait_selection = Some(std::sync::Arc::new(std::sync::Mutex::new(
             self.trait_selection_checker(),
         )));
@@ -3899,10 +3900,12 @@ impl Checker {
         self.mark_unbounded_instantiations();
         let mut suspension_effects = self.finish_suspension_effects(&callable_argument_flows);
         self.finish_actor_callbacks(&mut suspension_effects);
-        let mut resolved_call_type_args = std::mem::take(&mut self.call_type_args);
+        let mut resolved_call_type_args = self.call_type_args.take_rows();
         self.finish_task_lifetimes(&callable_argument_flows);
         self.pending_callable_arguments.clear();
-        let resolved_closure_capture_facts = std::mem::take(&mut self.closure_capture_facts)
+        let resolved_closure_capture_facts = self
+            .closure_capture_facts
+            .take_rows()
             .into_iter()
             .map(|(k, facts)| {
                 let resolved = facts
@@ -4180,7 +4183,7 @@ impl Checker {
             .map(|facts| facts.annotations.clone())
             .unwrap_or_default();
         let saved_module = self.current_module.clone();
-        for (site, (ty, module)) in std::mem::take(&mut self.annotation_types) {
+        for (site, (ty, module)) in self.annotation_types.take_rows() {
             self.current_module = module;
             let ty = self.finalize_type_for_handoff(&ty);
             if let Ok(ty) = ResolvedTy::from_ty(&ty) {
@@ -4194,7 +4197,7 @@ impl Checker {
             .as_ref()
             .map(|facts| facts.bindings.clone())
             .unwrap_or_default();
-        for (binding, (ty, module)) in std::mem::take(&mut self.binding_types) {
+        for (binding, (ty, module)) in self.binding_types.take_rows() {
             self.current_module = module;
             let ty = self.finalize_type_for_handoff(&ty);
             if let Ok(ty) = ResolvedTy::from_ty(&ty) {
@@ -4249,7 +4252,9 @@ impl Checker {
         let shorthand_field_labels = self.scopes.take_shorthand_labels();
         let contexts = self.scopes.contexts().clone();
         let program_accepted = self.errors.is_empty();
-        let for_loop_plans = std::mem::take(&mut self.for_loop_plans)
+        let for_loop_plans = self
+            .for_loop_plans
+            .take_rows()
             .into_iter()
             .map(|(key, mut plan)| {
                 let finalize_call = |call: &mut CheckedForMethod| {
@@ -4370,7 +4375,8 @@ impl Checker {
             expr_types: resolved_expr_types,
             // An alias that owns a `Display` impl keeps its authored head.
             interpolation_display_types: if program_accepted {
-                std::mem::take(&mut self.interpolation_display_types)
+                self.interpolation_display_types
+                    .take_rows()
                     .into_iter()
                     .map(|(key, ty)| (key, self.subst.resolve(&ty).materialize_literal_defaults()))
                     .collect()
@@ -4397,7 +4403,7 @@ impl Checker {
             type_fact_context: type_fact_context.with_defs(std::sync::Arc::clone(&defs)),
             resolved_expr_types: resolved_expr_types_typed,
             generator_views,
-            method_call_receiver_kinds: std::mem::take(&mut self.method_call_receiver_kinds),
+            method_call_receiver_kinds: self.method_call_receiver_kinds.take_rows(),
             trait_qualified_calls: std::mem::take(&mut self.trait_qualified_calls),
             method_call_discharges_receiver: std::mem::take(
                 &mut self.method_call_discharges_receiver,
@@ -4409,8 +4415,8 @@ impl Checker {
             supervisor_child_slots: std::mem::take(&mut self.supervisor_child_slots),
             children_sites: std::mem::take(&mut self.children_sites),
             lowering_facts: resolved_lowering_facts,
-            method_call_rewrites: std::mem::take(&mut self.method_call_rewrites),
-            resolved_calls: std::mem::take(&mut self.resolved_calls),
+            method_call_rewrites: self.method_call_rewrites.take_rows(),
+            resolved_calls: self.resolved_calls.take_rows(),
             import_type_name_aliases: std::mem::take(&mut self.import_type_name_aliases),
             module_import_bindings: std::mem::take(&mut self.module_import_bindings),
             published_bare_const_owners: std::mem::take(&mut self.published_bare_const_owners),
@@ -4432,15 +4438,14 @@ impl Checker {
             yield_ok_coercions: std::mem::take(&mut self.yield_ok_coercions),
             failing_generators: std::mem::take(&mut self.failing_generators),
             result_return_coercions: std::mem::take(&mut self.result_return_coercions),
-            assign_target_kinds: std::mem::take(&mut self.assign_target_kinds),
-            assign_target_shapes: std::mem::take(&mut self.assign_target_shapes),
+            assign_target_kinds: self.assign_target_kinds.take_rows(),
+            assign_target_shapes: self.assign_target_shapes.take_rows(),
             indexed_place_operations: std::mem::take(&mut self.indexed_place_operations),
             errors: {
                 self.settle_errors();
                 std::mem::take(&mut self.errors)
             },
             warnings: std::mem::take(&mut self.warnings),
-            user_clone_record_seeds: std::mem::take(&mut self.user_clone_record_seeds),
             type_defs: resolved_type_defs,
             resolved_type_aliases,
             defs,
@@ -4456,17 +4461,17 @@ impl Checker {
             extern_contracts: std::mem::take(&mut self.extern_table),
             fn_sigs: std::mem::take(&mut self.fn_sigs),
             dispatch,
-            direct_call_targets: std::mem::take(&mut self.direct_call_targets),
+            direct_call_targets: self.direct_call_targets.take_rows(),
             source_function_targets,
             imported_impl_body_facts,
             indirect_call_candidates: std::mem::take(&mut self.indirect_call_candidates),
             callable_argument_flows,
-            generic_trait_call_arguments: std::mem::take(&mut self.generic_trait_call_arguments),
-            callable_formals: std::mem::take(&mut self.callable_formals),
-            aggregate_field_candidates: std::mem::take(&mut self.aggregate_field_candidates),
-            loop_value_candidates: std::mem::take(&mut self.loop_value_candidates),
-            callable_return_candidates: std::mem::take(&mut self.callable_return_candidates),
-            callable_receiver_outputs: std::mem::take(&mut self.callable_receiver_outputs),
+            generic_trait_call_arguments: self.generic_trait_call_arguments.take_rows(),
+            callable_formals: self.callable_formals.take_rows(),
+            aggregate_field_candidates: self.aggregate_field_candidates.take_rows(),
+            loop_value_candidates: self.loop_value_candidates.take_rows(),
+            callable_return_candidates: self.callable_return_candidates.take_rows(),
+            callable_receiver_outputs: self.callable_receiver_outputs.take_rows(),
             trait_method_ids: std::mem::take(&mut self.trait_method_ids),
             trait_defaults,
             consuming_methods: std::mem::take(&mut self.consuming_methods),
@@ -4477,7 +4482,7 @@ impl Checker {
             call_type_args: resolved_call_type_args,
             callable_value_specializations,
             record_init_type_args: resolved_record_init_type_args,
-            stack_hints: std::mem::take(&mut self.stack_hints),
+            stack_hints: self.stack_hints.take_rows(),
             dyn_trait_coercions: std::mem::take(&mut self.dyn_trait_coercions),
             error_conversions: std::mem::take(&mut self.error_conversions),
             dyn_trait_method_calls: std::mem::take(&mut self.dyn_trait_method_calls),
@@ -4514,7 +4519,9 @@ impl Checker {
                 HashMap::default()
             },
             unavailable_default_bodies: std::mem::take(&mut self.unavailable_default_bodies),
-            pattern_resolutions: std::mem::take(&mut self.pending_pattern_resolutions)
+            pattern_resolutions: self
+                .pending_pattern_resolutions
+                .take_rows()
                 .into_iter()
                 .map(|(k, mut arm)| {
                     // Resolve inference variables in every payload binding type.
@@ -4652,6 +4659,48 @@ impl Checker {
             projected.remove(key);
         }
         expr_types.extend(projected);
+    }
+
+    /// A checker to try something on and then drop. Both share the facts of
+    /// what is checked so far: copying them for each try made the cost of a
+    /// call grow with the program before it.
+    pub(super) fn fork(&mut self) -> Self {
+        self.expr_types.freeze();
+        self.expr_type_source_modules.freeze();
+        self.expression_value_candidates.freeze();
+        self.annotation_types.freeze();
+        self.binding_types.freeze();
+        self.pending_callable_arguments.freeze();
+        self.callable_formals.freeze();
+        self.callable_return_candidates.freeze();
+        self.callable_receiver_outputs.freeze();
+        self.direct_call_targets.freeze();
+        self.call_type_args.freeze();
+        self.method_call_receiver_kinds.freeze();
+        self.method_call_rewrites.freeze();
+        self.closure_capture_facts.freeze();
+        self.enclosing_bodies.freeze();
+        self.loop_value_candidates.freeze();
+        self.interpolation_display_types.freeze();
+        self.pending_pattern_resolutions.freeze();
+        self.assign_target_kinds.freeze();
+        self.assign_target_shapes.freeze();
+        self.call_graph.freeze();
+        self.aggregate_field_candidates.freeze();
+        self.generic_trait_call_arguments.freeze();
+        self.resolved_calls.freeze();
+        self.for_loop_plans.freeze();
+        self.generic_fn_instantiation_sites.freeze();
+        self.open_literals.freeze();
+        self.deferred_monomorphic_sites.freeze();
+        self.stack_hints.freeze();
+        self.generic_requirements
+            .values_mut()
+            .for_each(crate::layered::Rows::freeze);
+        self.effect_graph.freeze();
+        self.literal_inference.freeze();
+        self.scopes.freeze_resolutions();
+        self.clone()
     }
 
     /// Restore the checker to the same program-owned state as a fresh instance.

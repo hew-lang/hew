@@ -1275,3 +1275,29 @@ fn a_field_spelled_like_an_exponent_stays_apart_from_an_integer() {
 fn a_trailing_comma_in_type_arguments_adds_no_list_item() {
     assert_faithful("const a: i64 = g(b + c<t,>() //x\n - d);\n");
 }
+
+#[test]
+fn an_open_range_may_end_a_list() {
+    for source in [
+        "const i: c = n { d: .., };\n",
+        "const i: c = n { d: 1.., };\n",
+        "const i: c = [1..,];\n",
+        "const i: c = n { d: .. };\n",
+        "fn f() { match x { 1 => 2.., _ => 3.., } }\n",
+    ] {
+        assert_faithful(source);
+    }
+}
+
+#[test]
+fn attribute_tokens_stay_apart() {
+    for source in [
+        "#[x(p. .)]\ng!()\n",
+        "#[x(p . . .)]\ng!()\n",
+        "#[x(1 . 5)]\ng!()\n",
+        "#[x(a : : b)]\ng!()\n",
+        "#[x(a.b.c, d: 1)]\ng!()\n",
+    ] {
+        assert_faithful(source);
+    }
+}

@@ -141,6 +141,9 @@ pub struct HewCheckedTaskWait {
     task: *mut HewTask,
     wake: Option<Arc<TaskWake>>,
     owns_account_edge: bool,
+    /// The waiting code was cancelled and drains the task. It abandons the
+    /// result, so a completed task is no longer pending for it.
+    cancelled: AtomicBool,
 }
 
 impl Drop for HewCheckedTaskWait {
@@ -346,13 +349,11 @@ pub unsafe extern "C" fn hew_checked_scope_new(
         }),
         cancel_token,
         checked_deadline: ptr::null_mut(),
-        actor_turn: crate::owned_value_budget::transfer::current_binding().map_or(
-            crate::lifetime::live_actors::ActorIncarnation::NONE,
-            |binding| binding.actor_turn,
-        ),
+        actor_turn: crate::owned_value_budget::transfer::current_binding().actor_turn,
         rc_owner: crate::rc::current_allocations(),
         value_owner: crate::owned_value_budget::current_owner(),
         turn_scopes: crate::actor_native::open_turn_scope(),
+        cancelled: AtomicBool::new(false),
     }))
 }
 
@@ -412,7 +413,7 @@ pub unsafe extern "C" fn hew_checked_scope_deadline(scope: *mut HewTaskScope, du
         };
         scope.checked_deadline =
             crate::coro_sleep::hew_coro_sleep_until_new(deadline.raw(), &raw const waker);
-        if crate::coro_sleep::hew_coro_sleep_status(scope.checked_deadline)
+        if crate::coro_sleep::timer_status(scope.checked_deadline)
             != crate::coro_state::CoroStatus::Pending as i32
         {
             // An already expired deadline or unavailable timer must prevent
@@ -876,6 +877,7 @@ impl HewCheckedTaskWait {
             },
             wake,
             owns_account_edge,
+            cancelled: AtomicBool::new(false),
         }
     }
 }
@@ -886,13 +888,20 @@ impl HewCheckedTaskWait {
 #[no_mangle]
 pub unsafe extern "C" fn hew_checked_task_wait_status(wait: *const HewCheckedTaskWait) -> i32 {
     // SAFETY: the live wait retains its task.
-    unsafe { checked((*wait).task) }.lock_or_recover().outcome()
+    let status = unsafe { checked((*wait).task) }.lock_or_recover().outcome();
+    // SAFETY: as above.
+    if unsafe { &*wait }.cancelled.load(Ordering::Relaxed) {
+        return status;
+    }
+    crate::program_end::wait_status(status, PENDING)
 }
 
 /// # Safety
 /// Wait retains a live child. Cancellation still requires a completed drain.
 #[no_mangle]
 pub unsafe extern "C" fn hew_checked_task_wait_cancel(wait: *const HewCheckedTaskWait) {
+    // SAFETY: the wait is live.
+    unsafe { &*wait }.cancelled.store(true, Ordering::Relaxed);
     // SAFETY: the wait retains its task and the task retains its token.
     unsafe { hew_cancel_token_cancel((*(*wait).task).cancel_token, 1) };
 }
@@ -1049,6 +1058,7 @@ pub unsafe extern "C" fn hew_checked_scope_wait_new(
 pub unsafe extern "C" fn hew_checked_scope_cancel(scope: *mut HewTaskScope) {
     // SAFETY: scope owns the cancellation token and tasks retain its ancestry.
     unsafe {
+        (*scope).cancelled.store(true, Ordering::Relaxed);
         let token = (*scope).cancel_token;
         let reason = crate::cancel_token::cancel_token_reason(token);
         let effective_reason = if reason == 0 { 1 } else { reason };
@@ -1124,6 +1134,20 @@ pub unsafe extern "C" fn hew_checked_scope_wait_pending(
 pub unsafe extern "C-unwind" fn hew_checked_scope_wait_status(
     wait: *const HewCheckedScopeWait,
 ) -> i32 {
+    // SAFETY: forwarded from the caller.
+    let status = unsafe { drain_scope(wait) };
+    // A drain that cancelled its scope has seen the cancellation, or reports
+    // the failure it cancelled for.
+    // SAFETY: the wait and its scope remain live.
+    if unsafe { &*(*wait).scope }.cancelled.load(Ordering::Relaxed) {
+        return status;
+    }
+    crate::program_end::wait_status(status, PENDING)
+}
+
+/// # Safety
+/// As [`hew_checked_scope_wait_status`].
+unsafe fn drain_scope(wait: *const HewCheckedScopeWait) -> i32 {
     // A `close` the result drain runs may park the turn through this call.
     let through = crate::turn_poll::ParkThrough::open();
     // SAFETY: caller retains the scope drain and its task references.
@@ -1230,7 +1254,7 @@ unsafe fn collect_scope_fault(
     // Completion is monotonic. Check every child before transferring any owner,
     // so a pending child cannot discard faults already removed from siblings.
     // SAFETY: this poll preserves fault ownership until result cleanup completes.
-    if unsafe { hew_checked_scope_wait_status(wait) } == PENDING {
+    if unsafe { drain_scope(wait) } == PENDING {
         return PENDING;
     }
     let mut body = if join_body {
@@ -1285,7 +1309,16 @@ unsafe fn collect_scope_fault(
     } else {
         std::mem::swap(&mut primary, &mut body);
     }
-    for (_, owner) in failures {
+    // The body and every child acknowledge the scope's own cancellation or
+    // deadline, each in its own time. The first to do so reports it.
+    // SAFETY: the scope is retained by its drain.
+    let ending = unsafe { crate::cancel_token::cancel_token_ending((*wait.scope).cancel_token) };
+    for (_, mut owner) in failures {
+        // SAFETY: the combined owner is live between two children.
+        if unsafe { primary.as_ref() }.is_some_and(|first| ending == Some(first.code())) {
+            // SAFETY: the child transferred this owner to its drain.
+            owner = unsafe { crate::fault::without_marker(owner, (*primary).code()) };
+        }
         // SAFETY: each child transfers a distinct owned fault at most once.
         primary = unsafe { hew_fault_combine(primary, owner) };
     }

@@ -228,18 +228,16 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         call: PointerValue<'ctx>,
         operation: u64,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        let state = self.waiting_state()?;
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let new = get_or_declare_external(
             self.llvm,
             "hew_actor_wait_edge_new_for_call",
-            ptr.fn_type(&[ptr.into(), ptr.into(), self.ctx.i32_type().into()], false),
+            ptr.fn_type(&[ptr.into(), self.ctx.i32_type().into()], false),
         )?;
         Ok(call_value(
             &self.builder,
             new,
             &[
-                state.into(),
                 call.into(),
                 self.ctx.i32_type().const_int(operation, false).into(),
             ],
@@ -524,14 +522,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let edge_new = get_or_declare_external(
             self.llvm,
             "hew_actor_wait_edge_new_for_wait",
-            ptr.fn_type(&[ptr.into(), ptr.into(), self.ctx.i32_type().into()], false),
+            ptr.fn_type(&[ptr.into(), self.ctx.i32_type().into()], false),
         )?;
         let operation = if mandatory_cleanup { 4 } else { 2 };
         let edge = call_value(
             &self.builder,
             edge_new,
             &[
-                frame.state.into(),
                 wait.into(),
                 self.ctx.i32_type().const_int(operation, false).into(),
             ],

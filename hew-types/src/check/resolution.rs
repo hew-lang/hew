@@ -597,15 +597,14 @@ impl Checker {
             .map(|id| self.defs.path(id.declaration()))
             .chain(self.known_types.iter().map(String::as_str))
             .filter(|qualified| {
+                // The declaration tables are themselves the ownership proof.
+                // `self.modules` is an import-facing subset and intentionally
+                // omits some direct stdlib roots, which made their body-local
+                // enum arms survive the output boundary bare even when there
+                // was exactly one declared owner.
                 qualified
-                    .rsplit_once('.')
-                    // The declaration tables are themselves the ownership
-                    // proof. `self.modules` is an import-facing subset and
-                    // intentionally omits some direct stdlib roots, which
-                    // made their body-local enum arms survive the output
-                    // boundary bare even when there was exactly one declared
-                    // owner.
-                    .is_some_and(|(_, short)| short == name)
+                    .strip_suffix(name)
+                    .is_some_and(|owner| owner.ends_with('.'))
             })
             .collect();
         owners.sort_unstable();
@@ -1604,7 +1603,9 @@ impl Checker {
     }
 
     pub(super) fn report_unresolved_monomorphic_sites(&mut self) {
-        let site_errors: Vec<_> = std::mem::take(&mut self.deferred_monomorphic_sites)
+        let site_errors: Vec<_> = self
+            .deferred_monomorphic_sites
+            .take_rows()
             .into_iter()
             .filter_map(|site| {
                 let resolved = self.subst.resolve(&site.ty);

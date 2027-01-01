@@ -33,7 +33,7 @@ fn run_native_and_wasi(
             hew_testutil::compiled_binary_path(dir.path(), &format!("{name}-native-o{opt}"));
         let mut build = Command::new(hew_binary());
         build
-            .args(["build", "--opt-level", opt, "-o"])
+            .args(["build", crate::support::LINK, "--opt-level", opt, "-o"])
             .arg(&binary)
             .arg(&path)
             .current_dir(repo_root());

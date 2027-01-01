@@ -147,6 +147,7 @@ fn descriptor_watch(
 #[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub extern "C" fn hew_io_watch_readable(fd: i32) -> *mut crate::stream::HewStreamPair {
+    crate::generator::refuse("watch a descriptor");
     descriptor_watch(fd, crate::reactor::Direction::Read)
 }
 
@@ -154,6 +155,7 @@ pub extern "C" fn hew_io_watch_readable(fd: i32) -> *mut crate::stream::HewStrea
 #[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub extern "C" fn hew_io_watch_writable(fd: i32) -> *mut crate::stream::HewStreamPair {
+    crate::generator::refuse("watch a descriptor");
     descriptor_watch(fd, crate::reactor::Direction::Write)
 }
 

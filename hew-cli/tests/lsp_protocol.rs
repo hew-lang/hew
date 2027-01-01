@@ -20,9 +20,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-/// Overall budget for the handshake + first diagnostics publish. Generous so the
-/// 100ms analysis debounce and a cold child process never make CI flaky.
-const SESSION_BUDGET: Duration = Duration::from_secs(30);
+/// How long a server may take to send an expected message before it counts as
+/// hung. Long enough for a rename over a whole project on a busy machine: no
+/// test learns anything from how fast the answer comes.
+const SESSION_BUDGET: Duration = Duration::from_mins(2);
 
 /// A source file that always produces a type-checker diagnostic: `undefined_var`
 /// is unresolved, so the analysis pipeline must emit at least one error.
@@ -1820,7 +1821,9 @@ fn lsp_shared_dependency_rename_rechecks_capture_errors_and_changed_consumers() 
     assert_clean(&verification.open(&alias, &session.source(&alias), 1));
 }
 
-const RESPONSIVE_CONSUMERS: usize = 100;
+/// Enough files that a rename outlasts a hover by far, and no more: the tests
+/// check every one of them in each rename.
+const RESPONSIVE_CONSUMERS: usize = 30;
 const RESPONSIVE_CONTROL: &str = "fn main() { let marker = 7; println(marker); }\n";
 const RESPONSIVE_UTIL: &str = "pub fn greet() -> i32 { 1 }\n";
 

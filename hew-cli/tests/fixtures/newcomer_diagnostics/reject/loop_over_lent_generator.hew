@@ -1,0 +1,12 @@
+// The help names the parameter, not the variable the loop keeps it in.
+fn take(g: Generator<string, ()>) {
+    for s in g {
+        println(s);
+    }
+}
+
+fn main() {
+    take(gen {
+        yield "x";
+    });
+}

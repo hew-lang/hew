@@ -63,7 +63,7 @@ fn compile_fixture(source: &str, dir: &Path, opt_level: u8) -> PathBuf {
     std::fs::write(&source_path, source).expect("write shutdown drain fixture");
     let binary = hew_testutil::compiled_binary_path(dir, "shutdown_drain_tcp");
     let output = Command::new(hew_binary())
-        .args(["build", "-o"])
+        .args(["build", crate::support::LINK, "-o"])
         .arg(&binary)
         .arg(&source_path)
         .arg("--opt-level")
@@ -2964,6 +2964,35 @@ fn main() {
         let (status, stdout, stderr) = run_until_signalled(source, opt_level);
         assert!(status.success(), "O{opt_level} exited {status}: {stderr}");
         assert_eq!(stdout, ["READY", "ENDED:0"], "O{opt_level} {stderr}");
+    }
+}
+
+/// A signal that finds `main` in a `spawn` whose `init` waits ends the
+/// `init`. `main` waits for the unfinished actor to go, and then ends too.
+#[test]
+fn signal_shutdown_ends_a_spawn_whose_init_waits() {
+    require_codegen();
+    let source = r#"
+actor Slow {
+    let ready: i64;
+    init() {
+        println("READY");
+        sleep(1h);
+        ready = 1;
+    }
+    receive fn get() -> i64 { ready }
+}
+
+fn main() {
+    defer println("cleanup");
+    let slow = spawn Slow;
+    println(f"UNREACHABLE {slow.get():?}");
+}
+"#;
+    for opt_level in [0, 2] {
+        let (status, stdout, stderr) = run_until_signalled(source, opt_level);
+        assert!(status.success(), "O{opt_level} exited {status}: {stderr}");
+        assert_eq!(stdout, ["READY", "cleanup"], "O{opt_level} {stderr}");
     }
 }
 

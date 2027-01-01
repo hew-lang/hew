@@ -340,8 +340,11 @@ fn finish(
             // supervisor keeps the code it points into.
             let fault = unsafe { Box::from_raw(fault) };
             // A cancelled construction did not fail. One that failed on its
-            // own is a crash of the role (spec 5.5), which nothing else tells.
-            let built = if sup.book.tree.read(|forest| forest.builds(recovery, role)) {
+            // own is a crash of the role (spec 5.5), which nothing else tells,
+            // even when a stop had overtaken it.
+            let failed = fault.code() != crate::fault::HEW_FAULT_CANCELLED
+                || sup.book.tree.read(|forest| forest.builds(recovery, role));
+            let built = if failed {
                 let label = lifecycle::role_label(ptr::from_ref(sup).cast_mut(), berth.slot);
                 fault.report_role_crash(&label.path);
                 let record = open_supervised_fault(label);

@@ -250,11 +250,3 @@ pub(super) unsafe fn schedule_periodic_ns_on_wheel(
 
     handle_ptr
 }
-
-/// Cancel an owned registration and wait out its actor access.
-pub(super) fn cancel(ctx: &Arc<PeriodicCtx>) {
-    let actor = ctx.actor;
-    ctx.mark_cancelled();
-    ctx.drain();
-    unregister_timer(actor, Arc::as_ptr(ctx) as usize);
-}

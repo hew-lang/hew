@@ -180,7 +180,7 @@ enum Stage {
     },
     /// A child's stop, until its cleanup, stop hooks included, finishes.
     Stopping(child_stop::ChildStop),
-    /// Detached incarnations finish.
+    /// The ends of children no role holds are published.
     Retiring,
     /// Reclaimed or handed back.
     Done,
@@ -302,7 +302,7 @@ impl SupervisorTeardown {
             .lock_or_recover()
             .retiring_children
             .iter()
-            .all(|completion| completion.is_settled())
+            .all(|child| child.completion.is_settled())
     }
 
     /// Whether a stall left a retiring incarnation behind, such as a nested
@@ -313,7 +313,7 @@ impl SupervisorTeardown {
             .lock_or_recover()
             .retiring_children
             .iter()
-            .any(|completion| completion.is_left())
+            .any(|child| child.completion.is_left())
     }
 
     fn step(&mut self, stage: Stage) -> Move {
@@ -455,7 +455,23 @@ impl SupervisorTeardown {
         let order = roster.native_startup_order();
         let place: BTreeMap<_, _> = order.into_iter().zip(0..).collect();
         children.sort_by_key(|(identity, _)| place.get(identity).copied());
-        children.into_iter().map(|(_, child)| child).collect()
+        // Last come the children no role holds. They are stopping already, and
+        // from here a terminate and every `stop:` bound above reach them too.
+        roster
+            .retiring_children
+            .iter()
+            .filter(|child| !child.completion.is_settled())
+            .filter_map(|child| Self::retiring(child.token))
+            .chain(children.into_iter().map(|(_, child)| child))
+            .collect()
+    }
+
+    fn retiring(token: crate::lifetime::local_handles::HewLocalPidId) -> Option<TeardownChild> {
+        if crate::lifetime::local_handles::current_supervisor_control(token).is_some() {
+            return Some(TeardownChild::Supervisor(token));
+        }
+        crate::lifetime::live_actors::token_completion(token)
+            .map(|(_, actor)| TeardownChild::Actor(actor))
     }
 
     fn start_nested(&self, token: crate::lifetime::local_handles::HewLocalPidId) -> Move {

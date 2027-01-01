@@ -327,6 +327,43 @@ def test_cross_lang_abi_tables_catches_drift() -> None:
         assert any("QUIC_CANCELLED" in e for e in errors), errors
 
 
+def test_generator_host_access_requires_the_gate() -> None:
+    with tempfile.TemporaryDirectory(prefix="hew-arch-generator-") as tmp:
+        root = Path(tmp)
+        source = "hew-runtime/src/net.rs"
+        gated = """
+pub unsafe extern "C" fn hew_pid() -> i32 { crate::generator::refuse("x"); 1 }
+fn open() { crate::generator::host("use the network", || TcpListener::bind((a(), 0))); }
+#[cfg(all(
+    test,
+    unix
+))]
+mod tests { fn t() { url("http://{"); '{'; TcpListener::bind(x); } }
+#[cfg(test)]
+mod helpers;
+"""
+        write(root, source, gated)
+        write(root, "hew-runtime/src/net/helpers.rs", "fn t() { Command::new(x); }")
+        write(
+            root,
+            "wasm-capability-manifest.toml",
+            '[[feature]]\nid = "std-os"\ngenerate_endpoints = ["hew_pid"]\n',
+        )
+        assert mod.check_generator_host_access(root) == []
+
+        write(
+            root, source, gated + "fn a() { x(generator::host(1), Command::new(p)); }"
+        )
+        write(root, "hew-std/src/dns.rs", "fn a() { (h, 0).to_socket_addrs(); }")
+        errors = mod.check_generator_host_access(root)
+        assert len(errors) == 2, errors
+
+        write(root, source, gated.replace('crate::generator::refuse("x");', ""))
+        write(root, "hew-std/src/dns.rs", "")
+        errors = mod.check_generator_host_access(root)
+        assert len(errors) == 1 and "`hew_pid`" in errors[0], errors
+
+
 def main() -> None:
     test_crate_dag_rejects_reverse_dependency()
     test_workspace_versions_rejects_hardcoded_version()
@@ -335,6 +372,7 @@ def main() -> None:
     test_shortcut_comments_require_why_when_what()
     test_doc_code_fidelity_catches_version_and_path_drift()
     test_cross_lang_abi_tables_catches_drift()
+    test_generator_host_access_requires_the_gate()
     print("architecture contracts counterfactual tests: PASS")
 
 

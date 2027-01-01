@@ -4,7 +4,7 @@
 
 use crate::actor_native::wait_graph::join;
 use crate::coro_sleep::{
-    hew_coro_sleep_free, hew_coro_sleep_status, hew_coro_sleep_until_new, HewCoroSleep,
+    hew_coro_sleep_free, hew_coro_sleep_until_new, timer_status, HewCoroSleep,
 };
 use crate::internal::types::AskError;
 use crate::lifetime::live_actors::ActorIncarnation;
@@ -380,7 +380,7 @@ impl HewActorCall {
             return -1;
         }
         // SAFETY: the operation uniquely owns its optional timer.
-        let status = unsafe { hew_coro_sleep_status(timer) };
+        let status = unsafe { timer_status(timer) };
         // SAFETY: this operation retains the immutable channel metadata.
         let expired = deadline.expired();
         if status == 0 && !expired {
@@ -1184,6 +1184,13 @@ pub unsafe extern "C" fn hew_actor_submit_take(
 /// `operation` is a live, exclusively driven call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_call_poll(operation: *mut HewActorCall) -> i32 {
+    // SAFETY: forwarded from the caller.
+    crate::program_end::wait_status(unsafe { poll_call(operation) }, -1)
+}
+
+/// # Safety
+/// As [`hew_actor_call_poll`].
+unsafe fn poll_call(operation: *mut HewActorCall) -> i32 {
     // SAFETY: the caller exclusively drives this live operation.
     let operation = unsafe { &mut *operation };
     // SAFETY: the call retains its request and channel until cleanup.

@@ -1,0 +1,97 @@
+import std.crypto.encrypt;
+import std.crypto.hash;
+import std.crypto.password;
+import std.crypto.sign;
+import std.io;
+import std.net;
+import std.net.dns;
+import std.net.http.client;
+import std.net.http.server;
+import std.net.quic;
+import std.net.smtp;
+import std.net.tls;
+import std.net.websocket;
+import std.os;
+import std.process;
+import std.uuid;
+
+fn main() {
+    println("started");
+    match os.args().get(1) ?? "" {
+        "nothing" => {}
+        "TCP listener" => {
+            let _ = net.listen("127.0.0.1:0");
+        }
+        "TCP connection" => {
+            let _ = net.connect("127.0.0.1:1");
+        }
+        "DNS" => {
+            let _ = dns.resolve("localhost");
+        }
+        "TLS" => {
+            let _ = tls.connect("127.0.0.1", 1, tls.options());
+        }
+        "QUIC client" => {
+            let _ = quic.new_client();
+        }
+        "QUIC server" => {
+            let _ = quic.new_server("127.0.0.1:0", .SelfSigned);
+        }
+        "HTTP request" => {
+            let _ = client.get("http://127.0.0.1:1/");
+        }
+        "HTTP server" => {
+            let _ = server.listen("127.0.0.1:0");
+        }
+        "WebSocket connection" => {
+            let _ = websocket.connect("ws://127.0.0.1:1/", websocket.options());
+        }
+        "WebSocket server" => {
+            let _ = websocket.listen("127.0.0.1:0");
+        }
+        "mail server" => {
+            let _ = smtp.connect("127.0.0.1", 1, "", "");
+        }
+        "process" => {
+            let _ = process.start(process.command("hew", ["--version"]));
+        }
+        "shell" => {
+            let _ = process.run("exit 0");
+        }
+        "environment" => {
+            let _ = os.env("PATH");
+        }
+        "host name" => {
+            let _ = os.hostname();
+        }
+        "process id" => {
+            let _ = os.pid();
+        }
+        "standard input" => {
+            let _ = io.read_line();
+        }
+        "descriptor" => {
+            let _ = io.watch_readable(0);
+        }
+        "signals" => {
+            let _ = os.shutdown_signal();
+        }
+        "random bytes" => {
+            let _ = hash.random_bytes(4);
+        }
+        "UUID" => {
+            let _ = uuid.v4();
+        }
+        "signing key" => {
+            let _ = sign.generate();
+        }
+        "password hash" => {
+            let _ = password.hash("secret");
+        }
+        "encryption" => {
+            let _ = encrypt.seal(hash.digest("key".to_bytes()), "text");
+        }
+        other => panic("unknown operation " + other),
+    }
+    println("survived");
+}

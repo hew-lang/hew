@@ -16,10 +16,10 @@
 use crate::actor_caller::Delivery;
 use crate::coro_state::{HewCoroState, InvocationContext};
 use crate::lifetime::{live_actors, local_handles};
+use crate::turn_poll::{current_selection, set_current_selection};
 use crate::util::MutexExt;
 use crate::wake::{HewWaker, OwnedWaker};
 use live_actors::ActorIncarnation;
-use std::cell::Cell;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -346,19 +346,14 @@ pub struct HewActorWaitEdge {
     owns_remote: bool,
 }
 
-std::thread_local! {
-    /// The innermost selection polling its arms on this thread.
-    static SELECTING: Cell<*mut Arm> = const { Cell::new(ptr::null_mut()) };
-}
-
 /// The waits that operations inside a selection's arm leave pending. They park
 /// the selecting continuation among the selection's alternatives.
 #[derive(Debug)]
 pub(crate) struct Alternatives(NonNull<Arm>);
 
-/// One arm of a selection that this thread polls.
+/// One arm of a selection that the running turn polls.
 #[derive(Debug)]
-struct Arm {
+pub(crate) struct Arm {
     selecting: Current,
     outer: *mut Arm,
     parked: Option<Vec<ActorIncarnation>>,
@@ -366,10 +361,10 @@ struct Arm {
 
 impl Drop for Alternatives {
     fn drop(&mut self) {
-        // SAFETY: `begin` allocated the arm, which only this thread reads
+        // SAFETY: `begin` allocated the arm, which only its turn reads
         // until it is withdrawn here.
         let arm = unsafe { Box::from_raw(self.0.as_ptr()) };
-        SELECTING.set(arm.outer);
+        set_current_selection(arm.outer);
     }
 }
 
@@ -387,10 +382,10 @@ impl Alternatives {
         let selecting = Current::get();
         let arm = NonNull::from(Box::leak(Box::new(Arm {
             selecting,
-            outer: SELECTING.get(),
+            outer: current_selection(),
             parked: None,
         })));
-        SELECTING.set(arm.as_ptr());
+        set_current_selection(arm.as_ptr());
         Some(Self(arm))
     }
 
@@ -409,7 +404,7 @@ impl Alternatives {
     /// Whether `current` is polling an arm of the innermost selection.
     #[inline]
     fn collect(current: Current) -> bool {
-        let selecting = SELECTING.get();
+        let selecting = current_selection();
         // SAFETY: a selection on this thread's stack published itself for the
         // duration of its arm's poll.
         !selecting.is_null() && unsafe { &*selecting }.selecting.same(current)
@@ -420,7 +415,7 @@ impl Alternatives {
         // SAFETY: the collecting arm's poll is on this thread's stack and does
         // not touch its record until that poll returns.
         unsafe {
-            (*SELECTING.get())
+            (*current_selection())
                 .parked
                 .get_or_insert_default()
                 .extend(targets);
@@ -552,7 +547,7 @@ impl HewActorWaitEdge {
     fn prepare(&mut self, execution: &InvocationContext) {
         let current = Current::get();
         match current {
-            Current::Handler { actor, turn } if SELECTING.get().is_null() => {
+            Current::Handler { actor, turn } if current_selection().is_null() => {
                 // SAFETY: this thread's context pins the actor it polls.
                 let handler = unsafe { &turn.as_ref().handler };
                 if self.handler == actor {
@@ -734,6 +729,16 @@ impl Waiter {
         }
     }
 
+    /// Whether this thread polls this continuation now.
+    pub(crate) fn is_current(&self) -> bool {
+        match (self, Current::get()) {
+            (Self::Handler(actor), Current::Handler { actor: current, .. }) => *actor == current,
+            (Self::Task(task), current) => current.is_task(task),
+            (Self::Outside, Current::Outside) => true,
+            _ => false,
+        }
+    }
+
     /// Withdraw the continuation's wait before its wake resumes it.
     pub(crate) fn ready(&self) {
         match self {
@@ -795,10 +800,11 @@ pub(crate) fn fork(actor: ActorIncarnation) -> Arc<TaskWait> {
     task
 }
 
-/// Move a frozen task to the turn of the actor that took over its frame.
+/// Move a frozen task to the turn of the actor that took over its frame, or
+/// out of every turn when none did.
 pub(crate) fn rehome(task: &Arc<TaskWait>, actor: ActorIncarnation) {
     let turn = with_turn(actor, |turn| turn.share_tasks(actor));
-    if let Some(left) = turn.and_then(|turn| task.rehome(&turn)) {
+    if let Some(left) = task.rehome(turn.as_ref()) {
         report_closed(left);
     }
 }
@@ -901,42 +907,14 @@ pub(crate) fn select_alternatives(targets: Vec<ActorIncarnation>) -> *mut HewAct
     HewActorWaitEdge::alloc(targets.next(), targets.collect(), 3)
 }
 
+/// Create a wait on `target`, also outside every actor turn: a generator's
+/// body can start an operation there that an actor waits on later.
 #[inline]
-pub(crate) fn new_edge(
-    state: &HewCoroState,
-    target: Option<ActorIncarnation>,
-    operation: i32,
-) -> *mut HewActorWaitEdge {
-    let execution = state.execution();
+pub(crate) fn new_edge(target: Option<ActorIncarnation>, operation: i32) -> *mut HewActorWaitEdge {
     match target.filter(|target| !target.is_none()) {
-        Some(target) if Current::registers(execution) => {
-            HewActorWaitEdge::alloc(Some(target), Box::default(), operation)
-        }
-        _ => ptr::null_mut(),
+        Some(target) => HewActorWaitEdge::alloc(Some(target), Box::default(), operation),
+        None => ptr::null_mut(),
     }
-}
-
-/// Create a candidate for an exact local actor dependency; null means the
-/// invocation does not hold a proven actor turn or the destination has retired.
-///
-/// # Safety
-/// `state` is the live invocation state for this operation.
-#[no_mangle]
-pub unsafe extern "C" fn hew_actor_wait_edge_new(
-    state: *const HewCoroState,
-    target: local_handles::HewLocalPidId,
-    operation: i32,
-) -> *mut HewActorWaitEdge {
-    // SAFETY: the caller holds its invocation state throughout construction.
-    if !Current::registers(unsafe { &*state }.execution()) {
-        return ptr::null_mut();
-    }
-    // SAFETY: the invocation remains live through edge construction.
-    new_edge(
-        unsafe { &*state },
-        local_handles::resolve_current_actor(target),
-        operation,
-    )
 }
 
 /// Create a dependency on the target incarnation already captured by a
@@ -944,10 +922,9 @@ pub unsafe extern "C" fn hew_actor_wait_edge_new(
 /// live-actor registry lookup.
 ///
 /// # Safety
-/// `state` and `call` remain live through this call.
+/// `call` remains live through this call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_wait_edge_new_for_call(
-    state: *const HewCoroState,
     call: *const crate::actor_call_native::HewActorCall,
     operation: i32,
 ) -> *mut HewActorWaitEdge {
@@ -956,12 +933,7 @@ pub unsafe extern "C" fn hew_actor_wait_edge_new_for_call(
         return ptr::null_mut();
     };
     if call.target.is_some() {
-        // SAFETY: the invocation remains live through edge construction.
-        return new_edge(unsafe { &*state }, call.target, operation);
-    }
-    // SAFETY: the caller holds its invocation state throughout construction.
-    if !Current::registers(unsafe { &*state }.execution()) {
-        return ptr::null_mut();
+        return new_edge(call.target, operation);
     }
     let Some(escape) = call.remote_escape() else {
         return ptr::null_mut();
@@ -978,15 +950,16 @@ pub unsafe extern "C" fn hew_actor_wait_edge_new_for_call(
 /// restart.
 ///
 /// # Safety
-/// `state` and `wait` remain live through this call.
+/// `wait` remains live through this call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_wait_edge_new_for_wait(
-    state: *const HewCoroState,
     wait: *const crate::actor_native::HewNativeActorWait,
     operation: i32,
 ) -> *mut HewActorWaitEdge {
     // SAFETY: the caller retains this wait until the edge is created.
-    unsafe { new_edge(&*state, Some((*wait).target), operation) }
+    let wait = unsafe { &*wait };
+    wait.rolls_back.set(operation == MANDATORY_CLEANUP);
+    new_edge(Some(wait.target), operation)
 }
 
 /// Arm before checking the operation predicate, closing registration/wake races.
@@ -1172,7 +1145,7 @@ mod tests;
 
 /// Whether a selection is polling its arms on this thread.
 pub(crate) fn selecting() -> bool {
-    !SELECTING.get().is_null()
+    !current_selection().is_null()
 }
 
 /// One reader owns the obligation to release a producer's turn. The slot

@@ -51,7 +51,6 @@ trait ProbeOps {
     unsafe fn advance_rehash(&mut self) -> HewMapProbeStatus;
     unsafe fn advance(&mut self) -> HewMapProbeStatus;
     fn next_slot(&mut self);
-    unsafe fn crowds_scan(&self, slot: usize) -> bool;
     unsafe fn crowds(&self, slot: usize) -> bool;
     fn rehash_in_secret(&mut self);
     unsafe fn accept_rehash_slot(&mut self, old_slot: usize, index: usize);
@@ -167,21 +166,6 @@ impl ProbeOps for HewLayoutMapProbe {
         }
     }
 
-    #[cold]
-    #[inline(never)]
-    unsafe fn crowds_scan(&self, slot: usize) -> bool {
-        let mut run = 1;
-        for step in [1, self.cap - 1] {
-            let mut at = (slot + step) & (self.cap - 1);
-            // SAFETY: the mask keeps `at` inside this power-of-two table.
-            while run <= CROWDED && unsafe { *slot_state(self.entries, at, self.stride) } != EMPTY {
-                run += 1;
-                at = (at + step) & (self.cap - 1);
-            }
-        }
-        run > CROWDED
-    }
-
     /// Whether an entry in this empty slot would leave too many in a row.
     /// Looking both ways also finds keys that each took their own first slot.
     #[inline]
@@ -190,7 +174,7 @@ impl ProbeOps for HewLayoutMapProbe {
             return false;
         }
         // SAFETY: `self.entries` holds `self.cap` slots of `self.stride` bytes.
-        unsafe { self.crowds_scan(slot) }
+        unsafe { crowds_scan_entries(self.entries, self.cap, self.stride, slot) }
     }
 
     /// Start over in a fresh buffer of the same size whose hashes nobody
@@ -403,137 +387,206 @@ const fn direct_key_size(kind: HewMapDirectKeyKind) -> usize {
 
 /// Built-in synchronous hash and equality operations matching the compiler's
 /// `Scalar`, `String`, and `Bytes` key callbacks, dispatched once outside the
-/// probe loop via monomorphization of [`resolve_probe`].
+/// probe loop via monomorphization.
 trait DirectKey {
-    /// Hash a readable value of this key kind starting from `state`.
+    /// Pre-fetched query operand valid across the probe loop.
+    type Prepared: Copy;
+
+    /// Extract the query operand once before scanning.
     ///
     /// # Safety
     /// `key` must point to a readable value matching this key kind.
-    unsafe fn hash(state: u64, key: *const c_void) -> u64;
+    unsafe fn prepare(key: *const c_void) -> Self::Prepared;
+
+    /// Hash a prepared query starting from `state`.
+    ///
+    /// # Safety
+    /// Any borrowed pointer inside `query` must still be live.
+    unsafe fn hash_prepared(state: u64, query: Self::Prepared) -> u64;
+
+    /// Hash a readable value in a table slot starting from `state`.
+    ///
+    /// # Safety
+    /// `key` must point to a readable value matching this key kind.
+    unsafe fn hash(state: u64, key: *const c_void) -> u64 {
+        // SAFETY: forwarded caller contract.
+        unsafe { Self::hash_prepared(state, Self::prepare(key)) }
+    }
+
+    /// Compare a table slot key against a prepared query for equality.
+    ///
+    /// # Safety
+    /// `lhs` and any borrowed pointer inside `query` must be live and readable.
+    unsafe fn eq_prepared(lhs: *const c_void, query: Self::Prepared) -> bool;
 
     /// Compare two readable values of this key kind for equality.
     ///
     /// # Safety
     /// `lhs` and `rhs` must point to readable values matching this key kind.
-    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool;
+    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
+        // SAFETY: forwarded caller contract.
+        unsafe { Self::eq_prepared(lhs, Self::prepare(rhs)) }
+    }
 }
 
 struct BoolKey;
 impl DirectKey for BoolKey {
+    type Prepared = bool;
     #[inline]
-    unsafe fn hash(_state: u64, key: *const c_void) -> u64 {
+    unsafe fn prepare(key: *const c_void) -> bool {
         // SAFETY: caller guarantees `key` holds a readable `bool` byte.
-        u64::from(unsafe { key.cast::<u8>().read_unaligned() } != 0)
+        unsafe { key.cast::<u8>().read_unaligned() != 0 }
     }
     #[inline]
-    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
-        // SAFETY: caller guarantees both pointers hold readable `bool` bytes.
-        unsafe {
-            (lhs.cast::<u8>().read_unaligned() != 0) == (rhs.cast::<u8>().read_unaligned() != 0)
-        }
+    unsafe fn hash_prepared(_state: u64, query: bool) -> u64 {
+        u64::from(query)
+    }
+    #[inline]
+    unsafe fn eq_prepared(lhs: *const c_void, query: bool) -> bool {
+        // SAFETY: caller guarantees `lhs` holds a readable `bool` byte.
+        (unsafe { lhs.cast::<u8>().read_unaligned() } != 0) == query
     }
 }
 
 struct Scalar1Key;
 impl DirectKey for Scalar1Key {
+    type Prepared = u8;
     #[inline]
-    unsafe fn hash(_state: u64, key: *const c_void) -> u64 {
+    unsafe fn prepare(key: *const c_void) -> u8 {
         // SAFETY: caller guarantees `key` holds a readable 1-byte scalar.
-        u64::from(unsafe { key.cast::<u8>().read_unaligned() })
+        unsafe { key.cast::<u8>().read_unaligned() }
     }
     #[inline]
-    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
-        // SAFETY: caller guarantees both pointers hold readable 1-byte scalars.
-        unsafe { lhs.cast::<u8>().read_unaligned() == rhs.cast::<u8>().read_unaligned() }
+    unsafe fn hash_prepared(_state: u64, query: u8) -> u64 {
+        u64::from(query)
+    }
+    #[inline]
+    unsafe fn eq_prepared(lhs: *const c_void, query: u8) -> bool {
+        // SAFETY: caller guarantees `lhs` holds a readable 1-byte scalar.
+        unsafe { lhs.cast::<u8>().read_unaligned() == query }
     }
 }
 
 struct Scalar2Key;
 impl DirectKey for Scalar2Key {
+    type Prepared = u16;
     #[inline]
-    unsafe fn hash(_state: u64, key: *const c_void) -> u64 {
+    unsafe fn prepare(key: *const c_void) -> u16 {
         // SAFETY: caller guarantees `key` holds a readable 2-byte scalar.
-        u64::from(unsafe { key.cast::<u16>().read_unaligned() })
+        unsafe { key.cast::<u16>().read_unaligned() }
     }
     #[inline]
-    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
-        // SAFETY: caller guarantees both pointers hold readable 2-byte scalars.
-        unsafe { lhs.cast::<u16>().read_unaligned() == rhs.cast::<u16>().read_unaligned() }
+    unsafe fn hash_prepared(_state: u64, query: u16) -> u64 {
+        u64::from(query)
+    }
+    #[inline]
+    unsafe fn eq_prepared(lhs: *const c_void, query: u16) -> bool {
+        // SAFETY: caller guarantees `lhs` holds a readable 2-byte scalar.
+        unsafe { lhs.cast::<u16>().read_unaligned() == query }
     }
 }
 
 struct Scalar4Key;
 impl DirectKey for Scalar4Key {
+    type Prepared = u32;
     #[inline]
-    unsafe fn hash(_state: u64, key: *const c_void) -> u64 {
+    unsafe fn prepare(key: *const c_void) -> u32 {
         // SAFETY: caller guarantees `key` holds a readable 4-byte scalar.
-        u64::from(unsafe { key.cast::<u32>().read_unaligned() })
+        unsafe { key.cast::<u32>().read_unaligned() }
     }
     #[inline]
-    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
-        // SAFETY: caller guarantees both pointers hold readable 4-byte scalars.
-        unsafe { lhs.cast::<u32>().read_unaligned() == rhs.cast::<u32>().read_unaligned() }
+    unsafe fn hash_prepared(_state: u64, query: u32) -> u64 {
+        u64::from(query)
+    }
+    #[inline]
+    unsafe fn eq_prepared(lhs: *const c_void, query: u32) -> bool {
+        // SAFETY: caller guarantees `lhs` holds a readable 4-byte scalar.
+        unsafe { lhs.cast::<u32>().read_unaligned() == query }
     }
 }
 
 struct Scalar8Key;
 impl DirectKey for Scalar8Key {
+    type Prepared = u64;
     #[inline]
-    unsafe fn hash(_state: u64, key: *const c_void) -> u64 {
+    unsafe fn prepare(key: *const c_void) -> u64 {
         // SAFETY: caller guarantees `key` holds a readable 8-byte scalar.
         unsafe { key.cast::<u64>().read_unaligned() }
     }
     #[inline]
-    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
-        // SAFETY: caller guarantees both pointers hold readable 8-byte scalars.
-        unsafe { lhs.cast::<u64>().read_unaligned() == rhs.cast::<u64>().read_unaligned() }
+    unsafe fn hash_prepared(_state: u64, query: u64) -> u64 {
+        query
+    }
+    #[inline]
+    unsafe fn eq_prepared(lhs: *const c_void, query: u64) -> bool {
+        // SAFETY: caller guarantees `lhs` holds a readable 8-byte scalar.
+        unsafe { lhs.cast::<u64>().read_unaligned() == query }
     }
 }
 
 struct StringKey;
 impl DirectKey for StringKey {
+    type Prepared = (*const hew_cabi::string::HewString, *const u8, usize);
     #[inline]
-    unsafe fn hash(state: u64, key: *const c_void) -> u64 {
-        // SAFETY: caller guarantees `key` holds a managed string handle.
+    unsafe fn prepare(key: *const c_void) -> Self::Prepared {
+        // SAFETY: caller guarantees `key` holds a live managed string handle.
         unsafe {
             let s = key
                 .cast::<*const hew_cabi::string::HewString>()
                 .read_unaligned();
-            hash_bytes(state, hew_cabi::string::string_as_bytes(s))
+            let bytes = hew_cabi::string::string_as_bytes(s);
+            (s, bytes.as_ptr(), bytes.len())
         }
     }
     #[inline]
-    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
-        // SAFETY: caller guarantees both pointers hold managed string handles.
+    unsafe fn hash_prepared(state: u64, query: Self::Prepared) -> u64 {
+        // SAFETY: `query` holds a live byte slice extracted from a live string.
+        let bytes = unsafe { core::slice::from_raw_parts(query.1, query.2) };
+        hash_bytes(state, bytes)
+    }
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "inlines string equality inside the hot loop of probe_ready_direct"
+    )]
+    unsafe fn eq_prepared(lhs: *const c_void, query: Self::Prepared) -> bool {
+        // SAFETY: `lhs` and `query` hold live managed string handles.
         unsafe {
             let a = lhs
                 .cast::<*const hew_cabi::string::HewString>()
                 .read_unaligned();
-            let b = rhs
-                .cast::<*const hew_cabi::string::HewString>()
-                .read_unaligned();
-            a == b || hew_cabi::string::string_as_bytes(a) == hew_cabi::string::string_as_bytes(b)
+            if a == query.0 {
+                return true;
+            }
+            let rhs = core::slice::from_raw_parts(query.1, query.2);
+            hew_cabi::string::string_as_bytes(a) == rhs
         }
     }
 }
 
 struct BytesKey;
 impl DirectKey for BytesKey {
+    type Prepared = crate::bytes::BytesTriple;
     #[inline]
-    unsafe fn hash(state: u64, key: *const c_void) -> u64 {
+    unsafe fn prepare(key: *const c_void) -> Self::Prepared {
         // SAFETY: caller guarantees `key` holds a live `BytesTriple`.
-        unsafe {
-            let b = key.cast::<crate::bytes::BytesTriple>().read_unaligned();
-            crate::bytes::hew_bytes_hash(state, b.ptr, b.offset, b.len)
-        }
+        unsafe { key.cast::<crate::bytes::BytesTriple>().read_unaligned() }
     }
     #[inline]
-    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
-        // SAFETY: caller guarantees both pointers hold live `BytesTriple`s.
+    unsafe fn hash_prepared(state: u64, query: Self::Prepared) -> u64 {
+        // SAFETY: `query` holds a live `BytesTriple`.
+        unsafe { crate::bytes::hew_bytes_hash(state, query.ptr, query.offset, query.len) }
+    }
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "inlines bytes equality inside the hot loop of probe_ready_direct"
+    )]
+    unsafe fn eq_prepared(lhs: *const c_void, query: Self::Prepared) -> bool {
+        // SAFETY: caller guarantees `lhs` holds a live `BytesTriple`.
         unsafe {
             let a = lhs.cast::<crate::bytes::BytesTriple>().read_unaligned();
-            let b = rhs.cast::<crate::bytes::BytesTriple>().read_unaligned();
-            crate::bytes::hew_bytes_eq(a.ptr, a.offset, a.len, b.ptr, b.offset, b.len)
+            crate::bytes::hew_bytes_eq(a.ptr, a.offset, a.len, query.ptr, query.offset, query.len)
         }
     }
 }
@@ -627,6 +680,186 @@ unsafe fn resolve_probe<K: DirectKey>(probe: &mut HewLayoutMapProbe) {
     }
 }
 
+#[cold]
+#[inline(never)]
+unsafe fn crowds_scan_entries(entries: *mut u8, cap: usize, stride: usize, slot: usize) -> bool {
+    let mut run = 1;
+    for step in [1, cap - 1] {
+        let mut at = (slot + step) & (cap - 1);
+        // SAFETY: the mask keeps `at` inside this power-of-two table.
+        while run <= CROWDED && unsafe { *slot_state(entries, at, stride) } != EMPTY {
+            run += 1;
+            at = (at + step) & (cap - 1);
+        }
+    }
+    run > CROWDED
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn probe_ready_slow<K: DirectKey>(
+    probe: *mut HewLayoutMapProbe,
+    map: *mut HewLayoutHashMap,
+    key: *const c_void,
+    rehash_secret: bool,
+) {
+    // SAFETY: `probe` is writable and `map`/`key` are live values matching `K`.
+    unsafe {
+        probe_init(probe, map, key, 1);
+        let probe_ref = &mut *probe;
+        if rehash_secret {
+            probe_ref.rehash_in_secret();
+        }
+        resolve_probe::<K>(probe_ref);
+    }
+}
+
+#[inline]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "initializes HewLayoutMapProbe directly in place without staging a 128-byte temporary"
+)]
+unsafe fn write_ready_probe(
+    probe: *mut HewLayoutMapProbe,
+    map: *mut HewLayoutHashMap,
+    key: *const c_void,
+    entries: *mut u8,
+    cap: usize,
+    stride: usize,
+    alignment: usize,
+    hash_state: u64,
+    index: usize,
+    inserting: bool,
+    found: bool,
+) {
+    // SAFETY: caller guarantees `probe` is non-null and writable.
+    unsafe {
+        (*probe).hash_state = hash_state;
+        (*probe).map = map.cast();
+        (*probe).key = key;
+        (*probe).entries = entries;
+        (*probe).cap = cap;
+        (*probe).stride = stride;
+        (*probe).alignment = alignment;
+        (*probe).rehash_next = 0;
+        (*probe).start = index;
+        (*probe).index = index;
+        (*probe).tombstone = 0;
+        (*probe).old_slot = 0;
+        (*probe).phase = PHASE_READY;
+        (*probe).staged = 0;
+        (*probe).inserting = u8::from(inserting);
+        (*probe).found = u8::from(found);
+        (*probe).has_tombstone = 0;
+        (*probe).has_old_slot = 0;
+    }
+}
+
+/// Resolve a direct-key probe in registers for the common non-staged case.
+///
+/// # Safety
+/// `probe` is writable; `map` and `key` are validated live values matching `K`.
+unsafe fn probe_ready_direct<K: DirectKey>(
+    probe: *mut HewLayoutMapProbe,
+    map: *mut HewLayoutHashMap,
+    key: *const c_void,
+    inserting: bool,
+) {
+    // SAFETY: caller guarantees live `map` and `key` matching `K`, and writable `probe`.
+    unsafe {
+        let m = &*map;
+        let entries = m.entries;
+        let cap = m.cap;
+        let len = m.len;
+        let stride = m.stride;
+        let key_offset = m.key_offset;
+        let alignment = m.key_layout.value.align.max(m.val_layout.align);
+        let hash_state = m.hash_state;
+
+        if !inserting && len == 0 {
+            write_ready_probe(
+                probe, map, key, entries, cap, stride, alignment, hash_state, 0, false, false,
+            );
+            return;
+        }
+
+        if inserting {
+            match insertion_plan(cap, len, m.tombstones) {
+                Some(InsertionPlan::Keep) => {}
+                Some(InsertionPlan::Rehash(_)) | None => {
+                    probe_ready_slow::<K>(probe, map, key, false);
+                    return;
+                }
+            }
+        }
+
+        let prepared = K::prepare(key);
+        let hash = K::hash_prepared(hash_state, prepared);
+        let start = home_slot(hash_state, hash, cap);
+        let mut index = start;
+        let mut has_tombstone = false;
+        let mut tombstone = 0usize;
+        loop {
+            match *slot_state(entries, index, stride) {
+                EMPTY => {
+                    if inserting
+                        && !has_tombstone
+                        && cap > CROWDED
+                        && hash_state == HASH_STATE
+                        && crowds_scan_entries(entries, cap, stride, index)
+                    {
+                        probe_ready_slow::<K>(probe, map, key, true);
+                        return;
+                    }
+                    let final_index = if has_tombstone { tombstone } else { index };
+                    write_ready_probe(
+                        probe,
+                        map,
+                        key,
+                        entries,
+                        cap,
+                        stride,
+                        alignment,
+                        hash_state,
+                        final_index,
+                        inserting,
+                        false,
+                    );
+                    return;
+                }
+                OCCUPIED => {
+                    if K::eq_prepared(
+                        slot_key(entries, index, stride, key_offset).cast(),
+                        prepared,
+                    ) {
+                        write_ready_probe(
+                            probe, map, key, entries, cap, stride, alignment, hash_state, index,
+                            inserting, true,
+                        );
+                        return;
+                    }
+                }
+                TOMBSTONE => {
+                    if !has_tombstone {
+                        has_tombstone = true;
+                        tombstone = index;
+                    }
+                }
+                _ => unreachable!("map probe encountered an invalid slot state"),
+            }
+            index = next_slot(index, cap);
+            if index == start {
+                assert!(has_tombstone, "a full probe must contain a tombstone");
+                write_ready_probe(
+                    probe, map, key, entries, cap, stride, alignment, hash_state, tombstone,
+                    inserting, false,
+                );
+                return;
+            }
+        }
+    }
+}
+
 /// Begin and resolve a lookup or insertion probe for a built-in synchronous
 /// key in one call, initializing caller-allocated `probe` directly to the ready
 /// state for the commit endpoints (or clearing `*probe` and returning `false` on
@@ -677,19 +910,30 @@ pub unsafe extern "C" fn hew_hashmap_probe_ready(
         crate::set_last_error("hew_hashmap_probe_ready: key size does not match direct key kind");
         return false;
     }
+    let inserting = inserting != 0;
     // SAFETY: `probe` is writable; `map` and `key` are validated live values matching `kind`.
     unsafe {
-        probe_init(probe, map, key, inserting);
-        let probe_ref = &mut *probe;
         // Dispatch on `kind` once outside the probe loop.
         match kind {
-            HewMapDirectKeyKind::Bool => resolve_probe::<BoolKey>(probe_ref),
-            HewMapDirectKeyKind::Scalar1 => resolve_probe::<Scalar1Key>(probe_ref),
-            HewMapDirectKeyKind::Scalar2 => resolve_probe::<Scalar2Key>(probe_ref),
-            HewMapDirectKeyKind::Scalar4 => resolve_probe::<Scalar4Key>(probe_ref),
-            HewMapDirectKeyKind::Scalar8 => resolve_probe::<Scalar8Key>(probe_ref),
-            HewMapDirectKeyKind::String => resolve_probe::<StringKey>(probe_ref),
-            HewMapDirectKeyKind::Bytes => resolve_probe::<BytesKey>(probe_ref),
+            HewMapDirectKeyKind::Bool => probe_ready_direct::<BoolKey>(probe, map, key, inserting),
+            HewMapDirectKeyKind::Scalar1 => {
+                probe_ready_direct::<Scalar1Key>(probe, map, key, inserting);
+            }
+            HewMapDirectKeyKind::Scalar2 => {
+                probe_ready_direct::<Scalar2Key>(probe, map, key, inserting);
+            }
+            HewMapDirectKeyKind::Scalar4 => {
+                probe_ready_direct::<Scalar4Key>(probe, map, key, inserting);
+            }
+            HewMapDirectKeyKind::Scalar8 => {
+                probe_ready_direct::<Scalar8Key>(probe, map, key, inserting);
+            }
+            HewMapDirectKeyKind::String => {
+                probe_ready_direct::<StringKey>(probe, map, key, inserting);
+            }
+            HewMapDirectKeyKind::Bytes => {
+                probe_ready_direct::<BytesKey>(probe, map, key, inserting);
+            }
         }
     }
     true
@@ -1353,13 +1597,32 @@ enum InsertMode {
 
 type ValuePermit = Option<crate::owned_value_budget::materialize::MaterializationPermit>;
 
+/// Whether releasing a value of `layout` runs no user code, cannot fail and
+/// does not wait, so an insertion can finish it in place.
 #[inline]
-const fn is_plain_copy_layout(layout: HewValueLayout) -> bool {
+const fn can_direct_drop_or_noop(layout: &HewValueLayout) -> bool {
+    layout.release_start.is_none() && (layout.drop_fn.is_none() || layout.can_direct_drop())
+}
+
+#[inline]
+const fn is_plain_copy_layout(layout: &HewValueLayout) -> bool {
     matches!(
         layout.ownership_kind,
         hew_cabi::value::HewTypeOwnershipKind::Plain
     ) && layout.clone_fn.is_none()
         && layout.drop_fn.is_none()
+        && layout.release_start.is_none()
+}
+
+/// Canonical compiler-certified `string` handle (no user-authored `Clone`/`close`).
+#[inline]
+const fn is_canonical_string_layout(layout: &HewValueLayout) -> bool {
+    layout.can_direct_drop()
+        && matches!(
+            layout.ownership_kind,
+            hew_cabi::value::HewTypeOwnershipKind::String
+        )
+        && layout.size == core::mem::size_of::<*mut hew_cabi::string::HewString>()
         && layout.release_start.is_none()
 }
 
@@ -1656,62 +1919,74 @@ unsafe fn insert_prepared(
     Ok(false)
 }
 
-/// Commit an insertion of plain bitwise-copyable key and value directly into an
-/// unshared, non-staged table without staging scratch or materialization permits.
+/// Commit an unbudgeted insertion directly into an unshared, non-staged table
+/// without staging scratch or materialization permits. Handles plain copyable
+/// entries, moved (`TakeElement`) new insertions of any type, moved overwrites
+/// whose displaced value and duplicate key are no-drop or `DIRECT_DROP`, and
+/// cloned overwrites of plain values under plain or canonical string keys.
 ///
 /// # Safety
 /// `p` is ready for `source`, `source` is uniquely owned (`owners == 1`), no
-/// resize is staged, `key_layout` and `val_layout` are plain copyable no-drop
-/// layouts, and `release_out` is writable.
+/// resize is staged, `release_out` is writable, and the layout preconditions
+/// checked by `insert_checked` hold.
 #[inline]
-unsafe fn insert_plain_in_place(
+unsafe fn insert_in_place_unbudgeted(
     p: &mut HewLayoutMapProbe,
     source: *mut HewLayoutHashMap,
     value: *const c_void,
-    key_layout: HewValueLayout,
-    val_layout: HewValueLayout,
+    mode: InsertMode,
+    key_layout: &HewValueLayout,
+    val_layout: &HewValueLayout,
     release_out: *mut *mut HewReleaseCursor,
 ) -> bool {
-    // SAFETY: caller established exclusive live table and plain layouts.
+    use crate::release_walker::StackSlot;
+    // SAFETY: caller established exclusive live table, ready probe, and matching descriptors.
     unsafe {
         let map = &mut *source;
         let idx = p.index;
         let stride = map.stride;
+        let entries = map.entries;
+        let key_offset = map.key_offset;
+        let val_offset = map.val_offset;
         *release_out = ptr::null_mut();
-        let inserted = if p.is_found() {
-            if val_layout.size > 0 {
-                copy_slot_bytes(
-                    value.cast(),
-                    slot_val(map.entries, idx, stride, map.val_offset),
-                    val_layout.size,
-                );
-            }
-            false
-        } else {
-            if key_layout.size > 0 {
-                copy_slot_bytes(
-                    p.key.cast(),
-                    slot_key(map.entries, idx, stride, map.key_offset),
-                    key_layout.size,
-                );
-            }
-            if val_layout.size > 0 {
-                copy_slot_bytes(
-                    value.cast(),
-                    slot_val(map.entries, idx, stride, map.val_offset),
-                    val_layout.size,
-                );
-            }
-            let state = slot_state(map.entries, idx, stride);
+        if !p.is_found() {
+            copy_slot_bytes(
+                p.key.cast(),
+                slot_key(entries, idx, stride, key_offset),
+                key_layout.size,
+            );
+            copy_slot_bytes(
+                value.cast(),
+                slot_val(entries, idx, stride, val_offset),
+                val_layout.size,
+            );
+            let state = slot_state(entries, idx, stride);
             if *state == TOMBSTONE {
                 map.tombstones -= 1;
             }
             *state = OCCUPIED;
             map.len += 1;
-            true
-        };
+            p.disarm();
+            return true;
+        }
+        let dst_val = slot_val(entries, idx, stride, val_offset);
+        if let Some(drop_fn) = val_layout.drop_fn {
+            let mut old_val_buf = StackSlot::new(val_layout.size, val_layout.align);
+            copy_slot_bytes(dst_val, old_val_buf.as_mut_ptr(), val_layout.size);
+            copy_slot_bytes(value.cast(), dst_val, val_layout.size);
+            // End map borrow before invoking direct drop; `source` pins `CodeRoot`.
+            let _ = map;
+            drop_fn(old_val_buf.as_mut_ptr().cast());
+        } else {
+            copy_slot_bytes(value.cast(), dst_val, val_layout.size);
+        }
+        if mode == InsertMode::TakeElement {
+            if let Some(drop_fn) = key_layout.drop_fn {
+                drop_fn(p.key.cast_mut());
+            }
+        }
         p.disarm();
-        inserted
+        false
     }
 }
 
@@ -1735,34 +2010,77 @@ unsafe fn insert_checked(
         }
         let shared = (*source).owners.load(Ordering::Acquire) != 1;
         let owner = owned_value_budget::current_owner();
-        let key_layout = (*p.map_ptr()).key_layout.value;
-        let val_layout = (*p.map_ptr()).val_layout;
-        if owner.is_none()
-            && !shared
-            && !p.is_staged()
-            && source == p.map_ptr()
-            && is_plain_copy_layout(key_layout)
-            && is_plain_copy_layout(val_layout)
-        {
-            p.require_ready();
-            return insert_plain_in_place(p, source, value, key_layout, val_layout, release_out);
+        let map_ptr = p.map_ptr();
+        let key_layout = &(*map_ptr).key_layout.value;
+        let val_layout = &(*map_ptr).val_layout;
+        if owner.is_none() && !shared && !p.is_staged() && source == map_ptr {
+            let can_fast_in_place = (is_plain_copy_layout(key_layout)
+                && is_plain_copy_layout(val_layout))
+                || (mode == InsertMode::TakeElement
+                    && (!p.is_found()
+                        || (can_direct_drop_or_noop(key_layout)
+                            && can_direct_drop_or_noop(val_layout))))
+                || (mode == InsertMode::Clone
+                    && p.is_found()
+                    && (is_plain_copy_layout(key_layout)
+                        || is_canonical_string_layout(key_layout))
+                    && is_plain_copy_layout(val_layout));
+            if can_fast_in_place {
+                p.require_ready();
+                return insert_in_place_unbudgeted(
+                    p,
+                    source,
+                    value,
+                    mode,
+                    key_layout,
+                    val_layout,
+                    release_out,
+                );
+            }
         }
-        let map = &*p.map_ptr();
-        let write = match MapWrite::prepare_with_owner(
+        insert_checked_slow(
+            p,
             slot,
             source,
             shared,
-            p.cap,
-            p.is_staged(),
             owner.as_ref(),
-        ) {
-            Ok(write) => write,
-            Err(error) => {
-                status.write(error);
-                return false;
-            }
-        };
-        let (key, value_permit) = if let Some(owner) = owner.as_ref() {
+            value,
+            mode,
+            release_out,
+            status,
+        )
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "out-of-line slow path preserves all validated operands from insert_checked"
+)]
+unsafe fn insert_checked_slow(
+    p: &mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
+    source: *mut HewLayoutHashMap,
+    shared: bool,
+    owner: Option<&ValueOwner>,
+    value: *const c_void,
+    mode: InsertMode,
+    release_out: *mut *mut HewReleaseCursor,
+    status: *mut i32,
+) -> bool {
+    // SAFETY: caller validated `p`, `source`, `release_out`, and `status`.
+    unsafe {
+        let map = &*p.map_ptr();
+        let write =
+            match MapWrite::prepare_with_owner(slot, source, shared, p.cap, p.is_staged(), owner) {
+                Ok(write) => write,
+                Err(error) => {
+                    status.write(error);
+                    return false;
+                }
+            };
+        let (key, value_permit) = if let Some(owner) = owner {
             let key = match input_permit_with_owner(
                 owner,
                 &raw const map.key_layout.value,
@@ -1833,7 +2151,7 @@ pub unsafe extern "C" fn hew_hashmap_probe_get_clone_checked(
             p.disarm();
             return false;
         }
-        let layout = (*p.map_ptr()).val_layout;
+        let layout = &(*p.map_ptr()).val_layout;
         if (layout.size > 0 || layout.clone_fn.is_some()) && out.is_null() {
             status.write(hew_cabi::managed::UNDESCRIBED);
             return false;
@@ -1842,17 +2160,15 @@ pub unsafe extern "C" fn hew_hashmap_probe_get_clone_checked(
         let Some(owner) = owned_value_budget::current_owner() else {
             p.require_ready();
             if is_plain_copy_layout(layout) {
-                if layout.size > 0 {
-                    copy_slot_bytes(src, out.cast(), layout.size);
-                }
-            } else if let Err(error) = try_clone_blob(layout, src, out.cast(), "map copy") {
+                copy_slot_bytes(src, out.cast(), layout.size);
+            } else if let Err(error) = try_clone_blob(*layout, src, out.cast(), "map copy") {
                 status.write(error);
                 return false;
             }
             p.disarm();
             return true;
         };
-        let permit = match input_permit_with_owner(&owner, &raw const layout, src.cast(), true) {
+        let permit = match input_permit_with_owner(&owner, layout, src.cast(), true) {
             Ok(permit) => permit,
             Err(error) => {
                 status.write(error);
@@ -1860,7 +2176,7 @@ pub unsafe extern "C" fn hew_hashmap_probe_get_clone_checked(
             }
         };
         p.require_ready();
-        if let Err(error) = copy_input(permit, &layout, src.cast(), out) {
+        if let Err(error) = copy_input(permit, layout, src.cast(), out) {
             status.write(error);
             return false;
         }
@@ -3246,6 +3562,113 @@ mod tests {
             }
             hew_hashmap_free_layout(dm);
             hew_hashmap_free_layout(tm);
+        }
+    }
+
+    #[test]
+    fn insert_take_and_clone_unbudgeted_string_key_refcounts_exact() {
+        use crate::layout_intrinsics::{hew_layout_key_string, hew_layout_val_string};
+        use core::sync::atomic::AtomicU32;
+        use hew_cabi::string::{string_as_str, string_from_str, HewString};
+
+        #[expect(
+            clippy::cast_ptr_alignment,
+            reason = "HewString header stores the AtomicU32 refcount at a 4-byte-aligned offset"
+        )]
+        unsafe fn rc(s: *const HewString) -> u32 {
+            // SAFETY: caller passes a live heap HewString.
+            unsafe {
+                (*s.cast::<u8>()
+                    .add(hew_cabi::string::STRING_DEBUG_REFCOUNT_OFFSET)
+                    .cast::<AtomicU32>())
+                .load(Ordering::Relaxed)
+            }
+        }
+
+        // SAFETY: map and strings are owned by this test.
+        unsafe {
+            let mut map = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_string,
+                &raw const hew_layout_val_string,
+            );
+            let k1 = string_from_str("alpha");
+            let v1 = string_from_str("first-value");
+            let k1_hold = crate::string::hew_string_clone(k1);
+            let v1_hold = crate::string::hew_string_clone(v1);
+            assert_eq!((rc(k1_hold), rc(v1_hold)), (2, 2));
+
+            // New TakeElement insert moves k1 and v1 in without extra retains.
+            let mut probe = HewLayoutMapProbe::empty();
+            assert!(hew_hashmap_probe_ready(
+                &raw mut probe,
+                map,
+                (&raw const k1).cast(),
+                HewMapDirectKeyKind::String as i32,
+                1,
+            ));
+            let (mut rel, mut status) = (ptr::null_mut(), 0);
+            assert!(hew_hashmap_probe_insert_take_checked(
+                &raw mut probe,
+                &raw mut map,
+                (&raw const v1).cast(),
+                &raw mut rel,
+                &raw mut status,
+            ));
+            assert_eq!((status, rc(k1_hold), rc(v1_hold)), (0, 2, 2));
+            hew_release_sync(rel);
+
+            // Present-key TakeElement overwrite drops displaced v1 and duplicate k2.
+            let k2 = string_from_str("alpha");
+            let k2_hold = crate::string::hew_string_clone(k2);
+            let v2 = string_from_str("second-value");
+            let v2_hold = crate::string::hew_string_clone(v2);
+            assert!(hew_hashmap_probe_ready(
+                &raw mut probe,
+                map,
+                (&raw const k2).cast(),
+                HewMapDirectKeyKind::String as i32,
+                1,
+            ));
+            assert!(!hew_hashmap_probe_insert_take_checked(
+                &raw mut probe,
+                &raw mut map,
+                (&raw const v2).cast(),
+                &raw mut rel,
+                &raw mut status,
+            ));
+            assert_eq!(status, 0);
+            hew_release_sync(rel);
+            assert_eq!(rc(v1_hold), 1, "displaced old value must be released");
+            assert_eq!(rc(k2_hold), 1, "duplicate moved key must be released");
+            assert_eq!(rc(k1_hold), 2, "original stored key must stay retained");
+            assert_eq!(rc(v2_hold), 2, "new stored value must stay retained");
+
+            // Get returns retained handle matching "second-value".
+            assert!(hew_hashmap_probe_ready(
+                &raw mut probe,
+                map,
+                (&raw const k1_hold).cast(),
+                HewMapDirectKeyKind::String as i32,
+                0,
+            ));
+            let mut got: *mut HewString = ptr::null_mut();
+            assert!(hew_hashmap_probe_get_clone_checked(
+                &raw mut probe,
+                (&raw mut got).cast(),
+                &raw mut status,
+            ));
+            assert_eq!(
+                (status, string_as_str(got), rc(v2_hold)),
+                (0, "second-value", 3)
+            );
+            crate::string::hew_string_drop(got);
+
+            hew_hashmap_free_layout(map);
+            assert_eq!((rc(k1_hold), rc(v2_hold)), (1, 1));
+            crate::string::hew_string_drop(k1_hold);
+            crate::string::hew_string_drop(k2_hold);
+            crate::string::hew_string_drop(v1_hold);
+            crate::string::hew_string_drop(v2_hold);
         }
     }
 }

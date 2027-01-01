@@ -120,7 +120,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_construct_native",
      "{\"native\": \"fn hew_actor_construct_native( *mut c_void, usize, "
-     "HewDispatchFn, unsafe extern \\\"C\\\" fn(*mut c_void), HewStateCloneFn, "
+     "HewDispatchFn, unsafe extern \\\"C\\\" fn(*mut c_void), "
      "Option<hew_cabi::value::HewValueReleaseStart>, i32, i32, i32, u64, "
      "Option<HewSysDispatchFn>, Option<HewNativeCrashFn>, *mut *mut HewFault, "
      "Option<mailbox::HewCoalesceMatchFn>, i32, "
@@ -128,7 +128,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "HewReleaseCursor, *mut HewCoroState, u32, *const "
      "hew_cabi::value::HewValueLayout, ) -> HewLocalPidId\", "
      "\"wasm32-wasip1\": \"fn hew_actor_construct_native( *mut c_void, usize, "
-     "HewDispatchFn, unsafe extern \\\"C\\\" fn(*mut c_void), HewStateCloneFn, "
+     "HewDispatchFn, unsafe extern \\\"C\\\" fn(*mut c_void), "
      "Option<hew_cabi::value::HewValueReleaseStart>, i32, i32, i32, u64, "
      "Option<HewSysDispatchFn>, Option<HewNativeCrashFn>, *mut *mut HewFault, "
      "Option<mailbox::HewCoalesceMatchFn>, i32, "
@@ -541,26 +541,18 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "HewActorWaitEdge)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_actor_wait_edge_new",
-     "{\"native\": \"fn hew_actor_wait_edge_new( *const HewCoroState, "
-     "local_handles::HewLocalPidId, i32, ) -> *mut HewActorWaitEdge\", "
-     "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_new( *const HewCoroState, "
-     "local_handles::HewLocalPidId, i32, ) -> *mut HewActorWaitEdge\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_wait_edge_new_for_call",
-     "{\"native\": \"fn hew_actor_wait_edge_new_for_call( *const HewCoroState, "
-     "*const HewActorCall, i32, ) -> *mut HewActorWaitEdge\", "
-     "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_new_for_call( *const "
-     "HewCoroState, *const HewActorCall, i32, ) -> *mut HewActorWaitEdge\"}",
+     "{\"native\": \"fn hew_actor_wait_edge_new_for_call( *const HewActorCall, "
+     "i32, ) -> *mut HewActorWaitEdge\", \"wasm32-wasip1\": \"fn "
+     "hew_actor_wait_edge_new_for_call( *const HewActorCall, i32, ) -> *mut "
+     "HewActorWaitEdge\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_wait_edge_new_for_wait",
-     "{\"native\": \"fn hew_actor_wait_edge_new_for_wait( *const HewCoroState, "
-     "*const HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge\", "
+     "{\"native\": \"fn hew_actor_wait_edge_new_for_wait( *const "
+     "HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge\", "
      "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_new_for_wait( *const "
-     "HewCoroState, *const HewNativeActorWait, i32, ) -> *mut "
-     "HewActorWaitEdge\"}",
+     "HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_wait_edge_pending",
@@ -1974,6 +1966,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
     {"hew_coro_state_free",
      "{\"native\": \"fn hew_coro_state_free( *mut HewCoroState)\", "
      "\"wasm32-wasip1\": \"fn hew_coro_state_free( *mut HewCoroState)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_coro_state_give_way",
+     "{\"native\": \"fn hew_coro_state_give_way( *const HewCoroState)\", "
+     "\"wasm32-wasip1\": \"fn hew_coro_state_give_way( *const HewCoroState)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_coro_state_init_construction",

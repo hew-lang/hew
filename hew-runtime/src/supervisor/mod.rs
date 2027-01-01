@@ -450,7 +450,6 @@ pub(crate) unsafe fn trap_with_code(code: i32, reported: bool) {
     if !reported {
         crate::fault::raise_trap(code);
     }
-    crate::cont::abort_if_crash_cleanup_finalizer_trap(trap_kind_name(code));
     let actor_stamped = crate::trap_code::stamp_current_actor_error_code(code);
     if actor_stamped && crate::execution_context::current_context_can_unwind() {
         std::panic::panic_any(crate::actor::HewPanic { code });
@@ -475,20 +474,6 @@ pub(crate) unsafe fn trap_with_code(code: i32, reported: bool) {
     // process termination without asking Rust's unwinder to cross foreign or
     // process-entry frames. Synchronous lifecycle contexts arrive here with an
     // actor stamped but intentionally return for that same generated fallback.
-}
-
-/// Map a trap code to a human-readable trap kind name.
-///
-/// Delegates to the canonical [`ExitReason`] naming so every registered trap
-/// code (including additions) prints its real name here — the local table this
-/// replaces had drifted, printing bare "Trap" for codes 207+. A raw signal
-/// number (not a registered trap code) stays "Trap": this diagnostic names
-/// codegen-emitted trap kinds, not hardware signals.
-fn trap_kind_name(code: i32) -> &'static str {
-    match ExitReason::from_error_code(code) {
-        ExitReason::Signal(_) | ExitReason::Normal => "Trap",
-        reason => reason.trap_kind_name(),
-    }
 }
 
 /// Readiness survives mailbox closure so the unique teardown owner can drain
@@ -587,7 +572,7 @@ pub(crate) fn describe_supervisors(emit: &mut dyn FnMut(String)) {
             roster
                 .retiring_children
                 .iter()
-                .filter(|child| child.is_settled())
+                .filter(|child| child.completion.is_settled())
                 .count(),
         );
         drop(roster);
@@ -628,7 +613,7 @@ pub(crate) struct SupervisorRoster {
     last_identity: u64,
     nested: Vec<NestedRole>,
     /// Children no role holds that have yet to finish.
-    retiring_children: Vec<Arc<crate::actor_native::NativeActorCompletion>>,
+    retiring_children: Vec<RetiringChild>,
     declarations: Vec<declaration::NativeDeclaration>,
     /// Only the initial invocation of a restartable set member may
     /// transfer its evaluated template keys to this actor slot.
@@ -660,6 +645,14 @@ impl Default for SupervisorRoster {
 // destruction first closes external access and drains admitted operations.
 unsafe impl Send for SupervisorRoster {}
 
+/// A child no role holds that has yet to finish: one that has ended, or a
+/// replacement that came too late for its role and is stopping.
+#[derive(Clone)]
+struct RetiringChild {
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    completion: Arc<crate::actor_native::NativeActorCompletion>,
+}
+
 impl SupervisorRoster {
     /// Empty `slot` when it still holds the incarnation `token`.
     fn vacate(&mut self, slot: Slot, token: crate::lifetime::local_handles::HewLocalPidId) {
@@ -678,17 +671,25 @@ impl SupervisorRoster {
         }
     }
 
-    /// Have the supervisor's teardown wait for a child no role holds.
-    fn retire(&mut self, completion: &Arc<crate::actor_native::NativeActorCompletion>) {
+    /// Have the supervisor's teardown see `token`, a child no role holds, to
+    /// its end.
+    fn retire(
+        &mut self,
+        token: crate::lifetime::local_handles::HewLocalPidId,
+        completion: &Arc<crate::actor_native::NativeActorCompletion>,
+    ) {
         self.retiring_children
-            .retain(|pending| !pending.is_finished());
+            .retain(|pending| !pending.completion.is_finished());
         if !completion.is_finished()
             && !self
                 .retiring_children
                 .iter()
-                .any(|pending| Arc::ptr_eq(pending, completion))
+                .any(|pending| Arc::ptr_eq(&pending.completion, completion))
         {
-            self.retiring_children.push(Arc::clone(completion));
+            self.retiring_children.push(RetiringChild {
+                token,
+                completion: Arc::clone(completion),
+            });
         }
     }
 }

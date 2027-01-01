@@ -65,11 +65,11 @@ unsafe extern "C" fn invoke(
             .wait_while(lock.lock_or_recover(), |open| !*open)
             .unwrap();
         drop(guard);
-        let status = if hew_coro_state_is_cancelled(state.cast()) != 0 {
-            let code = crate::coro_state::hew_coro_state_cancel_code(state.cast());
+        let status = if let ResultValue::Failure(code) = env.value {
             fault.write(crate::fault::hew_fault_new(code).cast());
             code
-        } else if let ResultValue::Failure(code) = env.value {
+        } else if hew_coro_state_is_cancelled(state.cast()) != 0 {
+            let code = crate::coro_state::hew_coro_state_cancel_code(state.cast());
             fault.write(crate::fault::hew_fault_new(code).cast());
             code
         } else {
@@ -741,6 +741,60 @@ fn pending_scope_drain_preserves_completed_child_faults() {
     }
 }
 
+/// A stop signal reaches a running `main` whose tasks the stop then finishes.
+/// The waits report no result until their caller has met the cancellation, and
+/// then report the finished tasks, so that the drain ends.
+#[test]
+fn a_task_that_finishes_after_the_signal_does_not_resume_main() {
+    use crate::program_end::tests::{poll_in_main, BeforePoll};
+    let _runtime = TaskRuntime::new();
+    let (readiness, waker) = Readiness::new();
+    for event in [BeforePoll::Nothing, BeforePoll::Signal] {
+        let (started, receive) = mpsc::channel();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        poll_in_main(event, |main| {
+            // SAFETY: this test owns the scope, its task and both waits, and
+            // drains the scope before it closes it.
+            unsafe {
+                let scope = hew_checked_scope_new(main);
+                let task = spawn(
+                    scope,
+                    started,
+                    Arc::clone(&gate),
+                    Arc::clone(&drops),
+                    ResultValue::Owned,
+                );
+                receive.recv().unwrap();
+                let wait = hew_checked_task_wait_new(task, waker.descriptor());
+                let drain = hew_checked_scope_wait_new(scope, waker.descriptor(), ptr::null());
+                release(&gate);
+                while !checked(task).lock_or_recover().completed {
+                    readiness.wait();
+                }
+                if event == BeforePoll::Signal {
+                    assert_eq!(hew_checked_task_wait_status(wait), PENDING);
+                    hew_checked_task_wait_cancel(wait);
+                }
+                assert_eq!(hew_checked_task_wait_status(wait), 1);
+                hew_checked_task_wait_free(wait);
+                if event == BeforePoll::Signal {
+                    assert_eq!(hew_checked_scope_wait_status(drain), PENDING);
+                    hew_checked_scope_cancel(scope);
+                }
+                assert_eq!(hew_checked_scope_wait_status(drain), READY);
+                let mut fault = ptr::null_mut();
+                assert_eq!(hew_checked_scope_wait_take_fault(drain, &raw mut fault), 0);
+                assert!(fault.is_null());
+                hew_checked_scope_wait_free(drain);
+                hew_checked_scope_close(scope);
+            }
+        });
+        // The environment of the task, and the result nobody took.
+        assert_eq!(drops.load(Ordering::SeqCst), 11, "{event:?}");
+    }
+}
+
 #[test]
 fn cancellation_does_not_release_captures_before_the_child_stops() {
     check_pending_cancellation(false);
@@ -749,6 +803,66 @@ fn cancellation_does_not_release_captures_before_the_child_stops() {
 #[test]
 fn an_unwinding_body_does_not_report_its_child_cancellation_as_a_second_failure() {
     check_pending_cancellation(true);
+}
+
+/// The body and both children stop because the scope ended, in any order.
+#[test]
+fn a_scope_reports_its_own_ending_once() {
+    use crate::fault::HEW_FAULT_DEADLINE;
+    for reason in [HEW_FAULT_DEADLINE, HEW_FAULT_CANCELLED] {
+        for body_reports in [false, true] {
+            assert_eq!(endings(reason, reason, body_reports), (reason, false));
+        }
+    }
+    // A child whose own deadline passed in a scope that still had time failed.
+    assert_eq!(
+        endings(0, HEW_FAULT_DEADLINE, false),
+        (HEW_FAULT_DEADLINE, true)
+    );
+}
+
+/// End a scope with `reason`, or not at all for 0, while both of its children
+/// end with `child`. Returns the code it reports and whether more follow.
+fn endings(reason: i32, child: i32, body_reports: bool) -> (i32, bool) {
+    let _runtime = TaskRuntime::new();
+    let (readiness, waker) = Readiness::new();
+    let (started, receive) = mpsc::channel();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // SAFETY: this test owns the scope, handles and wait, and drains before closing.
+    unsafe {
+        let scope = hew_checked_scope_new(ptr::null_mut());
+        for _ in 0..2 {
+            let task = spawn(
+                scope,
+                started.clone(),
+                Arc::clone(&gate),
+                Arc::clone(&drops),
+                ResultValue::Failure(child),
+            );
+            hew_task_free(task);
+        }
+        for _ in 0..2 {
+            receive.recv().unwrap();
+        }
+        if reason != 0 {
+            hew_cancel_token_cancel((*scope).cancel_token, reason);
+        }
+        let wait = hew_checked_scope_wait_new(scope, waker.descriptor(), ptr::null());
+        release(&gate);
+        while hew_checked_scope_wait_status(wait) == PENDING {
+            readiness.wait();
+        }
+        let mut fault = if body_reports {
+            crate::fault::hew_fault_new(reason)
+        } else {
+            ptr::null_mut()
+        };
+        let code = hew_checked_scope_wait_join_fault(wait, &raw mut fault);
+        hew_checked_scope_wait_free(wait);
+        hew_checked_scope_close(scope);
+        (code, Box::from_raw(fault).without_primary().is_some())
+    }
 }
 
 fn check_pending_cancellation(failing_body: bool) {

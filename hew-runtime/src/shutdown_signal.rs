@@ -40,6 +40,8 @@ static SUBSCRIBERS: Mutex<Vec<Arc<ChannelCore>>> = Mutex::new(Vec::new());
 static SUBSCRIBED: AtomicUsize = AtomicUsize::new(0);
 /// The actor runtime has started and owns the default reaction.
 static RUNTIME_HANDLES: AtomicBool = AtomicBool::new(false);
+/// A program with the actor runtime has done its work and is being taken down.
+static PROGRAM_DONE: AtomicBool = AtomicBool::new(false);
 #[cfg(unix)]
 static INSTALL: Once = Once::new();
 static INSTALL_REPORT: Once = Once::new();
@@ -157,7 +159,28 @@ fn request_runtime_shutdown(signal: c_int) -> bool {
         crate::shutdown::request_from_signal();
         true
     } else {
-        false
+        // The program is done: nothing is left to request.
+        note_while_ending(signal)
+    }
+}
+
+/// Record a first signal that finds the program done, so that it changes only
+/// how the process ends. False when the program still runs, or never started
+/// the actor runtime. Async-signal-safe.
+fn note_while_ending(signal: c_int) -> bool {
+    PROGRAM_DONE.load(Ordering::Acquire)
+        && SHUTDOWN_SIGNAL
+            .compare_exchange(0, signal, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+}
+
+/// The program's work and its stop are over. Cleanup withdraws the runtime's
+/// reaction next, and a signal that arrives from then on, or that the
+/// dispatcher has yet to read, must not end the process before its final
+/// status and its last output.
+pub(crate) fn program_done() {
+    if RUNTIME_HANDLES.load(Ordering::Acquire) {
+        PROGRAM_DONE.store(true, Ordering::Release);
     }
 }
 
@@ -316,6 +339,7 @@ pub(crate) fn unsubscribe(core: &Arc<ChannelCore>) {
 /// when the dispatcher cannot start.
 #[no_mangle]
 pub extern "C" fn hew_shutdown_signal_stream() -> *mut crate::stream::HewStreamPair {
+    crate::generator::refuse("receive signals");
     crate::program_end::note_main_takes_part();
     match subscribe() {
         Ok(core) => crate::stream::shutdown_signal_stream(core),
@@ -555,6 +579,9 @@ mod unix {
             wake(fd, WAKE_TERMINATE);
             return;
         }
+        if super::note_while_ending(signal) {
+            return;
+        }
         super::platform_default(signal);
     }
 
@@ -736,6 +763,52 @@ mod tests {
         super::unsubscribe(&later);
         crate::reactor::reset_listener_admission();
         crate::timer_periodic::reset_periodic_admission();
+    }
+
+    /// The first signal that finds the program done leaves its exit status
+    /// alone, whether it arrives after cleanup withdrew the runtime's reaction
+    /// or was waiting for the dispatcher then. A second one ends the process.
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "spawns a subprocess; Miri cannot posix_spawn")]
+    fn a_signal_during_cleanup_keeps_the_exit_status() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let run = |order: &str| {
+            std::process::Command::new(std::env::current_exe().expect("current_exe"))
+                .args([
+                    "--exact",
+                    "shutdown_signal::tests::_helper_signal_during_cleanup",
+                ])
+                .env("HEW_SIGNAL_DURING_CLEANUP", order)
+                .status()
+                .expect("run the helper")
+        };
+        assert_eq!(run("arrives").code(), Some(7));
+        assert_eq!(run("unread").code(), Some(7));
+        assert_eq!(run("twice").signal(), Some(libc::SIGTERM));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn _helper_signal_during_cleanup() {
+        let Some(order) = std::env::var_os("HEW_SIGNAL_DURING_CLEANUP") else {
+            return;
+        };
+        super::install_runtime_handlers().expect("install the handlers");
+        super::program_done();
+        super::disarm_runtime_handlers();
+        if order == "unread" {
+            super::deliver(libc::SIGTERM);
+        } else {
+            // SAFETY: the handler runs on this thread before `raise` returns.
+            unsafe { libc::raise(libc::SIGTERM) };
+        }
+        if order == "twice" {
+            // SAFETY: as above.
+            unsafe { libc::raise(libc::SIGTERM) };
+        }
+        std::process::exit(7);
     }
 
     #[test]

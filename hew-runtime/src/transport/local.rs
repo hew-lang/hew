@@ -41,7 +41,9 @@ pub(crate) fn unix_socket_path(address: &str) -> Option<&Path> {
 /// Keep the pathname guard alive until the socket has closed. Never unlink
 /// on bind failure: an existing file may belong to a different process.
 pub(super) fn bind(path: &Path) -> std::io::Result<(Socket, SocketPath)> {
-    let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+    let socket = crate::generator::host("use the network", || {
+        Socket::new(Domain::UNIX, Type::STREAM, None)
+    })?;
     socket.bind(&SockAddr::unix(path)?)?;
     let guard = SocketPath::new(path)?;
     socket.listen(128)?;

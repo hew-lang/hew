@@ -86,6 +86,20 @@ unsafe fn payload_size(ptr: *mut c_void) -> usize {
     unsafe { ptr.cast::<u8>().sub(HEADER).cast::<usize>().read() }
 }
 
+/// Return the payload size recorded for a live block handed out by
+/// [`buf_alloc`], [`buf_try_alloc`], or [`buf_realloc`].
+///
+/// # Safety
+///
+/// `ptr` must be a non-null pointer returned by this module and still live.
+#[must_use]
+#[inline]
+pub unsafe fn buf_size(ptr: *const c_void) -> usize {
+    // SAFETY: caller guarantees `ptr` came from this module and is still live;
+    // `payload_size` only reads the immutable size header before `ptr`.
+    unsafe { payload_size(ptr.cast_mut()) }
+}
+
 /// Allocate a `size`-byte payload, returning null when the allocator cannot
 /// satisfy the request.
 ///
@@ -96,6 +110,7 @@ unsafe fn payload_size(ptr: *mut c_void) -> usize {
 ///
 /// The result must be released with [`buf_free`], never `libc::free`.
 #[must_use]
+#[inline]
 #[expect(
     clippy::cast_ptr_alignment,
     reason = "the block is allocated with align BUF_ALIGN (16) >= align_of::<usize>()"
@@ -124,6 +139,7 @@ pub fn buf_try_alloc(size: usize) -> *mut c_void {
 ///
 /// The result must be released with [`buf_free`], never `libc::free`.
 #[must_use]
+#[inline]
 pub fn buf_alloc(size: usize) -> *mut c_void {
     let ptr = buf_try_alloc(size);
     if ptr.is_null() {
@@ -183,6 +199,7 @@ pub unsafe fn buf_realloc(ptr: *mut c_void, new_size: usize) -> *mut c_void {
 ///
 /// `ptr`, if non-null, must have come from this module and must not have been
 /// released already.
+#[inline]
 pub unsafe fn buf_free(ptr: *mut c_void) {
     if ptr.is_null() {
         return;
@@ -381,6 +398,7 @@ mod tests {
                 // SAFETY: the payload owns `max(size, 1)` bytes and is freed once.
                 unsafe {
                     assert_eq!(payload_size(payload), size.max(1), "{name}({size}) header");
+                    assert_eq!(buf_size(payload), size.max(1), "{name}({size}) buf_size");
                     fill(payload, size.max(1), size);
                     let ((), calls) = recorded(|| buf_free(payload));
                     assert_eq!(

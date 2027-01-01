@@ -34,10 +34,6 @@ pub(crate) unsafe fn make_native(actor: *mut HewActor) {
     }
 }
 
-unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
-    crate::mem::buf_alloc(1)
-}
-
 /// Build one published native actor with a byte of state for the constructor
 /// `state` runs, as a compiled one does: the actor's first turn waits until
 /// the supervisor has taken it in. `prepare` sees the actor before anyone can
@@ -65,7 +61,6 @@ pub(crate) unsafe fn build_native(
             1,
             dispatch,
             release_state,
-            clone_state,
             None,
             0,
             0,

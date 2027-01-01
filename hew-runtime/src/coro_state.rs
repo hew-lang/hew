@@ -248,6 +248,21 @@ pub(crate) unsafe fn rebind_reader(
     }
 }
 
+/// The context of an invocation that owns it, below which its scopes nest.
+/// # Safety
+/// `state` owns its context, whose lexical scopes stay as they are for the
+/// returned borrow.
+unsafe fn base_context<'a>(state: *const HewCoroState) -> &'a InvocationContext {
+    // SAFETY: the caller keeps the whole chain live.
+    unsafe {
+        let mut base = (*state).execution();
+        while let Some(enclosing) = base.previous.as_ref() {
+            base = enclosing;
+        }
+        base
+    }
+}
+
 /// End the read of a producer that suspended for its next reader. What its
 /// scopes still run follows nobody meanwhile: the last reader's cancellation
 /// and deadline are over with its read.
@@ -256,10 +271,7 @@ pub(crate) unsafe fn rebind_reader(
 pub(crate) unsafe fn leave_reader(state: *mut HewCoroState) {
     // SAFETY: the caller owns the whole chain of the body's lexical scopes.
     unsafe {
-        let mut base = (*state).execution();
-        while let Some(enclosing) = base.previous.as_ref() {
-            base = enclosing;
-        }
+        let base = base_context(state);
         if base
             .token
             .as_ref()
@@ -268,6 +280,17 @@ pub(crate) unsafe fn leave_reader(state: *mut HewCoroState) {
             crate::cancel_token::hew_cancel_token_move(base.token, std::ptr::null_mut());
         }
     }
+}
+
+/// Bind a suspended invocation to a consumer outside every actor turn.
+/// # Safety
+/// The caller exclusively owns the suspended invocation.
+pub(crate) unsafe fn unbind_consumer(state: *mut HewCoroState) {
+    // SAFETY: the caller owns this invocation exclusively.
+    let execution = unsafe { (*state).execution_mut() };
+    execution.actor_turn = crate::lifetime::live_actors::ActorIncarnation::NONE;
+    execution.actor_message_type = crate::execution_context::NO_MESSAGE;
+    execution.set_construction(None);
 }
 
 /// Replace the poll suppression `lent` to a suspended producer by its last
@@ -1066,8 +1089,10 @@ pub unsafe extern "C" fn hew_coro_state_cancel(state: *const HewCoroState) {
         if unsafe { (*state).invocation.flags } & hew_cabi::coro::OWNS_CONTEXT == 0 {
             std::process::abort();
         }
-        // SAFETY: the caller keeps the state and its owned token live.
-        unsafe { hew_cancel_token_cancel((*state).execution().token, 1) };
+        // A scope inside may handle its own cancellation, so the request goes
+        // to the token above every scope the frame is in.
+        // SAFETY: the caller keeps the state and its owned tokens live.
+        unsafe { hew_cancel_token_cancel(base_context(state).token, 1) };
     }
 }
 
@@ -1179,6 +1204,20 @@ pub unsafe extern "C" fn hew_coro_state_waker(state: *const HewCoroState) -> *co
     }
     // SAFETY: caller keeps state live for the borrow.
     unsafe { &*state }.execution().waker.descriptor()
+}
+
+/// Let other work run before `state` goes on, as at a safepoint: its next wait
+/// ends at once.
+///
+/// # Safety
+/// `state` is the live invocation this thread runs.
+#[no_mangle]
+pub unsafe extern "C" fn hew_coro_state_give_way(state: *const HewCoroState) {
+    // SAFETY: the caller runs this live invocation.
+    unsafe {
+        crate::actor_native::note_yield(state);
+        (*state).execution().waker.wake();
+    }
 }
 
 /// Whether the running body is cancelled. A deferred region runs to
@@ -1426,7 +1465,10 @@ pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u3
         }
         return 2;
     }
-    let runnable = crate::platform::executor::has_runnable_work();
+    // An arm of a selection gives way each time, for its timer or another arm
+    // may have won. The WASI driver counts a due timer as work itself.
+    let runnable = crate::platform::executor::has_runnable_work()
+        || cfg!(not(target_arch = "wasm32")) && crate::turn_poll::stepping_arm();
     if runnable {
         // SAFETY: as above.
         unsafe { crate::actor_native::note_yield(state) };

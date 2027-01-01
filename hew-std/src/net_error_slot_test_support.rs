@@ -101,8 +101,7 @@ impl Drop for ActorContextGuard {
 }
 
 /// Install `actor` as the current dispatch's actor for the duration of `f`
-/// — the same install/restore bracket codegen places around every real
-/// dispatch (`hew_context_install`/`hew_context_restore`) — so
+/// — as the scheduler does around every dispatch — so
 /// `hew_actor_current_id()` resolves to `actor`'s id inside `f` exactly as
 /// it would mid-dispatch. Context restoration is unwind-safe: it happens in
 /// `ActorContextGuard::drop`, which still runs if `f` panics.

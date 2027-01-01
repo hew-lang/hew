@@ -534,18 +534,10 @@ pub struct HewMsgNode {
     pub trace_context: HewTraceContext,
     /// Sender identity stamped by the admitting runtime.
     pub caller: crate::actor_caller::HewCallerStamp,
-    /// Opaque handle for an associated `HewCancellationToken`.
-    /// `CANCEL_TOKEN_NONE (0)` when no token is attached.
-    /// Not serialized across nodes; `validate_cross_node_send_params` refuses it.
-    pub cancel_token_handle: u64,
     /// Application-defined message type tag.
     pub msg_type: i32,
     /// Completion and stream-start requests must survive mailbox overflow.
     pub obligated: bool,
-    /// Payload classification for mailbox envelope routing.
-    /// `MailboxPayloadClass::Unit (0)` on all existing allocators (zero-init
-    /// backward-compatible). See `crate::mailbox_envelope::MailboxPayloadClass`.
-    pub payload_class: u8,
 }
 
 const _: () = assert!(std::mem::offset_of!(HewMsgNode, next) == 0);
@@ -752,10 +744,8 @@ unsafe fn msg_node_alloc_with_trace(
         (*node).obligated = !reply_channel.is_null();
         (*node).envelope = envelope;
         (*node).trace_context = trace_context;
-        (*node).payload_class = 0;
         (*node).caller = caller;
         (*envelope).sent.stamp(caller);
-        (*node).cancel_token_handle = 0;
         crate::request_state::bind_reply(envelope, reply_channel.cast());
     }
 
@@ -795,12 +785,9 @@ unsafe fn msg_node_init_owned(
         } else {
             trace
         };
-        // Explicit zero-init for the mailbox-envelope ABI fields.
-        (*node).payload_class = 0;
         let caller = crate::actor_caller::local_sender();
         (*node).caller = caller;
         (*envelope).sent.stamp(caller);
-        (*node).cancel_token_handle = 0;
     }
 
     #[cfg(test)]
@@ -6137,8 +6124,6 @@ mod tests {
                 flags: 0x01,
             };
             (*reservation.node).trace_context = replacement_trace;
-            (*reservation.node).payload_class = 2;
-            (*reservation.node).cancel_token_handle = 0xDEAD_BEEF_CAFE_0001;
 
             assert!(matches!(reservation.publish(), SendOutcome::Coalesced));
 
@@ -6160,8 +6145,6 @@ mod tests {
                 replacement_trace.parent_span_id
             );
             assert_eq!((*node).trace_context.flags, replacement_trace.flags);
-            assert_eq!((*node).payload_class, 2);
-            assert_eq!((*node).cancel_token_handle, 0xDEAD_BEEF_CAFE_0001);
             hew_msg_node_free(node);
             assert_eq!(replacement.strong_count(), 1);
             assert_eq!(COALESCE_TEST_DROPS.load(Ordering::SeqCst), 2);

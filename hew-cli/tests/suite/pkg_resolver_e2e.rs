@@ -165,6 +165,7 @@ struct RepairRegistry {
 
 struct RepairPackage {
     name: &'static str,
+    version: &'static str,
     tarball: Vec<u8>,
     checksum: String,
     before_metadata: Option<GenerationSwap>,
@@ -207,6 +208,7 @@ impl Drop for RepairRegistry {
 fn start_repair_registry(tarball: Vec<u8>, checksum: String) -> RepairRegistry {
     start_repair_registry_packages(vec![RepairPackage {
         name: "foo",
+        version: "0.2.1",
         tarball,
         checksum,
         before_metadata: None,
@@ -288,44 +290,13 @@ fn start_repair_registry_packages(mut packages: Vec<RepairPackage>) -> RepairReg
                 continue;
             }
 
-            let package = packages.iter_mut().find(|package| {
-                path == format!("/api/v1/packages/{}", package.name)
-                    || path == format!("/packages/{}/0.2.1.tar.zst", package.name)
-            });
-            let Some(package) = package else {
-                write_json_response(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
-                continue;
+            let archive_path = |package: &RepairPackage| {
+                format!("/packages/{}/{}.tar.zst", package.name, package.version)
             };
-
-            if path.starts_with("/api/v1/packages/") {
-                if let Some(before_metadata) = package.before_metadata.take() {
-                    before_metadata.apply(&thread_api_url);
-                }
-                thread_package_requests.fetch_add(1, Ordering::Relaxed);
-                let download_url =
-                    format!("http://{address}/packages/{}/0.2.1.tar.zst", package.name);
-                let sig = publisher.sign(package.checksum.as_bytes());
-                let canonical = format!(
-                    "registry:v1:{}@0.2.1:{}:{sig}:{PUBLISHED_AT}",
-                    package.name, package.checksum
-                );
-                let registry_sig = registry_key.sign(canonical.as_bytes());
-                let body = serde_json::json!({
-                    "versions": [{
-                        "name": package.name,
-                        "vers": "0.2.1",
-                        "cksum": package.checksum,
-                        "sig": sig,
-                        "key_fp": publisher_fp,
-                        "registry_sig": registry_sig,
-                        "registry_key_fp": "fixture-registry",
-                        "published_at": PUBLISHED_AT,
-                        "dl": download_url,
-                    }]
-                })
-                .to_string();
-                write_json_response(&mut stream, "200 OK", &body);
-            } else {
+            if let Some(package) = packages
+                .iter()
+                .find(|package| path == archive_path(package))
+            {
                 thread_download_requests.fetch_add(1, Ordering::Relaxed);
                 write!(
                     stream,
@@ -334,7 +305,41 @@ fn start_repair_registry_packages(mut packages: Vec<RepairPackage>) -> RepairReg
                 )
                 .expect("write tarball headers");
                 stream.write_all(&package.tarball).expect("write tarball");
+                continue;
             }
+
+            let mut versions = Vec::new();
+            for package in &mut packages {
+                if path != format!("/api/v1/packages/{}", package.name) {
+                    continue;
+                }
+                if let Some(before_metadata) = package.before_metadata.take() {
+                    before_metadata.apply(&thread_api_url);
+                }
+                let sig = publisher.sign(package.checksum.as_bytes());
+                let canonical = format!(
+                    "registry:v1:{}@{}:{}:{sig}:{PUBLISHED_AT}",
+                    package.name, package.version, package.checksum
+                );
+                versions.push(serde_json::json!({
+                    "name": package.name,
+                    "vers": package.version,
+                    "cksum": package.checksum,
+                    "sig": sig,
+                    "key_fp": publisher_fp,
+                    "registry_sig": registry_key.sign(canonical.as_bytes()),
+                    "registry_key_fp": "fixture-registry",
+                    "published_at": PUBLISHED_AT,
+                    "dl": format!("http://{address}{}", archive_path(package)),
+                }));
+            }
+            if versions.is_empty() {
+                write_json_response(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
+                continue;
+            }
+            thread_package_requests.fetch_add(1, Ordering::Relaxed);
+            let body = serde_json::json!({ "versions": versions }).to_string();
+            write_json_response(&mut stream, "200 OK", &body);
         }
     });
 
@@ -457,7 +462,6 @@ fn pkg_registry_404_refuses_stale_cache() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("foo"), "{stderr}");
-    assert!(stderr.contains("0.2.1"), "{stderr}");
     assert!(
         stderr.contains(&format!("{registry_api}/packages/foo")),
         "{stderr}"
@@ -466,6 +470,107 @@ fn pkg_registry_404_refuses_stale_cache() {
     assert!(stderr.contains("was not used"), "{stderr}");
     assert!(stderr.contains("--offline"), "{stderr}");
     assert!(!project.join(".hew/packages/foo").exists());
+}
+
+/// Publish `packages`, each a name, version and `[dependencies]` text, and
+/// install what `dependencies` asks for.
+fn install_online(
+    dependencies: &str,
+    packages: &[(&'static str, &'static str, &str)],
+    broken: &str,
+) -> (Output, Vec<String>, usize) {
+    let root = support::tempdir();
+    let home = root.path().join("home");
+    let project = root.path().join("app");
+    let cache = root.path().join("cache");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    write_manifest(&project, dependencies);
+    let package = |&(name, version, dependencies): &(&'static str, &'static str, &str)| {
+        let id = format!("{name}-{version}");
+        let source = root.path().join(&id);
+        std::fs::create_dir_all(&source).unwrap();
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\n\n[dependencies]\n{dependencies}"
+        );
+        std::fs::write(source.join("hew.toml"), manifest).unwrap();
+        std::fs::write(
+            source.join(format!("{name}.hew")),
+            "pub fn answer() -> i64 { 42 }\n",
+        )
+        .unwrap();
+        let mut packed = hew_pkg::tarball::pack(&source, &[], &[]).unwrap();
+        if id == broken {
+            packed.data.truncate(1);
+        }
+        RepairPackage {
+            name,
+            version,
+            tarball: packed.data,
+            checksum: packed.checksum,
+            before_metadata: None,
+        }
+    };
+    let registry = start_repair_registry_packages(packages.iter().map(package).collect());
+    write_config(&home, &cache, Some(&registry.api_url));
+    let output = run_pkg_bounded(
+        &home,
+        &project,
+        &["pkg", "install", "--registry", "mock"],
+        "online install",
+    );
+    let lock = std::fs::read_to_string(project.join("hew.lock")).unwrap_or_default();
+    let versions = lock
+        .split("[[package]]")
+        .skip(1)
+        .map(|entry| {
+            let field = |key: &str| {
+                let value = entry.lines().find_map(|line| line.strip_prefix(key));
+                value.unwrap().trim_matches('"').to_owned()
+            };
+            format!("{}-{}", field("name = "), field("version = "))
+        })
+        .collect();
+    (
+        output,
+        versions,
+        registry.download_requests.load(Ordering::Relaxed),
+    )
+}
+
+/// Only alpha 1.0.0 goes with the one beta there is, which shows after alpha
+/// 2.0.0 was fetched.
+#[test]
+fn pkg_online_install_falls_back_to_a_version_that_fits() {
+    let (output, versions, downloads) = install_online(
+        "alpha = \"*\"\nbeta = \"*\"\n",
+        &[
+            ("alpha", "1.0.0", ""),
+            ("alpha", "2.0.0", "beta = \"<=1.0.0\"\n"),
+            ("beta", "2.0.0", ""),
+        ],
+        "",
+    );
+    assert!(output.status.success(), "{}", describe_output(&output));
+    assert_eq!(versions, ["alpha-1.0.0", "beta-2.0.0"]);
+    assert_eq!(downloads, 3);
+}
+
+/// The root's requirement counts before alpha's wider one is met.
+#[test]
+fn pkg_online_install_never_fetches_a_version_the_root_rules_out() {
+    let (output, versions, downloads) = install_online(
+        "alpha = \"*\"\nbeta = \"=1.0.0\"\n",
+        &[
+            ("alpha", "1.0.0", "beta = \"*\"\n"),
+            ("beta", "1.0.0", ""),
+            ("beta", "2.0.0", ""),
+        ],
+        "beta-2.0.0",
+    );
+    assert!(output.status.success(), "{}", describe_output(&output));
+    assert_eq!(versions, ["alpha-1.0.0", "beta-1.0.0"]);
+    assert_eq!(downloads, 2);
 }
 
 #[test]
@@ -847,12 +952,14 @@ fn pkg_online_install_keeps_registry_confirmed_generation_after_pointer_swap() {
     let registry_a = start_repair_registry_packages(vec![
         RepairPackage {
             name: "foo",
+            version: "0.2.1",
             tarball: packed_a.data,
             checksum: packed_a.checksum,
             before_metadata: None,
         },
         RepairPackage {
             name: "zzgate",
+            version: "0.2.1",
             tarball: gate_package.data,
             checksum: gate_package.checksum,
             before_metadata: Some(GenerationSwap {

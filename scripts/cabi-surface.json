@@ -184,8 +184,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_construct_native( *mut c_void, usize, HewDispatchFn, unsafe extern \"C\" fn(*mut c_void), HewStateCloneFn, Option<hew_cabi::value::HewValueReleaseStart>, i32, i32, i32, u64, Option<HewSysDispatchFn>, Option<HewNativeCrashFn>, *mut *mut HewFault, Option<mailbox::HewCoalesceMatchFn>, i32, Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut HewReleaseCursor, *mut HewCoroState, u32, *const hew_cabi::value::HewValueLayout, ) -> HewLocalPidId",
-        "wasm32-wasip1": "fn hew_actor_construct_native( *mut c_void, usize, HewDispatchFn, unsafe extern \"C\" fn(*mut c_void), HewStateCloneFn, Option<hew_cabi::value::HewValueReleaseStart>, i32, i32, i32, u64, Option<HewSysDispatchFn>, Option<HewNativeCrashFn>, *mut *mut HewFault, Option<mailbox::HewCoalesceMatchFn>, i32, Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut HewReleaseCursor, *mut HewCoroState, u32, *const hew_cabi::value::HewValueLayout, ) -> HewLocalPidId"
+        "native": "fn hew_actor_construct_native( *mut c_void, usize, HewDispatchFn, unsafe extern \"C\" fn(*mut c_void), Option<hew_cabi::value::HewValueReleaseStart>, i32, i32, i32, u64, Option<HewSysDispatchFn>, Option<HewNativeCrashFn>, *mut *mut HewFault, Option<mailbox::HewCoalesceMatchFn>, i32, Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut HewReleaseCursor, *mut HewCoroState, u32, *const hew_cabi::value::HewValueLayout, ) -> HewLocalPidId",
+        "wasm32-wasip1": "fn hew_actor_construct_native( *mut c_void, usize, HewDispatchFn, unsafe extern \"C\" fn(*mut c_void), Option<hew_cabi::value::HewValueReleaseStart>, i32, i32, i32, u64, Option<HewSysDispatchFn>, Option<HewNativeCrashFn>, *mut *mut HewFault, Option<mailbox::HewCoalesceMatchFn>, i32, Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut HewReleaseCursor, *mut HewCoroState, u32, *const hew_cabi::value::HewValueLayout, ) -> HewLocalPidId"
       },
       "symbol": "hew_actor_construct_native"
     },
@@ -1066,23 +1066,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_wait_edge_new( *const HewCoroState, local_handles::HewLocalPidId, i32, ) -> *mut HewActorWaitEdge",
-        "wasm32-wasip1": "fn hew_actor_wait_edge_new( *const HewCoroState, local_handles::HewLocalPidId, i32, ) -> *mut HewActorWaitEdge"
-      },
-      "symbol": "hew_actor_wait_edge_new"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "non-declarable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_actor_wait_edge_new_for_call( *const HewCoroState, *const HewActorCall, i32, ) -> *mut HewActorWaitEdge",
-        "wasm32-wasip1": "fn hew_actor_wait_edge_new_for_call( *const HewCoroState, *const HewActorCall, i32, ) -> *mut HewActorWaitEdge"
+        "native": "fn hew_actor_wait_edge_new_for_call( *const HewActorCall, i32, ) -> *mut HewActorWaitEdge",
+        "wasm32-wasip1": "fn hew_actor_wait_edge_new_for_call( *const HewActorCall, i32, ) -> *mut HewActorWaitEdge"
       },
       "symbol": "hew_actor_wait_edge_new_for_call"
     },
@@ -1096,8 +1081,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_wait_edge_new_for_wait( *const HewCoroState, *const HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge",
-        "wasm32-wasip1": "fn hew_actor_wait_edge_new_for_wait( *const HewCoroState, *const HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge"
+        "native": "fn hew_actor_wait_edge_new_for_wait( *const HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge",
+        "wasm32-wasip1": "fn hew_actor_wait_edge_new_for_wait( *const HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge"
       },
       "symbol": "hew_actor_wait_edge_new_for_wait"
     },
@@ -4933,6 +4918,21 @@
         "wasm32-wasip1": "fn hew_coro_state_free( *mut HewCoroState)"
       },
       "symbol": "hew_coro_state_free"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_coro_state_give_way( *const HewCoroState)",
+        "wasm32-wasip1": "fn hew_coro_state_give_way( *const HewCoroState)"
+      },
+      "symbol": "hew_coro_state_give_way"
     },
     {
       "availability": [

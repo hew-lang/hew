@@ -129,7 +129,13 @@ fn measure_until_exit(name: &str, opt_level: &str, status: i32) -> BTreeMap<Stri
     let binary = hew_testutil::compiled_binary_path(dir.path(), name);
     let mut build = hew_command();
     build
-        .args(["build", "--opt-level", opt_level, "-o"])
+        .args([
+            "build",
+            crate::support::LINK,
+            "--opt-level",
+            opt_level,
+            "-o",
+        ])
         .arg(&binary)
         .arg(fixture(name))
         .current_dir(dir.path());

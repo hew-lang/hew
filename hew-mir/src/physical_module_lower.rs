@@ -496,7 +496,7 @@ fn lower_physical_with_inventory(
     check_physical_module(physical)
 }
 
-type SuspensionOwners = BTreeMap<(BlockId, usize), BTreeSet<StorageId>>;
+type SuspensionOwners = BTreeMap<(BlockId, usize), Vec<StorageId>>;
 
 fn project_frame_roots(
     module: &PhysicalModule,
@@ -1520,7 +1520,7 @@ fn lower_function(
     };
     let mut record_owners = |block, semantic_index, physical_index| -> Result<(), PhysicalError> {
         if let Some(owners) = lowerer.lifetimes.suspension_owners(block, semantic_index) {
-            let mut slots = BTreeSet::new();
+            let mut slots = Vec::new();
             for &base in owners {
                 let id = storage_for(base)?;
                 let slot = &lowerer.storage[id.0 as usize];
@@ -1530,7 +1530,7 @@ fn lower_function(
                         StorageOrigin::ActorState { .. } | StorageOrigin::Capture { .. }
                     )
                 {
-                    slots.insert(id);
+                    slots.push(id);
                 }
             }
             owner_sites.insert((block, physical_index), slots);
@@ -1568,15 +1568,15 @@ fn lower_function(
                 .lifetimes
                 .debug_block(block.id)
                 .expect("reachable checked SIR block has debug availability");
-            available.insert(
-                block.id,
-                debug
-                    .entry
-                    .iter()
-                    .copied()
-                    .map(storage_for)
-                    .collect::<Result<_, _>>()?,
-            );
+            let mut entry = debug
+                .entry
+                .iter()
+                .copied()
+                .map(storage_for)
+                .collect::<Result<Vec<_>, _>>()?;
+            entry.sort_unstable();
+            entry.dedup();
+            available.insert(block.id, entry);
             let (mut bound, mut ended) = (BTreeSet::new(), BTreeSet::new());
             for (index, (operation, change)) in block.ops.iter().zip(&debug.changes).enumerate() {
                 // Fold changes from elided semantic operations into the next

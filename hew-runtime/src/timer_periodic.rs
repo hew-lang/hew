@@ -1,9 +1,8 @@
 //! Periodic timer support for Hew actors.
 //!
-//! Provides `hew_actor_schedule_periodic` which schedules a repeating
-//! self-send to an actor at a fixed interval using the runtime's timer wheel.
+//! An actor's `#[every]` handlers each have a repeating self-send on the
+//! runtime's timer wheel, armed when the actor is published.
 
-use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -97,19 +96,6 @@ fn wheel_removed(wheel: *mut HewTimerWheel) {
     if wheel == GLOBAL_WHEEL.load(Ordering::Acquire) {
         crate::program_end::idle_edge_if_parked();
     }
-}
-
-/// Return the process-wide timer wheel, lazily creating it and ensuring the
-/// reactor ticks it. Returns null only if either could not be created; the
-/// caller then goes without a deadline.
-///
-/// # Safety
-///
-/// FFI entry point. The returned pointer is owned by the runtime singleton and
-/// outlives every scheduled deadline; callers must not free it.
-#[must_use]
-pub unsafe extern "C" fn hew_global_timer_wheel() -> *mut HewTimerWheel {
-    global_wheel()
 }
 
 // ---------------------------------------------------------------------------
@@ -226,13 +212,11 @@ struct ActorTimers {
 
 struct TimerRegistry {
     actors: Index<ActorTimers>,
-    periodic_owners: Index<usize>,
     one_shots: usize,
 }
 
 static ACTOR_TIMERS: PoisonSafe<TimerRegistry> = PoisonSafe::new(TimerRegistry {
     actors: Index::new(),
-    periodic_owners: Index::new(),
     one_shots: 0,
 });
 
@@ -246,18 +230,8 @@ impl TimerRegistry {
         if matches!(timer, ActorTimer::OneShot(_)) {
             owner.one_shots += 1;
             self.one_shots += 1;
-        } else {
-            self.periodic_owners.insert(addr, actor);
         }
         owner.entries.insert(addr, timer);
-    }
-
-    fn periodic(&self, addr: usize) -> Option<Arc<PeriodicCtx>> {
-        let actor = *self.periodic_owners.get(addr)?;
-        match self.actors.get(actor)?.entries.get(addr)? {
-            ActorTimer::Periodic(ctx) => Some(Arc::clone(ctx)),
-            ActorTimer::OneShot(_) => None,
-        }
     }
 }
 
@@ -316,9 +290,7 @@ pub(crate) fn unregister_timer(actor: *mut HewActor, ctx_addr: usize) {
                 owner.one_shots -= 1;
                 registry.one_shots -= 1;
             }
-            Some(ActorTimer::Periodic(_)) => {
-                registry.periodic_owners.remove(ctx_addr);
-            }
+            Some(ActorTimer::Periodic(_)) => {}
             None => return,
         }
         if owner.entries.is_empty() {
@@ -341,11 +313,6 @@ pub(crate) fn cancel_all_timers_for_actor(actor: *mut HewActor) {
     let timers = ACTOR_TIMERS.access(|registry| {
         let owner = registry.actors.remove(actor as usize)?;
         registry.one_shots -= owner.one_shots;
-        owner.entries.visit(&mut |addr, timer| {
-            if matches!(timer, ActorTimer::Periodic(_)) {
-                registry.periodic_owners.remove(addr);
-            }
-        });
         Some(owner.entries)
     });
     let Some(timers) = timers else { return };
@@ -433,61 +400,6 @@ pub(crate) fn timer_count_for_actor(actor: *mut HewActor) -> usize {
     })
 }
 
-// ---------------------------------------------------------------------------
-// C ABI export
-// ---------------------------------------------------------------------------
-
-/// Schedule a periodic self-send to an actor.
-///
-/// On an absolute cadence every `interval_ms` milliseconds, sends a
-/// zero-payload message with type `msg_type` to the actor's dispatch function.
-/// A late timer fires once and drops any cadence slots missed while the wheel
-/// cursor was stalled. The timer repeats until the actor is freed or the
-/// handle is cancelled.
-///
-/// Returns a handle (opaque pointer) that can be passed to
-/// [`hew_actor_cancel_periodic`] to stop the timer.
-///
-/// # Safety
-///
-/// `actor` must be a valid pointer returned by a spawn function.
-pub unsafe extern "C" fn hew_actor_schedule_periodic(
-    actor: *mut HewActor,
-    msg_type: i32,
-    interval_ms: u64,
-) -> *mut c_void {
-    let Some(period) = interval_ms.checked_mul(1_000_000) else {
-        return ptr::null_mut();
-    };
-    if actor.is_null() || period == 0 {
-        return ptr::null_mut();
-    }
-
-    let _admission = PERIODIC_ADMISSION
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !PERIODIC_ACCEPTING.load(Ordering::Acquire) {
-        return ptr::null_mut();
-    }
-
-    let tw = global_wheel();
-    if tw.is_null() {
-        return ptr::null_mut();
-    }
-
-    // SAFETY: `actor` and `tw` were validated above; hew_now_ms has no
-    // preconditions on native targets.
-    unsafe {
-        schedule_periodic_ns_on_wheel(
-            actor,
-            msg_type,
-            period,
-            tw,
-            crate::clock::hew_instant_now().max(0).cast_unsigned(),
-        )
-    }
-}
-
 /// Arm a newly published actor's periodic handlers while admission is open.
 /// Accepted actor turns may construct peers during shutdown drain. Those peers
 /// finish construction with periodic work quiesced, rather than failing spawn.
@@ -532,26 +444,6 @@ pub(crate) unsafe fn start_actor_periodic(
         true
     })
     .unwrap_or(true)
-}
-
-/// Cancel a periodic timer previously started by [`hew_actor_schedule_periodic`].
-///
-/// # Safety
-///
-/// `handle` must be a value returned by [`hew_actor_schedule_periodic`].
-pub unsafe extern "C" fn hew_actor_cancel_periodic(handle: *mut c_void) {
-    if handle.is_null() {
-        return;
-    }
-    // Locate a strong reference by identity (the handle address) WITHOUT
-    // dereferencing the raw handle — if the timer already fired and was freed
-    // it simply is not in the registry, so this is a safe no-op.
-    let addr = handle as usize;
-    let ctx = ACTOR_TIMERS.access(|registry| registry.periodic(addr));
-    let Some(ctx) = ctx else {
-        return;
-    };
-    entry::cancel(&ctx);
 }
 
 /// Serializes tests that create, tick or free the process wheel. Declared at
@@ -654,6 +546,7 @@ mod tests {
     use crate::timer_wheel::{
         hew_timer_wheel_new, hew_timer_wheel_next_deadline_ms, hew_timer_wheel_schedule,
     };
+    use std::ffi::c_void;
     use std::sync::atomic::{AtomicI32, AtomicU64};
     use std::sync::Condvar;
     use std::time::{Duration, Instant};
@@ -691,6 +584,30 @@ mod tests {
         *fired = false;
     }
 
+    /// Arm one periodic handler the way a published actor's are.
+    fn arm(actor: *mut HewActor, message: i32, interval_ms: u64) -> bool {
+        let handler = crate::actor::HewNativePeriodicHandler {
+            message,
+            interval_ns: interval_ms * 1_000_000,
+        };
+        // SAFETY: each caller's actor outlives its timers.
+        unsafe { start_actor_periodic(actor, &[handler]) }
+    }
+
+    /// The context of the actor's only timer.
+    fn periodic_ctx(actor: *mut HewActor) -> Arc<PeriodicCtx> {
+        ACTOR_TIMERS.access(|registry| {
+            let mut found = None;
+            let owner = registry.actors.get(actor as usize).expect("armed actor");
+            owner.entries.visit(&mut |_, timer| {
+                if let ActorTimer::Periodic(ctx) = timer {
+                    assert!(found.replace(Arc::clone(ctx)).is_none());
+                }
+            });
+            found.expect("a periodic timer")
+        })
+    }
+
     fn wake_and_await_reactor_turn() {
         let before = crate::reactor::loop_turns_for_test();
         crate::reactor::wake_for_test();
@@ -718,7 +635,6 @@ mod tests {
             coalesce_match_fn: None,
             terminate_fn: None,
             state_drop_fn: None,
-            state_clone_fn: None,
             terminate_called: AtomicBool::new(false),
             terminate_finished: AtomicBool::new(false),
             dispatch_active: AtomicBool::new(false),
@@ -772,7 +688,7 @@ mod tests {
             let handle =
                 schedule_periodic_ns_on_wheel(actor.ptr(), 7, 10_000_000, wheel, start * 1_000_000);
             assert!(!handle.is_null());
-            let ctx = ACTOR_TIMERS.access(|registry| registry.periodic(handle as usize).unwrap());
+            let ctx = periodic_ctx(actor.ptr());
             let fill = || assert_eq!(mailbox::hew_mailbox_send(mailbox, 1, ptr::null_mut(), 0), 0);
             let take = |message| {
                 let node = mailbox::hew_mailbox_try_recv(mailbox);
@@ -881,7 +797,7 @@ mod tests {
                 first_fire + 60
             );
             assert_eq!(crate::timer_wheel::timer_wheel_tick_to(wheel, on_slot), 0);
-            hew_actor_cancel_periodic(handle);
+            cancel_all_timers_for_actor(actor_ptr);
             hew_timer_wheel_free(wheel);
         }
     }
@@ -940,7 +856,7 @@ mod tests {
                 next_fire.load(Ordering::SeqCst) / 1_000_000,
                 stalled_cursor + 2
             );
-            hew_actor_cancel_periodic(handle);
+            cancel_all_timers_for_actor(actor_ptr);
             hew_timer_wheel_free(wheel);
         }
     }
@@ -987,7 +903,7 @@ mod tests {
                 1
             );
             assert_eq!(next.load(Ordering::SeqCst), now + 1_250_000);
-            hew_actor_cancel_periodic(handle);
+            cancel_all_timers_for_actor(&raw mut actor);
             assert!(crate::timer_wheel::timer_wheel_next_deadline(wheel).is_none());
             hew_timer_wheel_free(wheel);
         }
@@ -1120,9 +1036,7 @@ mod tests {
         let actor_ptr = &raw mut actor;
 
         // Starts the ticker thread and arms a one-shot 60 ms out.
-        // SAFETY: actor_ptr is a valid live stack actor for the test's duration.
-        let handle = unsafe { hew_actor_schedule_periodic(actor_ptr, 7, 60) };
-        assert!(!handle.is_null());
+        assert!(arm(actor_ptr, 7, 60));
         assert_eq!(timer_count_for_actor(actor_ptr), 1);
 
         // Cancel while the ticker is live and the one-shot is still pending.
@@ -1150,9 +1064,7 @@ mod tests {
 
         let mut actor = create_test_actor(50_401);
         let actor_ptr = &raw mut actor;
-        // SAFETY: actor_ptr remains live until the timer subsystem is reset.
-        let handle = unsafe { hew_actor_schedule_periodic(actor_ptr, 7, 60_000) };
-        assert!(!handle.is_null());
+        assert!(arm(actor_ptr, 7, 60_000));
         assert_eq!(timer_count_for_actor(actor_ptr), 1);
 
         quiesce_periodic_timers();
@@ -1162,24 +1074,18 @@ mod tests {
             crate::reactor::reactor_running(),
             "shutdown quiescence must leave the reactor that ticks sleeps alive"
         );
-        // SAFETY: actor_ptr is still live, but the shutdown admission gate must
-        // reject a timer that races after periodic quiescence.
-        let rejected = unsafe { hew_actor_schedule_periodic(actor_ptr, 8, 60_000) };
-        assert!(
-            rejected.is_null(),
-            "periodic scheduling must stay closed after shutdown quiescence"
-        );
+        // An actor published after the gate closed is armed without its timers.
+        assert!(arm(actor_ptr, 8, 60_000));
+        assert_eq!(timer_count_for_actor(actor_ptr), 0);
 
         // A complete timer shutdown followed by wheel recreation starts a fresh
         // runtime generation and reopens admission.
         // SAFETY: this test serializes ownership of the process-wide timer state.
         unsafe { hew_periodic_shutdown() };
         reset_periodic_admission();
-        // SAFETY: actor_ptr remains live through cancellation below.
-        let restarted = unsafe { hew_actor_schedule_periodic(actor_ptr, 9, 60_000) };
-        assert!(!restarted.is_null());
-        // SAFETY: restarted is the live handle returned immediately above.
-        unsafe { hew_actor_cancel_periodic(restarted) };
+        assert!(arm(actor_ptr, 9, 60_000));
+        assert_eq!(timer_count_for_actor(actor_ptr), 1);
+        cancel_all_timers_for_actor(actor_ptr);
         // SAFETY: final serialized cleanup for this test.
         unsafe { hew_periodic_shutdown() };
     }
@@ -1216,11 +1122,9 @@ mod tests {
 
         let mut actor = create_test_actor(50_403);
         let actor_ptr = &raw mut actor;
-        // SAFETY: actor_ptr remains live through the serialized shutdown.
-        let handle = unsafe { hew_actor_schedule_periodic(actor_ptr, 7, 60_000) };
-        assert!(!handle.is_null());
+        assert!(arm(actor_ptr, 7, 60_000));
 
-        let ctx = ACTOR_TIMERS.access(|registry| registry.periodic(handle as usize).unwrap());
+        let ctx = periodic_ctx(actor_ptr);
         let wheel = ctx.wheel;
         let first_fire = ctx.next_fire_ns.load(Ordering::SeqCst) / 1_000_000;
         // SAFETY: `wheel` is the live wheel owned by the periodic context.
@@ -1265,10 +1169,8 @@ mod tests {
 
         let mut actor = create_test_actor(50_402);
         let actor_ptr = &raw mut actor;
-        // SAFETY: actor_ptr remains live until the quiescer and final cleanup join.
-        let handle = unsafe { hew_actor_schedule_periodic(actor_ptr, 7, 60_000) };
-        assert!(!handle.is_null());
-        let ctx = ACTOR_TIMERS.access(|registry| registry.periodic(handle as usize).unwrap());
+        assert!(arm(actor_ptr, 7, 60_000));
+        let ctx = periodic_ctx(actor_ptr);
 
         // Model a callback that passed its cancellation check and still owns the
         // actor pointer. Global quiescence must keep the registry entry published
@@ -1441,15 +1343,13 @@ mod tests {
 
         struct Registration {
             wheel: *mut HewTimerWheel,
-            handle: *mut c_void,
+            actor: *mut HewActor,
         }
         impl Drop for Registration {
             fn drop(&mut self) {
-                // SAFETY: the actor and ticker-test guard outlive this registration.
-                unsafe {
-                    hew_actor_cancel_periodic(self.handle);
-                    hew_timer_wheel_free(self.wheel);
-                }
+                cancel_all_timers_for_actor(self.actor);
+                // SAFETY: the actor has no timer left on this test-owned wheel.
+                unsafe { hew_timer_wheel_free(self.wheel) };
             }
         }
 
@@ -1478,9 +1378,9 @@ mod tests {
                     let handle = schedule_periodic_ns_on_wheel(&raw mut actor, 7, period, wheel, start);
                     (wheel, start, handle)
                 };
-                let registration = Registration { wheel, handle };
+                let registration = Registration { wheel, actor: &raw mut actor };
                 prop_assert!(!handle.is_null());
-                let probe = ACTOR_TIMERS.access(|registry| Arc::downgrade(&registry.periodic(handle as usize).unwrap()));
+                let probe = Arc::downgrade(&periodic_ctx(&raw mut actor));
                 let first = start + period;
                 let mut current = start;
                 let mut cancelled = false;
@@ -1499,9 +1399,7 @@ mod tests {
                         _ => current + delta,
                     };
                     if cancel {
-                        // SAFETY: this is the fixture's original identity handle;
-                        // cancellation never dereferences it after removal.
-                        unsafe { hew_actor_cancel_periodic(handle) };
+                        cancel_all_timers_for_actor(registration.actor);
                         cancelled = true;
                     }
                     // SAFETY: actor, wheel and callback ownership remain live.
@@ -1522,8 +1420,7 @@ mod tests {
                         prop_assert_eq!(next(), before);
                     }
                 }
-                // SAFETY: the fixture retains the original timer identity.
-                unsafe { hew_actor_cancel_periodic(handle) };
+                cancel_all_timers_for_actor(registration.actor);
                 prop_assert_eq!(next(), None);
                 prop_assert!(probe.upgrade().is_none());
                 drop(registration);

@@ -43,6 +43,7 @@ fn is_valid_env_key(key: &str) -> bool {
 /// `key` must be a live managed string.
 #[no_mangle]
 pub unsafe extern "C" fn hew_env_get(key: *const HewString) -> *mut HewString {
+    crate::generator::refuse("use environment variables");
     if key.is_null() {
         return std::ptr::null_mut();
     }
@@ -68,6 +69,7 @@ pub unsafe extern "C" fn hew_env_get(key: *const HewString) -> *mut HewString {
 /// Both `key` and `val` must be live managed strings.
 #[no_mangle]
 pub unsafe extern "C" fn hew_env_set(key: *const HewString, val: *const HewString) -> i32 {
+    crate::generator::refuse("use environment variables");
     if key.is_null() {
         return -1;
     }
@@ -96,6 +98,7 @@ pub unsafe extern "C" fn hew_env_set(key: *const HewString, val: *const HewStrin
 /// `key` must be a live managed string.
 #[no_mangle]
 pub unsafe extern "C" fn hew_env_remove(key: *const HewString) -> i32 {
+    crate::generator::refuse("use environment variables");
     if key.is_null() {
         return -1;
     }
@@ -117,6 +120,7 @@ pub unsafe extern "C" fn hew_env_remove(key: *const HewString) -> i32 {
 /// `key` must be a live managed string (or null, which returns 0).
 #[no_mangle]
 pub unsafe extern "C" fn hew_env_has(key: *const HewString) -> i32 {
+    crate::generator::refuse("use environment variables");
     if key.is_null() {
         return 0;
     }
@@ -453,6 +457,7 @@ pub unsafe extern "C" fn hew_cwd() -> *mut HewString {
 /// No preconditions. The returned pointer must be freed with `hew_string_drop`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_temp_dir() -> *mut HewString {
+    crate::generator::refuse("use environment variables");
     ENV_LOCK.read_access(|()| {
         // Rust's WASI temp_dir panics. Use the guest environment, just as
         // hew_home_dir does, and the conventional guest name when unset.
@@ -482,6 +487,7 @@ pub unsafe extern "C" fn hew_temp_dir() -> *mut HewString {
 /// No preconditions. The returned pointer must be freed with `hew_string_drop`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_home_dir() -> *mut HewString {
+    crate::generator::refuse("use environment variables");
     // SAFETY: ENV_LOCK synchronizes access to the process-global environ array.
     ENV_LOCK.read_access(|()| {
         match std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
@@ -500,6 +506,7 @@ pub unsafe extern "C" fn hew_home_dir() -> *mut HewString {
 #[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub unsafe extern "C" fn hew_hostname() -> *mut HewString {
+    crate::generator::refuse("read the host name");
     #[cfg(unix)]
     {
         let mut buf = [0u8; 256];
@@ -560,6 +567,7 @@ pub unsafe extern "C" fn hew_hostname() -> *mut HewString {
 #[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub unsafe extern "C" fn hew_pid() -> i32 {
+    crate::generator::refuse("read its process id");
     std::process::id().cast_signed()
 }
 

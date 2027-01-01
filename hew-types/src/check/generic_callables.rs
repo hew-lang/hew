@@ -205,7 +205,7 @@ impl Checker {
     ) {
         let mut affected = Vec::new();
         for (declaration, requirements) in &mut self.generic_requirements {
-            let mut retained = Vec::new();
+            let mut retained = crate::layered::Rows::default();
             for mut requirement in std::mem::take(requirements) {
                 let resolved = self.subst.resolve(&requirement.ty);
                 if Self::ty_mentions_type_params(&resolved, parameters) {
@@ -228,7 +228,7 @@ impl Checker {
                 &requirement.span,
             );
         }
-        for site in std::mem::take(&mut self.generic_fn_instantiation_sites) {
+        for site in self.generic_fn_instantiation_sites.take_rows() {
             let substitution: HashMap<_, _> = site
                 .substitution
                 .iter()

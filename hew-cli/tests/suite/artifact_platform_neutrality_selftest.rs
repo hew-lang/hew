@@ -21,8 +21,9 @@
 //! Kept deliberately as ONE test per the artifact-neutrality mandate: a
 //! second selftest would just be a second place to forget to update.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Directories walked recursively; every file inside must be LF-pinned and
 /// CRLF/BOM-free.
@@ -58,34 +59,45 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// `git check-attr eol -- <path>` reports the effective `.gitattributes`
-/// `eol` value for a committed path. Shelling out (rather than
-/// hand-parsing `.gitattributes`) is the ground truth Git itself applies
-/// on checkout — the same resolution a Windows clone gets.
-fn eol_attr(root: &Path, rel: &Path) -> String {
-    let output = Command::new("git")
+/// The effective `.gitattributes` `eol` value of each file, in order. Asking
+/// Git (rather than hand-parsing `.gitattributes`) is the ground truth it
+/// applies on checkout: the same resolution a Windows clone gets. One process
+/// answers for every file.
+fn eol_attrs(root: &Path, files: &[&Path]) -> Vec<String> {
+    let mut git = Command::new("git")
         .current_dir(root)
-        .arg("check-attr")
-        .arg("eol")
-        .arg("--")
-        .arg(rel)
-        .output()
+        .args(["check-attr", "-z", "--stdin", "eol"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
         .expect("git check-attr spawns");
-    assert!(
-        output.status.success(),
-        "git check-attr failed for {}: {}",
-        rel.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    // Format: "<path>: eol: <value>"
-    stdout
-        .trim()
-        .rsplit(':')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string()
+    let mut paths = git.stdin.take().expect("git's input");
+    let mut names = String::new();
+    for path in files {
+        names.push_str(path.to_str().expect("UTF-8 artifact path"));
+        names.push('\0');
+    }
+    // Git answers while it reads, so the names need a thread of their own.
+    let writer = std::thread::spawn(move || paths.write_all(names.as_bytes()));
+    let output = git.wait_with_output().expect("git check-attr ends");
+    writer
+        .join()
+        .expect("writer thread")
+        .expect("send the file names to git");
+    assert!(output.status.success(), "git check-attr failed");
+    let answer = String::from_utf8(output.stdout).expect("UTF-8 attributes");
+    // Each answer is "<path>\0eol\0<value>\0".
+    let fields: Vec<&str> = answer.split_terminator('\0').collect();
+    let values: Vec<String> = fields
+        .chunks_exact(3)
+        .zip(files)
+        .map(|(answer, path)| {
+            assert_eq!(Path::new(answer[0]), *path, "git answers in order");
+            answer[2].to_owned()
+        })
+        .collect();
+    assert_eq!(values.len(), files.len(), "git answers for every file");
+    values
 }
 
 #[test]
@@ -119,12 +131,15 @@ fn committed_artifacts_are_lf_pinned_and_byte_clean() {
 
     let mut unpinned = Vec::new();
     let mut dirty = Vec::new();
-    for path in &files {
-        let rel = path
-            .strip_prefix(root)
-            .expect("artifact file lives under repo root");
-
-        if eol_attr(root, rel) != "lf" {
+    let names: Vec<&Path> = files
+        .iter()
+        .map(|path| {
+            path.strip_prefix(root)
+                .expect("artifact file lives under repo root")
+        })
+        .collect();
+    for ((path, rel), eol) in files.iter().zip(&names).zip(eol_attrs(root, &names)) {
+        if eol != "lf" {
             unpinned.push(rel.display().to_string());
         }
 

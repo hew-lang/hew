@@ -60,7 +60,7 @@ fn build(dir: &Path, name: &str, source: &str, opt: &str) -> PathBuf {
     let out = dir.join(format!("{name}-{opt}"));
     let output = Command::new(hew_binary())
         .current_dir(repo_root())
-        .args(["build", "--opt-level", &opt[1..]])
+        .args(["build", crate::support::LINK, "--opt-level", &opt[1..]])
         .arg(&src)
         .arg("-o")
         .arg(&out)

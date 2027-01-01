@@ -1,0 +1,112 @@
+// A `try_recv` runs a computing body to its next item, also while other work
+// wants the thread. The reader gives way with the body, so that work goes on.
+// Only a body that waits has no item yet. The reader's deadline still ends it.
+import std.stream;
+
+gen fn counts(first: i64, k: i64) -> i64 {
+    yield compute(first);
+    yield compute(k);
+}
+
+fn compute(k: i64) -> i64 {
+    var n = 0;
+    for i in 0..3000000 {
+        n = (n + i) % 1000;
+    }
+    k + n - n
+}
+
+gen fn doubles(consume source: Stream<i64>) -> i64 {
+    for value in source {
+        yield value * 2;
+    }
+}
+
+gen fn spins() -> i64 {
+    var n = 0;
+    while n >= 0 {
+        n = (n + 1) % 1000;
+    }
+    yield n;
+}
+
+// It computes until the other side of the pipe has run.
+gen fn relays(consume source: Stream<i64>) -> i64 {
+    loop {
+        if let .Some(value) = source.try_recv() {
+            yield value;
+        }
+    }
+}
+
+gen fn sleeps() -> i64 {
+    sleep(1h);
+    yield 1;
+}
+
+fn ordinary(items: Stream<i64>) -> i64 {
+    items.try_recv() ?? -1
+}
+
+actor Reader {
+    var items: Stream<i64> = stream.from_generator(counts(5, 6));
+
+    receive fn tried() -> i64 {
+        self.items.try_recv() ?? -1
+    }
+}
+
+fn deferred(items: Stream<i64>) {
+    defer println(f"deferred: {items.try_recv() ?? -1}");
+    println("body");
+}
+
+fn main() {
+    for k in 2..4 {
+        let items = stream.from_generator(counts(1, k));
+        println(items.try_recv() ?? -1);
+        scope {
+            let task = fork {
+                1
+            };
+            println(f"{k}: {items.try_recv() ?? -1}");
+            println(await task);
+        };
+    }
+    scope {
+        let task = fork {
+            7
+        };
+        let nested = stream.from_generator(doubles(stream.from_generator(counts(2, 3))));
+        println(f"nested: {nested.try_recv() ?? -1}");
+        println(f"ordinary: {ordinary(stream.from_generator(counts(4, 5)))}");
+        println(await task);
+    };
+    let reader = spawn Reader;
+    println(reader.tried().expect("first"));
+    println(reader.tried().expect("second"));
+    scope {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        let sent = fork {
+            sleep(1ms);
+            tx.send(9).expect("send");
+        };
+        println(f"relayed: {stream.from_generator(relays(rx)).try_recv() ?? -1}");
+        await sent;
+    };
+    scope {
+        let task = fork {
+            8
+        };
+        deferred(stream.from_generator(counts(6, 7)));
+        println(await task);
+    };
+    println(f"waits: {stream.from_generator(sleeps()).try_recv() ?? -1}");
+    let tried = stream.from_generator(spins());
+    scope within 50ms {
+        println(tried.try_recv() ?? -1);
+    } handle fault {
+        println(f"try: {fault}");
+    };
+    println("end");
+}

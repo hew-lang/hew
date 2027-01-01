@@ -458,14 +458,16 @@ pub(crate) fn connect_tcp(
         remaining(deadline, stage)
     };
     let _ = check_active("resolve")?;
-    let addresses = (host, port)
-        .to_socket_addrs()
-        .map_err(|err| ConnectFailure::from_io("resolve", &err))?;
+    let addresses =
+        hew_runtime::generator::host("use the network", || (host, port).to_socket_addrs())
+            .map_err(|err| ConnectFailure::from_io("resolve", &err))?;
     let mut last = ConnectFailure::invalid(format!("{host} resolved to no address"));
     for address in addresses {
         let attempt = match check_active("connect")? {
-            Some(left) => TcpStream::connect_timeout(&address, left),
-            None => TcpStream::connect(address),
+            Some(left) => hew_runtime::generator::host("use the network", || {
+                TcpStream::connect_timeout(&address, left)
+            }),
+            None => hew_runtime::generator::host("use the network", || TcpStream::connect(address)),
         };
         match attempt {
             Ok(tcp) => return Ok(tcp),

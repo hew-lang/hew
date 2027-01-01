@@ -80,7 +80,6 @@ const RESERVED_RENDERED_METRIC_NAMES: &[&str] = &[
     "swim_dead",
     "swim_quarantined",
     "registry_names",
-    "registry_conflicts_total",
     // Per-handler / per-child / mailbox-loss / self-metric series:
     "actors_attributed_turns_by_handler_total",
     "actors_attributed_turn_duration_ns_by_handler_total",
@@ -1198,7 +1197,7 @@ mod tests {
                 "stale false-positive metric name not reserved by hew-runtime::observe: {name}"
             );
         }
-        assert_eq!(RESERVED_RENDERED_METRIC_NAMES.len(), 65);
+        assert_eq!(RESERVED_RENDERED_METRIC_NAMES.len(), 64);
         assert!(validate_metric_name("string.retains_total").is_some());
         assert!(validate_metric_name("string.copied_bytes_total").is_some());
         assert!(validate_metric_name("collection.retains_total").is_some());
@@ -1216,6 +1215,5 @@ mod tests {
         assert!(validate_metric_name("swim.alive").is_some());
         assert!(validate_metric_name("actors.attributed_turns_by_handler_total").is_some());
         assert!(validate_metric_name("node.gossip_in_total").is_some());
-        assert!(validate_metric_name("registry.conflicts_total").is_some());
     }
 }

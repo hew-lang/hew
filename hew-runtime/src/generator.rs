@@ -1,7 +1,9 @@
 //! Build-time generator filesystem policy and deterministic execution mode.
 //!
 //! The driver supplies this record to the child process. Admission removes
-//! other host access. This is not an OS sandbox: use OS isolation if hostile
+//! other host access at compile time, and [`host`] and [`refuse`] refuse it
+//! again here. On Linux and macOS, `confine` has the system refuse sockets and
+//! processes as well. Files have no such rule: use OS isolation if hostile
 //! generators, including concurrent filesystem replacement, become a requirement.
 //! Generators must use the declared output path's spelling, including case:
 //! missing directories cannot be canonicalized to discover filesystem aliases.
@@ -14,6 +16,11 @@ use std::path::Path;
 use std::path::{Component, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod confine;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use confine::confine;
 
 /// Filesystem authority required by an operation.
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
@@ -214,6 +221,31 @@ pub fn enabled() -> bool {
     {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ENABLED.get_or_init(|| std::env::var_os("HEW_GENERATE_POLICY").is_some())
+    }
+}
+
+/// Open a socket, start a process, look up a host name or load a library.
+/// `operation` completes "a generator cannot ...".
+///
+/// Every such call in this crate and in `hew-std` runs inside `host`; the
+/// `generator-host-access` contract (`make architecture-contracts`) checks it.
+pub fn host<T>(operation: &str, start: impl FnOnce() -> T) -> T {
+    refuse(operation);
+    start()
+}
+
+/// End the process if it is a generator: its output may depend only on its
+/// declared inputs. Admission refuses such a program before it is built, so
+/// there is no caller to hand an error to.
+pub fn refuse(operation: &str) {
+    if enabled() {
+        // In turn with what the program printed before.
+        crate::output::report(&format!(
+            "error[E_GENERATE_HOST_OPERATION]: a generator cannot {operation}; \
+             it may only read its declared inputs and write its output directory\n"
+        ));
+        crate::output::flush();
+        std::process::exit(1);
     }
 }
 

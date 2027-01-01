@@ -740,7 +740,11 @@ unsafe fn new_server(addr: *const HewString, limits: Option<Limits>) -> *mut Hew
 }
 
 fn bind(addr: &str, limits: Option<Limits>) -> io::Result<HewHttpServer> {
-    serve(std::net::TcpListener::bind(addr)?, runtime()?, limits)
+    serve(
+        hew_runtime::generator::host("use the network", || std::net::TcpListener::bind(addr))?,
+        runtime()?,
+        limits,
+    )
 }
 
 fn serve(

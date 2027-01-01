@@ -184,6 +184,7 @@ fn hmac_tag<M: Mac + KeyInit>(key: &[u8], data: &[u8]) -> Vec<u8> {
 /// `buf` must be valid for writing `len` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn hew_random_bytes(buf: *mut u8, len: usize) {
+    hew_runtime::generator::refuse("draw unseeded random values");
     if buf.is_null() || len == 0 {
         return;
     }
@@ -272,6 +273,7 @@ pub unsafe extern "C" fn hew_hash_hmac(
 /// None — all memory is managed by the runtime allocator.
 #[no_mangle]
 pub unsafe extern "C" fn hew_random_bytes_hew(len: i64) -> BytesTriple {
+    hew_runtime::generator::refuse("draw unseeded random values");
     let empty = BytesTriple {
         ptr: std::ptr::null_mut(),
         offset: 0,

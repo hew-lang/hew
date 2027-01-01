@@ -109,7 +109,7 @@ impl ImportedWaitOperation {
     pub(crate) unsafe fn poll(&mut self) {
         if let Some(operation) = &mut self.0 {
             // SAFETY: forwarded from caller contract.
-            unsafe { crate::actor_observe::hew_native_actor_observe_poll(&raw mut **operation) };
+            unsafe { crate::actor_observe::observation_is_set_up(&raw mut **operation) };
         }
     }
 }
@@ -241,7 +241,6 @@ pub(crate) fn read_host_observe_u64(name: &str) -> Option<u64> {
         "scheduler.workers" => Some(crate::scheduler::hew_sched_metrics_worker_count()),
         "scheduler.queue_depth" => Some(crate::scheduler::hew_sched_metrics_queue_depth()),
         "scheduler.steals_total" => Some(crate::scheduler::hew_sched_metrics_steals()),
-        "registry.conflicts_total" => Some(crate::registry::metrics_snapshot().1),
         _ => crate::hew_node::observe_metric(name),
     }
 }
@@ -671,7 +670,7 @@ impl StreamAsyncIo {
     #[inline]
     pub(crate) unsafe fn poll_write(&self) -> i32 {
         // SAFETY: forwarded from caller contract.
-        match unsafe { crate::async_io::hew_async_io_status(self.0) } {
+        match unsafe { crate::async_io::request_status(self.0) } {
             0 => 0,
             1 => 1,
             // SAFETY: status answered Error for this live request.

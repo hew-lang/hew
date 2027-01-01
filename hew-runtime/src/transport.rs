@@ -592,7 +592,9 @@ fn connect_in_progress(error: &std::io::Error) -> bool {
 impl StreamTransport {
     fn connect(&self, address: &SockAddr) -> c_int {
         let protocol = (!address.is_unix()).then_some(Protocol::TCP);
-        let Ok(socket) = Socket::new(address.domain(), Type::STREAM, protocol) else {
+        let Ok(socket) = crate::generator::host("use the network", || {
+            Socket::new(address.domain(), Type::STREAM, protocol)
+        }) else {
             return HEW_CONN_INVALID;
         };
         let timeout = connection_attempt_remaining().unwrap_or(CONNECTION_ATTEMPT_TIMEOUT);
@@ -942,11 +944,13 @@ unsafe extern "C" fn tcp_listen(impl_ptr: *mut c_void, address: *const c_char) -
         return -1;
     };
 
-    let Ok(socket) = Socket::new(
-        Domain::for_address(sock_addr),
-        Type::STREAM,
-        Some(Protocol::TCP),
-    ) else {
+    let Ok(socket) = crate::generator::host("use the network", || {
+        Socket::new(
+            Domain::for_address(sock_addr),
+            Type::STREAM,
+            Some(Protocol::TCP),
+        )
+    }) else {
         return -1;
     };
     let _ = socket.set_reuse_address(true);
@@ -1559,7 +1563,8 @@ pub unsafe extern "C" fn hew_tcp_listen(addr: *const c_char) -> c_int {
         refuse_for_shutdown("hew_tcp_listen");
         return -1;
     }
-    let listener = match TcpListener::bind(bind_addr) {
+    let listener = match crate::generator::host("use the network", || TcpListener::bind(bind_addr))
+    {
         Ok(l) => l,
         Err(e) => {
             hew_cabi::sink::set_last_error_with_errno(
@@ -1623,8 +1628,7 @@ pub extern "C" fn hew_tcp_accept(listener: c_int) -> c_int {
 /// Resolve `target` (`host:port`) with the system resolver. `None` on a
 /// resolver error.
 fn resolve_addr(target: &str) -> Option<Vec<SocketAddr>> {
-    target
-        .to_socket_addrs()
+    crate::generator::host("use the network", || target.to_socket_addrs())
         .map(Iterator::collect::<Vec<_>>)
         .ok()
 }
@@ -1689,7 +1693,7 @@ pub unsafe extern "C" fn hew_tcp_connect_timed(addr: *const c_char, deadline_ms:
     };
 
     let stream = if deadline_ms <= 0 {
-        match TcpStream::connect(sock_addr) {
+        match crate::generator::host("use the network", || TcpStream::connect(sock_addr)) {
             Ok(s) => s,
             Err(e) => {
                 record_tcp_error_kind(e.kind());
@@ -1712,7 +1716,9 @@ pub unsafe extern "C" fn hew_tcp_connect_timed(addr: *const c_char, deadline_ms:
             );
             return -1;
         };
-        match TcpStream::connect_timeout(&sock_addr, remaining) {
+        match crate::generator::host("use the network", || {
+            TcpStream::connect_timeout(&sock_addr, remaining)
+        }) {
             Ok(s) => s,
             Err(e) => {
                 record_tcp_error_kind(e.kind());

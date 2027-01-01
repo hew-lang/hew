@@ -314,7 +314,8 @@ pub unsafe extern "C" fn hew_semaphore_acquire_status(
         return FAULT;
     }
     // SAFETY: caller retains the operation.
-    unsafe { &*operation }.waiter.status.load(Ordering::Acquire)
+    let status = unsafe { &*operation }.waiter.status.load(Ordering::Acquire);
+    crate::program_end::wait_status(status, PENDING)
 }
 
 /// Consume the result, returning one for an acquired permit and zero otherwise.
@@ -386,7 +387,7 @@ unsafe fn wait_blocking(
 ) -> Result<i32, ()> {
     let result = loop {
         // SAFETY: caller uniquely owns the operation throughout this wait.
-        match unsafe { hew_semaphore_acquire_status(operation) } {
+        match unsafe { &*operation }.waiter.status.load(Ordering::Acquire) {
             PENDING => ready.wait(),
             ACQUIRED | TIMED_OUT => {
                 // SAFETY: the operation has a completed result, consumed once.

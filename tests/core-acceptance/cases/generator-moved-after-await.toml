@@ -1,0 +1,13 @@
+[[case]]
+id = "generator-moved-after-await"
+intent = "A generator that has awaited a task can move to an actor and be read there."
+source = "cases/generator-moved-after-await.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = """
+total 1000
+"""
+exit = 0

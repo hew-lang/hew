@@ -1,0 +1,27 @@
+[[case]]
+id = "generator-read-gives-way"
+intent = "A handler, an ordinary function and a deferred action let other work run while the generator they read computes."
+source = "cases/generator-read-gives-way.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+workers = [1, 2]
+
+[case.expected]
+stdout = """
+direct Fault: sibling
+-5
+called Fault: sibling
+-5
+direct Fault: sibling
+-5
+called Fault: sibling
+-5
+body
+deferred: 9
+1
+body
+deferred: 9
+2
+"""
+exit = 0

@@ -1,0 +1,103 @@
+// A deferred action in a task or a closure can use what the body captured,
+// however the body ends.
+type R {
+    name: string;
+}
+
+impl R {
+    fn show(self) {
+        println(f"show {self.name}");
+    }
+}
+
+fn returns(label: string, list: Vec<i64>, r: R) {
+    scope {
+        let task = fork {
+            defer println(f"{label}: {list.len()} {list[0]}");
+            defer r.show();
+            let inner = f"{label} inner";
+            defer println(inner);
+            println("returns");
+        };
+        await task;
+    };
+    println(f"still {label} {list.len()} {r.name}");
+}
+
+fn faults(label: string, at: i64) {
+    scope {
+        let task = fork {
+            defer println(f"{label} ended");
+            let list = [1, 2];
+            println(list[at]);
+        };
+        await task;
+    } handle _ {
+        println(f"{label} handled");
+    };
+}
+
+fn cancelled(label: string) {
+    scope within 20ms {
+        let task = fork {
+            defer println(f"{label} ended");
+            sleep(1h);
+        };
+        await task;
+    } handle _ {
+        println(f"{label} timed out");
+    };
+}
+
+fn nested(label: string) {
+    scope {
+        let task = fork {
+            defer println(f"outer {label}");
+            scope {
+                let inner = fork {
+                    defer println(f"inner {label}");
+                    println("nested");
+                };
+                await inner;
+            };
+        };
+        await task;
+    };
+}
+
+fn early(label: string, stop: bool) -> i64 {
+    scope {
+        let task = fork {
+            defer println(f"{label} {stop}");
+            if stop {
+                return 1;
+            }
+            2
+        };
+        await task
+    }
+}
+
+fn once(consume f: fn[once]() -> i64) {
+    println(f());
+}
+
+fn main() {
+    returns("list", [7, 8], R { name: "r" });
+    faults("index", 5);
+    cancelled("sleeper");
+    nested("one");
+    println(early("early", true));
+    println(early("early", false));
+    let label = f"{1}-closure";
+    once(|| {
+        defer println(f"{label} ended");
+        label.len()
+    });
+    let again = || {
+        defer println(f"{label} again");
+        label.len()
+    };
+    println(again());
+    println(again());
+}

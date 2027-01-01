@@ -142,6 +142,16 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 HewTypeOwnershipKind::LayoutManaged,
             )
         };
+        let release_flags = if !glue.fields.is_empty()
+            && glue.fields.iter().all(|field| {
+                field
+                    .destroy
+                    .is_none_or(|action| self.module.releases.completes_in_place(action))
+            }) {
+            hew_cabi::value::HewValueLayout::DIRECT_DROP
+        } else {
+            0
+        };
         let descriptor_ty = value_descriptor_type(self.ctx, target);
         let descriptor = runtime_abi::value_layout::RECORD.constant(
             descriptor_ty,
@@ -160,7 +170,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 ),
                 (
                     runtime_abi::value_layout::RELEASE_FLAGS,
-                    self.ctx.i8_type().const_zero().into(),
+                    self.ctx
+                        .i8_type()
+                        .const_int(u64::from(release_flags), false)
+                        .into(),
                 ),
                 (runtime_abi::value_layout::CLONE_FN, clone.into()),
                 (runtime_abi::value_layout::DROP_FN, drop.into()),
@@ -2251,23 +2264,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .get_global(&closure_descriptor_symbol(id))
             .ok_or_else(|| CodegenError::FailClosed("closure value lacks its descriptor".into()))?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let alloc = get_or_declare_external(
-            self.llvm,
-            "hew_callable_env_alloc",
-            pointer.fn_type(&[pointer.into()], false),
-        )?;
-        let environment = self
-            .builder
-            .build_call(
-                alloc,
-                &[descriptor.as_pointer_value().into()],
-                "closure.allocate",
-            )
-            .llvm_ctx("allocate zeroed closure environment")?
-            .try_as_basic_value()
-            .basic()
-            .ok_or_else(|| CodegenError::FailClosed("closure allocation returned void".into()))?
-            .into_pointer_value();
         let layout = self
             .module
             .target
@@ -2275,6 +2271,34 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ok_or_else(|| {
                 CodegenError::FailClosed("closure construction lacks its environment layout".into())
             })?;
+        // A capture-free closure has a zero-sized environment (`size == 0`)
+        // whose runtime carrier representation is always null, matching
+        // `emit_function_make` and `hew_callable_env_alloc`.
+        let environment = if fields.is_empty() {
+            if layout.size != 0 {
+                return Err(CodegenError::FailClosed(
+                    "capture-free closure has a non-empty environment layout".into(),
+                ));
+            }
+            pointer.const_null()
+        } else {
+            let alloc = get_or_declare_external(
+                self.llvm,
+                "hew_callable_env_alloc",
+                pointer.fn_type(&[pointer.into()], false),
+            )?;
+            self.builder
+                .build_call(
+                    alloc,
+                    &[descriptor.as_pointer_value().into()],
+                    "closure.allocate",
+                )
+                .llvm_ctx("allocate zeroed closure environment")?
+                .try_as_basic_value()
+                .basic()
+                .ok_or_else(|| CodegenError::FailClosed("closure allocation returned void".into()))?
+                .into_pointer_value()
+        };
         for (index, field) in fields.iter().enumerate() {
             let index = u32::try_from(index)
                 .map_err(|_| CodegenError::FailClosed("capture index exceeds u32".into()))?;

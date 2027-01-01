@@ -953,6 +953,7 @@ non-declarable = [
   "hew_callable_clone",
   "hew_callable_drop",
   "hew_callable_env_alloc",
+  "hew_callable_release",
   "hew_callable_release_begin",
   "hew_checked_generator_close_poll",
   "hew_checked_generator_free",

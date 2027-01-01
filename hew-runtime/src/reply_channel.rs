@@ -5,17 +5,10 @@
 //! blocks in [`hew_reply_wait`] (or [`hew_reply_wait_timeout`]) until
 //! the value is ready.
 
-use crate::actor::HewActor;
-use crate::await_cancel::{
-    hew_await_cancel_complete, hew_await_cancel_free, hew_await_cancel_retain,
-};
-use crate::await_cancel::{hew_await_cancel_status, AwaitCancelStatus, HewAwaitCancel};
-use crate::lifetime::live_actors::ActorIncarnation;
-use crate::lifetime::local_handles::HewLocalPidId;
 use crate::runtime_sync::{InlineCondvar, InlineMutex};
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -114,26 +107,10 @@ pub struct HewReplyChannel {
     fail_reason: AtomicI32,
     /// Immutable facts for a handler fault, published before the ready flag.
     failure: InlineMutex<Option<Arc<crate::failure_snapshot::FailureSnapshot>>>,
-    /// The waiter-kind discriminator, as the caller's incarnation.
-    /// When set, the waiter is a PARKED CONTINUATION belonging to that exact
-    /// incarnation: a reply wakes it through
-    /// `scheduler::enqueue_resume_by_incarnation` (the suspend edge owns the
-    /// `suspended_cont` handle; the FG3 two-phase park inside the wake covers a
-    /// reply that fires mid-park). Actor id `0` (the default) means the waiter
-    /// is a CONDVAR-blocked foreign/main thread woken by `cond.notify_one()`
-    /// Set BEFORE the
-    /// ask is submitted (so before any possible reply) by
-    /// [`hew_reply_channel_set_parked_waiter`], with `Release`, and read with
-    /// `Acquire`.
-    caller_actor_id: AtomicU64,
-    /// The token that locates `caller_actor_id`, published by its store.
-    caller_token: AtomicUsize,
     /// Mutex protecting the condvar wait.
     lock: InlineMutex<()>,
     /// Condvar signalled by [`hew_reply`].
     cond: InlineCondvar,
-    /// Optional common cancellation/deadline record attached to a suspended ask.
-    await_cancel: AtomicPtr<HewAwaitCancel>,
     /// Fast-path flag set when a native waker is registered in `native`.
     has_native_waker: AtomicBool,
     /// True when `native.payload_owned` is set (avoids locking `native` on take).
@@ -160,21 +137,8 @@ unsafe impl Send for HewReplyChannel {}
 unsafe impl Sync for HewReplyChannel {}
 
 impl HewReplyChannel {
-    pub(crate) fn park_ask(&self, registration: crate::mailbox::ParkedAsk) -> bool {
-        let mut owner = self.native.lock();
-        if self.cancelled.load(Ordering::Acquire) {
-            return false;
-        }
-        owner.parked = Some(registration);
-        true
-    }
-
-    fn cancel_parked_ask(&self) {
+    fn mark_cancelled(&self) {
         self.cancelled.store(true, Ordering::Release);
-        let registration = self.native.lock().parked.take();
-        if let Some(registration) = registration {
-            registration.cancel();
-        }
     }
 }
 
@@ -241,11 +205,8 @@ pub extern "C" fn hew_reply_channel_new() -> *mut HewReplyChannel {
         allocation_failed: AtomicBool::new(false),
         fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
         failure: InlineMutex::new(None),
-        caller_actor_id: AtomicU64::new(0),
-        caller_token: AtomicUsize::new(0),
         lock: InlineMutex::new(()),
         cond: InlineCondvar::new(),
-        await_cancel: AtomicPtr::new(ptr::null_mut()),
         has_native_waker: AtomicBool::new(false),
         payload_owned: AtomicBool::new(false),
         native: InlineMutex::new(native::NativeReplyOwner::default()),
@@ -277,11 +238,8 @@ fn new_native_channel(
         allocation_failed: AtomicBool::new(false),
         fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
         failure: InlineMutex::new(None),
-        caller_actor_id: AtomicU64::new(0),
-        caller_token: AtomicUsize::new(0),
         lock: InlineMutex::new(()),
         cond: InlineCondvar::new(),
-        await_cancel: AtomicPtr::new(ptr::null_mut()),
         has_native_waker: AtomicBool::new(true),
         payload_owned: AtomicBool::new(false),
         native: InlineMutex::new(native_owner),
@@ -368,87 +326,6 @@ pub(crate) unsafe fn native_request_state(
     unsafe { channel.as_ref() }.and_then(|channel| channel.native_request.clone())
 }
 
-/// Record that the waiter on this reply channel is a PARKED CONTINUATION
-/// belonging to `actor`, so [`hew_reply`] wakes it via
-/// `scheduler::enqueue_resume` instead of the condvar.
-///
-/// Called by the suspendable-caller ask emission BEFORE submitting the ask, so
-/// the waiter-kind is visible to any reply (no race: the set happens-before the
-/// send, the send happens-before the handler can reply). A null `actor` is a
-/// no-op that leaves the channel on the condvar path.
-///
-/// # Safety
-///
-/// `ch` must be a valid pointer returned by [`hew_reply_channel_new`]. `actor`,
-/// if non-null, must reference the live `HewActor` whose continuation is being
-/// parked on this ask; it must outlive the reply (upheld by the suspend edge
-/// owning the parked continuation).
-pub unsafe extern "C" fn hew_reply_channel_set_parked_waiter(
-    ch: *mut HewReplyChannel,
-    actor: *mut HewActor,
-) {
-    if ch.is_null() {
-        return;
-    }
-    // SAFETY: caller guarantees `ch` is a live reply-channel reference, and
-    // `actor` - when non-null - is the live actor parking on this ask.
-    unsafe {
-        let target = ActorIncarnation::of(actor);
-        (*ch)
-            .caller_token
-            .store(target.token().as_usize(), Ordering::Relaxed);
-        (*ch)
-            .caller_actor_id
-            .store(target.actor_id(), Ordering::Release);
-    }
-}
-
-/// Retain the channel's current await-cancellation registration under its lock.
-///
-/// # Safety
-///
-/// `ch` must be a live reply channel pointer.
-unsafe fn retain_await_cancel(ch: *const HewReplyChannel) -> *mut HewAwaitCancel {
-    // SAFETY: caller guarantees `ch` is live.
-    unsafe {
-        let _guard = (*ch).lock.lock();
-        let reg = (*ch).await_cancel.load(Ordering::Acquire);
-        if !reg.is_null() {
-            hew_await_cancel_retain(reg);
-        }
-        reg
-    }
-}
-
-/// Attach a suspended-await cancellation record to this reply channel.
-///
-/// # Safety
-///
-/// `ch` must be a live reply channel and `reg`, when non-null, must be a live
-/// await-cancellation registration. The channel retains the registration until
-/// final free or replacement.
-pub unsafe extern "C" fn hew_reply_channel_set_await_cancel(
-    ch: *mut HewReplyChannel,
-    reg: *mut HewAwaitCancel,
-) {
-    if ch.is_null() {
-        return;
-    }
-    // SAFETY: caller holds a live channel pointer.
-    let old = unsafe {
-        let _guard = (*ch).lock.lock();
-        if !reg.is_null() {
-            hew_await_cancel_retain(reg);
-        }
-        (*ch).await_cancel.swap(reg, Ordering::AcqRel)
-    };
-    if !old.is_null() {
-        // SAFETY: `old` was detached under `ch.lock` and any concurrent reader
-        // retained its own reference before releasing `ch.lock`.
-        unsafe { hew_await_cancel_free(old) };
-    }
-}
-
 /// Register the typed destructor for this channel's reply payload (`R`).
 ///
 /// Set once by the ask caller, BEFORE the ask is submitted: the caller knows
@@ -472,26 +349,6 @@ pub unsafe extern "C" fn hew_reply_channel_set_reply_drop_fn(
     }
     // SAFETY: caller guarantees `ch` is a live reply channel pointer.
     *unsafe { &(*ch).reply_drop_fn }.lock() = f;
-}
-
-/// Cleanup callback for [`crate::await_cancel::HewAwaitCancel`] reply waits.
-///
-/// # Safety
-///
-/// `source` must be a live reply-channel reference retained by the suspended ask
-/// source. The callback is invoked at most once by the common await CAS.
-pub unsafe extern "C" fn hew_reply_channel_cancel_cleanup(source: *mut c_void, _status: i32) {
-    let ch = source.cast::<HewReplyChannel>();
-    if ch.is_null() {
-        return;
-    }
-    // SAFETY: await-cancel source contract supplies a live channel reference.
-    unsafe {
-        (*ch).cancel_parked_ask();
-        let guard = (*ch).lock.lock();
-        (*ch).cond.notify_one();
-        drop(guard);
-    }
 }
 
 unsafe fn alloc_reply_buffer(size: usize) -> *mut c_void {
@@ -583,67 +440,20 @@ unsafe fn publish_reply_from_sender_ref(
         );
         (*ch).reply.deposit(value, value_size);
         (*ch).reply.publish();
-        // Exactly one waker: the reply only owns the wake if it WINS the
-        // completion arbiter. When a deadline registration is attached,
-        // `hew_await_cancel_complete` returns 1 iff this reply won the one-shot
-        // CAS (claiming the reply and cancelling the timer); it returns 0 if the
-        // deadline timer already won (and has already, or will, wake the caller).
-        // Re-enqueuing on the losing edge produces a spurious wake that lingers
-        // into the caller's NEXT park (the scheduler's `pending_wake`), so the
-        // parked-continuation wake below is gated on winning. With NO registration
-        // (a plain ask, no `| after d`) the reply is the only waker and always
-        // wakes. The arbiter `complete` itself MUST still run unconditionally so a
-        // winning reply cancels the timer.
-        let await_cancel = retain_await_cancel(ch);
-        let reply_won = if await_cancel.is_null() {
-            true
-        } else {
-            // SAFETY: `retain_await_cancel` holds a retained registration ref.
-            let won = hew_await_cancel_complete(await_cancel) != 0;
-            hew_await_cancel_free(await_cancel);
-            won
-        };
-
-        // Waiter-kind branch. A parked-continuation waiter
-        // (`caller_actor` set) is woken by re-enqueuing its actor; the
-        // resumed continuation reads the now-ready reply value from `ch` on its
-        // resume edge. A condvar-blocked foreign/main thread (`caller_actor`
-        // null, the default) is woken by `cond.notify_one()`. The load is
-        // Acquire-paired with the Release store in
-        // `hew_reply_channel_set_parked_waiter`, which happens-before the ask
-        // submission and therefore before any reply can fire.
-        let caller_id = (*ch).caller_actor_id.load(Ordering::Acquire);
-        let caller_actor = ActorIncarnation::from_parts(
-            caller_id,
-            HewLocalPidId::from_usize((*ch).caller_token.load(Ordering::Relaxed)),
-        );
         let native_waker = if (*ch).has_native_waker.load(Ordering::Acquire) {
             (*ch).native.lock().waker.take()
         } else {
             None
         };
         if let Some(waker) = native_waker {
-            if reply_won {
-                waker.wake();
-            }
-        } else if caller_actor.is_none() {
+            waker.wake();
+        } else {
             // Foreign/main-thread condvar waiter. Release the
             // mutex before `notify_one` to avoid a lock-handoff bounce; the
             // sender reference keeps `ch` live until `hew_reply_channel_free`.
             let guard = (*ch).lock.lock();
             drop(guard);
             (*ch).cond.notify_one();
-        } else if reply_won {
-            // Parked-continuation waiter: re-enqueue the caller actor ONLY when
-            // the reply won the arbiter (or carried no deadline registration). The
-            // continuation handle is owned by the scheduler's suspend edge (the
-            // `suspended_cont` slot); `enqueue_resume` reads the slot itself and
-            // records a `pending_wake` if the reply fired in the FG3 park window
-            // (so a mid-park reply is never lost). The wake names the
-            // caller's INCARNATION, so a reply arriving after that caller died
-            // - and after a new actor inherited its allocation - resolves to
-            // nothing and is dropped.
-            crate::resume::enqueue_resume_by_incarnation(caller_actor);
         }
         hew_reply_channel_free(ch);
     }
@@ -1152,10 +962,6 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_free(ch: *mut HewReplyChannel)
             native::drop_reply_value(ch, value);
             crate::mem::buf_free(value); // ALLOCATOR-PAIRING: GlobalAlloc
         }
-        let await_cancel = (*ch).await_cancel.load(Ordering::Acquire);
-        if !await_cancel.is_null() {
-            hew_await_cancel_free(await_cancel);
-        }
         #[cfg(test)]
         ACTIVE_CHANNELS.fetch_sub(1, Ordering::Relaxed);
         ptr::drop_in_place(ch);
@@ -1179,7 +985,7 @@ pub unsafe extern "C" fn hew_reply_channel_cancel(ch: *mut HewReplyChannel) {
     }
     // SAFETY: Caller guarantees `ch` is valid while cancellation is recorded.
     unsafe {
-        (*ch).cancel_parked_ask();
+        (*ch).mark_cancelled();
         let waker = (*ch).native.lock().waker.take();
         drop(waker);
         native::wake_publishers(ch);
@@ -1203,7 +1009,7 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_publish_cancelled(ch: *mut Hew
     // SAFETY: caller guarantees the live sender reference and single writer.
     unsafe {
         crate::execution_context::mark_current_reply_channel_consumed(ch.cast());
-        (*ch).cancel_parked_ask();
+        (*ch).mark_cancelled();
         publish_reply_from_sender_ref(ch, ptr::null_mut(), 0);
     }
 }
@@ -1222,39 +1028,6 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_publish_task_failed(ch: *mut H
         crate::execution_context::mark_current_reply_channel_consumed(ch.cast());
         hew_reply_channel_mark_failed(ch, crate::internal::types::HEW_REPLY_FAIL_HANDLER_TRAPPED);
         publish_reply_from_sender_ref(ch, ptr::null_mut(), 0);
-    }
-}
-
-/// Return the attached suspended-await status for a reply channel.
-///
-/// When no common registration is attached, this reports the legacy channel
-/// state (`Completed` if ready, `Cancelled` if tombstoned, otherwise `Pending`).
-///
-/// # Safety
-///
-/// `ch` must be null or a live reply channel reference.
-pub unsafe extern "C" fn hew_reply_channel_await_status(ch: *mut HewReplyChannel) -> i32 {
-    if ch.is_null() {
-        return AwaitCancelStatus::Cancelled as i32;
-    }
-    // SAFETY: caller holds a live channel pointer.
-    let await_cancel = unsafe { retain_await_cancel(ch) };
-    if !await_cancel.is_null() {
-        // SAFETY: `retain_await_cancel` holds a live retained registration ref.
-        let status = unsafe { hew_await_cancel_status(await_cancel) };
-        // SAFETY: release the temporary retained ref acquired above.
-        unsafe { hew_await_cancel_free(await_cancel) };
-        return status;
-    }
-    // SAFETY: caller holds a live channel reference.
-    unsafe {
-        if (*ch).reply.is_ready() {
-            AwaitCancelStatus::Completed as i32
-        } else if (*ch).cancelled.load(Ordering::Acquire) {
-            AwaitCancelStatus::Cancelled as i32
-        } else {
-            AwaitCancelStatus::Pending as i32
-        }
     }
 }
 
@@ -1352,49 +1125,6 @@ pub unsafe extern "C" fn hew_select_first(
     }
 }
 
-/// Scan multiple reply channels ONCE (non-blocking) and return the index of the
-/// first one that is ready, or -1 if none is. This is the cooperative
-/// (worker-freeing) sibling of [`hew_select_first`]: instead of busy-polling the
-/// readiness flags on the calling worker (a `std::thread::sleep(1ms)` loop that
-/// PINS the worker), the suspending-select codegen ramp attaches a shared
-/// `HewAwaitCancel` arbiter + the parked actor to every arm's channel, arms the
-/// deadline on the global timer wheel, and `coro.suspend`s. The first arm to
-/// become ready (or the deadline) wins the arbiter and re-enqueues the parked
-/// continuation; on the resume edge codegen calls THIS function once to find
-/// which arm won (the same first-ready scan `hew_select_first` does inside its
-/// loop, minus the block). A -1 return on the readiness-wake edge means the wake
-/// was the deadline (no channel ready) — codegen routes that to the `AfterTimer`
-/// winner block.
-///
-/// # Safety
-///
-/// `channels` must point to a valid array of `count` valid
-/// `*mut HewReplyChannel` pointers.
-#[expect(clippy::cast_possible_wrap, reason = "C ABI: reply count fits in i32")]
-pub unsafe extern "C" fn hew_select_ready_index(
-    channels: *mut *mut HewReplyChannel,
-    count: i32,
-) -> i32 {
-    if channels.is_null() || count <= 0 {
-        return -1;
-    }
-    #[expect(clippy::cast_sign_loss, reason = "count validated > 0")]
-    let n = count as usize;
-    for i in 0..n {
-        // SAFETY: caller guarantees array and elements are valid.
-        let ch = unsafe { *channels.add(i) };
-        if ch.is_null() {
-            continue;
-        }
-        // SAFETY: ch is valid per caller contract.
-        if unsafe { (*ch).reply.is_ready() } {
-            #[expect(clippy::cast_possible_truncation, reason = "index fits in i32")]
-            return i as i32;
-        }
-    }
-    -1
-}
-
 #[cfg(test)]
 pub(crate) fn active_channel_count() -> usize {
     ACTIVE_CHANNELS.load(Ordering::Relaxed)
@@ -1465,360 +1195,6 @@ mod tests {
 
             let _ = hew_reply(ch, ptr::null_mut(), 0);
         }
-    }
-
-    #[test]
-    fn await_cancel_cleanup_tombstones_reply_channel_exactly_once() {
-        static CLEANUPS: AtomicUsize = AtomicUsize::new(0);
-
-        unsafe extern "C" fn cleanup(source: *mut c_void, status: i32) {
-            let _ = status;
-            CLEANUPS.fetch_add(1, Ordering::AcqRel);
-            // SAFETY: the registration source is the live reply channel for this test.
-            unsafe {
-                hew_reply_channel_cancel_cleanup(source, AwaitCancelStatus::Cancelled as i32);
-            };
-        }
-
-        let _guard = crate::runtime_test_guard();
-        CLEANUPS.store(0, Ordering::Release);
-        let pre = active_channel_count();
-        let ch = hew_reply_channel_new();
-        // SAFETY: this test owns the newly-created channel and registration until
-        // the final frees below.
-        unsafe {
-            hew_reply_channel_retain(ch);
-            let reg = crate::await_cancel::hew_await_cancel_new(
-                ptr::null_mut(),
-                Some(cleanup),
-                ch.cast(),
-            );
-            hew_reply_channel_set_await_cancel(ch, reg);
-
-            assert_eq!(
-                crate::await_cancel::hew_await_cancel_cancel(
-                    reg,
-                    AwaitCancelStatus::Cancelled as i32,
-                    0,
-                ),
-                1
-            );
-            assert_eq!(
-                crate::await_cancel::hew_await_cancel_cancel(
-                    reg,
-                    AwaitCancelStatus::TimedOut as i32,
-                    0,
-                ),
-                0
-            );
-            assert_eq!(CLEANUPS.load(Ordering::Acquire), 1);
-            assert_eq!(
-                hew_reply_channel_await_status(ch),
-                AwaitCancelStatus::Cancelled as i32
-            );
-
-            hew_reply_channel_free(ch);
-            let _ = hew_reply(ch, ptr::null_mut(), 0);
-            hew_await_cancel_free(reg);
-        }
-        assert_eq!(
-            active_channel_count(),
-            pre,
-            "cancelled suspended ask must release the waiter and late sender exactly once"
-        );
-    }
-
-    /// Select abandon-edge drop safety. Mirrors the codegen abandon
-    /// arm of `emit_suspending_select_terminator`: a parked `select{}` whose
-    /// continuation is dropped before any arm fires (shutdown / parent-scope
-    /// cancel mid-select) must cancel the shared arbiter (no wake), deregister +
-    /// free EVERY arm's channel, and free the arbiter — each exactly once, no
-    /// double-free, no leak.
-    ///
-    /// The lifecycle this pins (identical to the emitted abandon arm for an
-    /// N-arm + deadline select):
-    /// 1. `hew_await_cancel_new` allocates the shared arbiter (refs = 1, the
-    ///    codegen frame ref).
-    /// 2. Per arm: `hew_reply_channel_new` + a retained sender ref +
-    ///    `hew_reply_channel_set_await_cancel(ch, reg)` (retains the arbiter)
-    ///    + `hew_reply_channel_set_parked_waiter(ch, self)`.
-    /// 3. `hew_await_cancel_schedule_deadline_ms` arms the deadline (retains the
-    ///    arbiter for the timer callback).
-    /// 4. Abandon: `hew_await_cancel_cancel(Cancelled, no_wake)` wins the
-    ///    one-shot transition and cancels the armed timer (releasing the timer
-    ///    ref); then each channel is cancelled + the parked waiter ref is freed;
-    ///    then `hew_await_cancel_free` drops the codegen frame ref. The abandoned
-    ///    channels still hold their sender refs, so the arbiter remains retained
-    ///    by the channels until the late replies arrive.
-    /// 5. Each late reply observes cancellation and releases exactly one sender
-    ///    ref. The last channel free releases the last channel-held arbiter ref.
-    /// 6. The arbiter and every channel are reclaimed exactly once — the active
-    ///    channel count returns to baseline and a post-abandon wheel tick does
-    ///    not fire the cancelled deadline against the freed arbiter.
-    ///
-    /// Under `ASan`/`leaks` this proves single-free of the arbiter, every channel,
-    /// and the timer node, and the absence of a use-after-free wake on abandon.
-    #[test]
-    fn suspending_select_abandon_reclaims_arbiter_and_channels_once() {
-        let _guard = crate::runtime_test_guard();
-        let pre = active_channel_count();
-        // NOTE: this test is a ref-COUNT proof, not a literal codegen replay.
-        // Abandon cancels and frees only the parked waiter ref on each arm
-        // channel; the ask-protocol sender ref is the second reference, and
-        // each late `hew_reply` releases it when it observes cancellation.
-        // Both refs are freed here through the same calls codegen emits, so
-        // the arithmetic is directly visible.
-        // SAFETY: the test owns the wheel, arbiter, and channels for the whole
-        // lifecycle and drives each transition in order; all pointers are valid
-        // at each call.
-        unsafe {
-            let tw = crate::timer_wheel::hew_timer_wheel_new();
-
-            // (1) shared arbiter — no actor / cleanup / source (codegen does the
-            // per-arm deregister with full pointer context on the abandon edge).
-            let reg =
-                crate::await_cancel::hew_await_cancel_new(ptr::null_mut(), None, ptr::null_mut());
-
-            // (2) three arm channels, each carrying the SAME arbiter + a retained
-            // sender ref. This is the actor-ask abandon shape: codegen abandons
-            // the parked waiter ref immediately, while each late handler reply
-            // consumes its own sender ref later.
-            let n = 3;
-            let mut chans = Vec::with_capacity(n);
-            for _ in 0..n {
-                let ch = hew_reply_channel_new();
-                hew_reply_channel_retain(ch); // the late handler's sender ref
-                hew_reply_channel_set_await_cancel(ch, reg);
-                hew_reply_channel_set_parked_waiter(ch, ptr::null_mut());
-                chans.push(ch);
-            }
-
-            // (3) arm the deadline on the shared arbiter.
-            let rc = crate::await_cancel::hew_await_cancel_schedule_deadline_ms(reg, tw, 2);
-            assert_eq!(rc, 0, "arming the select deadline must succeed");
-
-            // (4) ABANDON: cancel the arbiter (no wake) — wins the one-shot and
-            // cancels the timer — then cancel + free each parked waiter channel
-            // ref, then free the codegen arbiter ref. Sender refs intentionally
-            // remain live until the late replies below.
-            let won = crate::await_cancel::hew_await_cancel_cancel(
-                reg,
-                AwaitCancelStatus::Cancelled as i32,
-                0,
-            );
-            assert_eq!(won, 1, "abandon must win the one-shot terminal transition");
-            for &ch in &chans {
-                hew_reply_channel_cancel(ch);
-                hew_reply_channel_free(ch); // releases the parked waiter ref
-            }
-            crate::await_cancel::hew_await_cancel_free(reg);
-
-            assert_eq!(
-                active_channel_count(),
-                pre + n,
-                "abandoned select channels must remain alive only for their late sender refs"
-            );
-
-            // (5) late replies arrive after abandon. Each loses to cancellation,
-            // releases exactly one sender ref, and must not touch the cancelled
-            // timer/arbiter except by releasing the channel-held arbiter ref.
-            for (i, &ch) in chans.iter().enumerate() {
-                let payload = i32::try_from(i).expect("test arm count fits in i32");
-                let delivered = hew_reply(
-                    ch,
-                    (&raw const payload).cast_mut().cast(),
-                    std::mem::size_of::<i32>(),
-                );
-                assert!(
-                    !delivered,
-                    "late reply on an abandoned select arm must observe cancellation"
-                );
-            }
-
-            // (6) every channel is reclaimed exactly once, after late sender refs
-            // are consumed.
-            assert_eq!(
-                active_channel_count(),
-                pre,
-                "abandoned select must release every arm channel exactly once"
-            );
-
-            // A post-abandon wheel tick must NOT fire the cancelled deadline — a
-            // fired callback here would be a use-after-free against the freed
-            // arbiter.
-            let fired = crate::timer_wheel::timer_wheel_tick_to(
-                tw,
-                crate::clock::hew_now_ms().saturating_add(5),
-            );
-            assert_eq!(
-                fired, 0,
-                "a cancelled select deadline must not fire — a non-zero count would \
-                 mean the callback ran against the freed arbiter"
-            );
-
-            crate::timer_wheel::hew_timer_wheel_free(tw);
-        }
-    }
-
-    // Exactly one waker under the deadline-vs-reply race: a reply that passes
-    // the pre-publish `cancelled` check, then loses the completion arbiter to
-    // the timer, must not wake the caller, or the stale `pending_wake` would
-    // resume its next await early. The ordering is driven deterministically by
-    // terminalising the registration as `TimedOut` and then calling
-    // `publish_reply_from_sender_ref` directly. The loser must leave
-    // `pending_wake` false; a winning reply and a plain (unregistered) ask
-    // reply must each set it.
-    #[test]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "single-line over the pedantic limit after the mandatory runtime_id field append; the test is a coherent two-case scenario"
-    )]
-    fn loser_reply_does_not_wake_caller_winner_and_plain_ask_do() {
-        use crate::internal::types::{ContTag, HewActorState};
-        use std::sync::atomic::{AtomicI32, AtomicU64};
-
-        // A tracked caller actor whose state is `Running` with a null
-        // `suspended_cont`: in that shape `enqueue_resume` records the wake via
-        // `mark_pending_wake` and returns without touching the global run queue,
-        // so `take_pending_wake` is a clean, isolated observation of whether the
-        // reply path woke the caller.
-        fn caller_actor(id: u64) -> Box<HewActor> {
-            Box::new(HewActor {
-                id,
-                state: ptr::null_mut(),
-                state_size: 0,
-                dispatch: None,
-                mailbox: ptr::null_mut(),
-                actor_state: AtomicI32::new(HewActorState::Running as i32),
-                budget: AtomicI32::new(0),
-                init_state: ptr::null_mut(),
-                init_state_size: 0,
-                coalesce_match_fn: None,
-                terminate_fn: None,
-                state_drop_fn: None,
-                state_clone_fn: None,
-                terminate_called: AtomicBool::new(false),
-                terminate_finished: AtomicBool::new(false),
-                dispatch_active: AtomicBool::new(false),
-                error_code: AtomicI32::new(0),
-                supervisor: ptr::null_mut(),
-                supervisor_child_index: 0,
-                priority: AtomicI32::new(1),
-
-                idle_count: AtomicI32::new(0),
-                hibernation_threshold: AtomicI32::new(0),
-                hibernating: AtomicI32::new(0),
-                prof_messages_processed: AtomicU64::new(0),
-                prof_processing_time_ns: AtomicU64::new(0),
-                suspended_cont: AtomicPtr::new(ptr::null_mut()),
-                cont_tag: AtomicI32::new(ContTag::Empty as i32),
-                pending_wake: AtomicBool::new(false),
-                suspended_reply_channel: AtomicPtr::new(ptr::null_mut()),
-                suspended_cancel_token: AtomicPtr::new(ptr::null_mut()),
-                runtime_id: crate::runtime_id::RuntimeId::DEFAULT,
-                runtime: crate::platform::executor::RuntimeHandle::null(),
-                send_pin_count: std::sync::atomic::AtomicU32::new(0),
-                local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-                sys_dispatch: None,
-                state_drop_consumed: AtomicBool::new(false),
-                parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
-                checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
-                #[cfg(not(target_arch = "wasm32"))]
-                external_trap: crate::actor::ExternalTrap::new(),
-                #[cfg(not(target_arch = "wasm32"))]
-                native: None,
-                parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
-                state_lock: crate::actor::ActorStateLock::new(),
-            })
-        }
-
-        unsafe extern "C" fn cleanup(source: *mut c_void, status: i32) {
-            // SAFETY: the registration source is the live reply channel for this test.
-            unsafe { hew_reply_channel_cancel_cleanup(source, status) };
-        }
-
-        let _guard = crate::runtime_test_guard();
-        let pre = active_channel_count();
-
-        let mut actor = caller_actor(0x00C0_FFEE);
-        let actor_ptr: *mut HewActor = &raw mut *actor;
-        // SAFETY: `actor` outlives the registry tracking (untracked before drop).
-        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(actor_ptr) });
-
-        // ── Case 1: the reply LOSES the arbiter (timer already won). ──────────
-        // SAFETY: this test owns the channel + registration for the whole case.
-        unsafe {
-            let ch = hew_reply_channel_new();
-            hew_reply_channel_set_parked_waiter(ch, actor_ptr);
-            let reg =
-                crate::await_cancel::hew_await_cancel_new(actor_ptr, Some(cleanup), ch.cast());
-            hew_reply_channel_set_await_cancel(ch, reg);
-
-            // The deadline timer wins first: terminalise the registration as
-            // TimedOut (wake_actor=0 — we are isolating the REPLY edge, so the
-            // timer's own wake is suppressed here).
-            assert_eq!(
-                crate::await_cancel::hew_await_cancel_cancel(
-                    reg,
-                    AwaitCancelStatus::TimedOut as i32,
-                    0,
-                ),
-                1,
-                "timer must win the one-shot arbiter"
-            );
-            actor.pending_wake.store(false, Ordering::Release);
-
-            // The reply that already passed the pre-publish cancelled check now
-            // reaches publish and LOSES (`hew_await_cancel_complete` returns 0).
-            publish_reply_from_sender_ref(ch, ptr::null_mut(), 0);
-
-            crate::await_cancel::hew_await_cancel_free(reg);
-        }
-        assert!(
-            !crate::coro_exec::take_pending_wake(&actor),
-            "a reply that lost the deadline arbiter must NOT wake the caller — \
-             a stale wake would spuriously resume the caller's next park"
-        );
-
-        // ── Case 2: the reply WINS the arbiter (no timer). ───────────────────
-        // SAFETY: this test owns the channel + registration for the whole case.
-        unsafe {
-            let ch = hew_reply_channel_new();
-            hew_reply_channel_set_parked_waiter(ch, actor_ptr);
-            let reg =
-                crate::await_cancel::hew_await_cancel_new(actor_ptr, Some(cleanup), ch.cast());
-            hew_reply_channel_set_await_cancel(ch, reg);
-            actor.pending_wake.store(false, Ordering::Release);
-
-            publish_reply_from_sender_ref(ch, ptr::null_mut(), 0);
-
-            crate::await_cancel::hew_await_cancel_free(reg);
-        }
-        assert!(
-            crate::coro_exec::take_pending_wake(&actor),
-            "a reply that won the deadline arbiter MUST wake the caller"
-        );
-
-        // ── Case 3: a plain ask with NO deadline registration still wakes. ───
-        // SAFETY: this test owns the channel for the whole case.
-        unsafe {
-            let ch = hew_reply_channel_new();
-            hew_reply_channel_set_parked_waiter(ch, actor_ptr);
-            actor.pending_wake.store(false, Ordering::Release);
-
-            publish_reply_from_sender_ref(ch, ptr::null_mut(), 0);
-        }
-        assert!(
-            crate::coro_exec::take_pending_wake(&actor),
-            "a plain ask (no deadline registration) must always wake the caller"
-        );
-
-        crate::lifetime::live_actors::untrack_actor(actor_ptr);
-        assert_eq!(
-            active_channel_count(),
-            pre,
-            "every channel allocated by this test must be freed (no leak)"
-        );
     }
 
     #[test]
@@ -1904,73 +1280,6 @@ mod tests {
                 "readiness proxy must not fabricate a reply payload"
             );
             hew_reply_channel_free(ch);
-        }
-    }
-
-    /// The re-scan contract the suspending-select resume gate relies on: a
-    /// scan that reads -1 while an arm's fire races it can observe the
-    /// arbiter as `Completed` — and once it does, a RE-SCAN is GUARANTEED to
-    /// find the winner. `publish_reply_from_sender_ref` stores the readiness
-    /// flag (Release) BEFORE completing the arbiter (`AcqRel` one-shot CAS), so
-    /// an Acquire status load reading `Completed` orders the winner's
-    /// readiness store before every subsequent operation: the re-scan cannot
-    /// read -1 again. This is why the codegen gate loops back to the scan on
-    /// `Completed` instead of trapping — the interleaving is valid, and the
-    /// loop terminates in one extra iteration.
-    #[test]
-    fn completed_status_after_empty_scan_guarantees_rescan_finds_winner() {
-        let _guard = crate::runtime_test_guard();
-        let ch = hew_reply_channel_new();
-
-        // SAFETY: the test owns the channel and registration; the producer
-        // thread consumes only the retained observer reference.
-        unsafe {
-            let reg =
-                crate::await_cancel::hew_await_cancel_new(ptr::null_mut(), None, ptr::null_mut());
-            hew_reply_channel_set_await_cancel(ch, reg);
-
-            // The first scan: nothing fired yet — -1, the ambiguous edge.
-            let mut channels = [ch];
-            assert_eq!(
-                hew_select_ready_index(channels.as_mut_ptr(), 1),
-                -1,
-                "pre-fire scan must read no winner"
-            );
-
-            // The racing arm fire: publish readiness, then complete the
-            // arbiter (the signal_ready path — publish-before-complete).
-            hew_reply_channel_retain(ch);
-            let ch_addr = ch as usize;
-            let producer = std::thread::spawn(move || {
-                hew_reply_channel_signal_ready((ch_addr as *mut HewReplyChannel).cast());
-            });
-
-            // Spin until the arbiter reads Completed (the status load the
-            // resume gate performs), bounded so a broken contract fails the
-            // test instead of hanging it.
-            let mut spins: u64 = 0;
-            while crate::await_cancel::hew_await_cancel_status(reg)
-                != crate::await_cancel::AwaitCancelStatus::Completed as i32
-            {
-                spins += 1;
-                assert!(
-                    spins < 500_000_000,
-                    "arbiter never read Completed after the fire"
-                );
-                std::hint::spin_loop();
-            }
-
-            // The re-scan MUST find the winner: no -1, no trap, no timeout.
-            assert_eq!(
-                hew_select_ready_index(channels.as_mut_ptr(), 1),
-                0,
-                "a Completed status guarantees the re-scan finds the \
-                 published winner (publish-ready-before-complete)"
-            );
-
-            producer.join().expect("producer thread must not panic");
-            hew_reply_channel_free(ch);
-            crate::await_cancel::hew_await_cancel_free(reg);
         }
     }
 
@@ -2889,54 +2198,6 @@ mod tests {
                 HEW_REPLY_FAIL_PAYLOAD_ALLOC_FAILED
             );
             hew_reply_channel_free(ch);
-        }
-    }
-
-    #[test]
-    fn reply_channel_await_cancel_replacement_and_concurrent_publish_is_sound() {
-        use crate::send_ptr::SendPtr;
-        let _runtime = crate::runtime_test_guard();
-        // SAFETY: both arbiter registrations and channel live through join/free.
-        unsafe {
-            for round in 0..4 {
-                let ch = hew_reply_channel_new();
-                hew_reply_channel_retain(ch);
-                let first = crate::await_cancel::hew_await_cancel_new(
-                    ptr::null_mut(),
-                    None,
-                    ptr::null_mut(),
-                );
-                let second = crate::await_cancel::hew_await_cancel_new(
-                    ptr::null_mut(),
-                    None,
-                    ptr::null_mut(),
-                );
-                hew_reply_channel_set_await_cancel(ch, first);
-
-                let start = std::sync::Arc::new(std::sync::Barrier::new(2));
-                let start_t = std::sync::Arc::clone(&start);
-                let ch_send = SendPtr::new(ch);
-                let second_send = SendPtr::new(second);
-                let updater = std::thread::spawn(move || {
-                    let ch_send = ch_send;
-                    let second_send = second_send;
-                    start_t.wait();
-                    hew_reply_channel_set_await_cancel(ch_send.as_ptr(), second_send.as_ptr());
-                    let _ = hew_reply_channel_await_status(ch_send.as_ptr());
-                });
-
-                start.wait();
-                if round % 2 == 0 {
-                    assert!(hew_reply(ch, ptr::null_mut(), 0));
-                } else {
-                    hew_reply_channel_publish_cancelled(ch);
-                }
-                updater.join().expect("await_cancel updater panicked");
-
-                crate::await_cancel::hew_await_cancel_free(first);
-                crate::await_cancel::hew_await_cancel_free(second);
-                hew_reply_channel_free(ch);
-            }
         }
     }
 

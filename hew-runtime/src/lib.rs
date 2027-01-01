@@ -629,7 +629,6 @@ pub mod actor_observe;
 pub mod call_metadata;
 pub mod execution_context;
 pub mod io_deadline;
-pub mod read_slot;
 pub mod reply_channel;
 pub mod request_deadline;
 pub(crate) mod request_state;
@@ -639,7 +638,6 @@ pub mod semaphore;
 
 /// Owned I/O operations behind waiting calls, including WASI guest files.
 pub mod async_io;
-pub mod await_cancel;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod blocking_pool;
 /// The single-thread process driver: always on wasm32, selected natively by

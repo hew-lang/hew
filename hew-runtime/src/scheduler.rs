@@ -3492,19 +3492,6 @@ mod tests {
         }
     }
 
-    static BLOCKED_SENDER_REINCARNATION: AtomicPtr<HewActor> = AtomicPtr::new(ptr::null_mut());
-
-    fn reincarnate_blocked_sender_at_same_address() {
-        let actor_ptr = BLOCKED_SENDER_REINCARNATION.swap(ptr::null_mut(), Ordering::AcqRel);
-        assert!(
-            !actor_ptr.is_null(),
-            "blocked sender reincarnation target must be installed"
-        );
-        // SAFETY: the hook runs on the test thread, which owns this allocation
-        // exclusively while the mailbox resolves the removed waiter.
-        let _ = unsafe { crate::test_actor::reincarnate_parked_in_place(actor_ptr) };
-    }
-
     #[test]
     fn activate_transitions_runnable_to_idle() {
         let _g = SCHED_TEST_MUTEX
@@ -5460,231 +5447,6 @@ mod tests {
         );
     }
 
-    /// The positive control for the block-send admission wake: a producer that
-    /// parked on a full bounded mailbox is resumed when the consumer frees a
-    /// slot. Its refusal sibling below reincarnates before the wake, so only
-    /// this test shows the wake edge firing at all.
-    #[test]
-    fn blocked_sender_wake_resumes_the_registering_incarnation() {
-        let _guard = crate::runtime_test_guard();
-        let sched = NoWorkerSchedulerForTest::install();
-        let sender = crate::test_actor::TrackedTestActor::install_parked();
-
-        // SAFETY: this test exclusively owns the bounded mailbox and slot.
-        let mailbox = unsafe {
-            crate::mailbox::hew_mailbox_new_with_policy(
-                1,
-                crate::internal::types::HewOverflowPolicy::Block,
-            )
-        };
-        assert!(!mailbox.is_null());
-        assert_eq!(
-            // SAFETY: mailbox and payload are valid for the complete copying call.
-            unsafe { crate::mailbox::hew_mailbox_send(mailbox, 1, ptr::null_mut(), 0) },
-            0
-        );
-        let slot = crate::read_slot::hew_read_slot_new();
-        let (rc, _id) =
-            // SAFETY: sender, mailbox, and slot remain live until the waiter is resolved.
-            unsafe {
-                crate::mailbox::mailbox_await_send(
-                    mailbox,
-                    2,
-                    ptr::null_mut(),
-                    0,
-                    sender.ptr(),
-                    slot,
-                )
-            };
-        assert_eq!(
-            rc,
-            crate::mailbox::MAILBOX_AWAIT_SEND_SUSPEND,
-            "a full bounded Block mailbox must park the producer"
-        );
-
-        // Freeing the queue slot admits the waiter and resolves its wake.
-        // SAFETY: this test is the mailbox's sole consumer.
-        let first = unsafe { crate::mailbox::hew_mailbox_try_recv(mailbox) };
-        assert!(!first.is_null());
-        // SAFETY: dequeue transferred ownership of the first node.
-        unsafe { crate::mailbox::hew_msg_node_free(first) };
-
-        assert_eq!(
-            // SAFETY: the test holds the creator ref on the slot.
-            unsafe { crate::read_slot::hew_read_slot_status(slot) },
-            crate::read_slot::ReadStatus::Data as i32,
-            "admission must deposit capacity readiness before waking"
-        );
-        crate::test_actor::assert_woken(&sched, &sender, "blocked-sender");
-
-        // SAFETY: this test is still the mailbox's sole consumer.
-        let second = unsafe { crate::mailbox::hew_mailbox_try_recv(mailbox) };
-        assert!(!second.is_null(), "the parked send must have been admitted");
-        // SAFETY: this test owns the admitted node, slot, and mailbox.
-        unsafe {
-            crate::mailbox::hew_msg_node_free(second);
-            crate::read_slot::hew_read_slot_free(slot);
-            crate::mailbox::mailbox_close(mailbox);
-            crate::mailbox::hew_mailbox_free(mailbox);
-        }
-    }
-
-    /// A blocked sender wake carries the incarnation that registered, not the
-    /// allocation address. The hook destroys that sender after readiness is
-    /// deposited, then deterministically placement-allocates a fresh suspended
-    /// actor at the exact same address before wake resolution. Pointer-only
-    /// liveness wakes the replacement; identity resolution must refuse it.
-    #[test]
-    fn blocked_sender_wake_refuses_reused_actor_address() {
-        let _guard = crate::runtime_test_guard();
-        let sched = NoWorkerSchedulerForTest::install();
-        let sender_stub = stub_actor();
-        let sender = TrackedTestActor::install(sender_stub);
-        let sender_ptr = sender.ptr();
-        let sender_id = sender.id;
-
-        // SAFETY: this test exclusively owns the bounded mailbox and slot.
-        let mailbox = unsafe {
-            crate::mailbox::hew_mailbox_new_with_policy(
-                1,
-                crate::internal::types::HewOverflowPolicy::Block,
-            )
-        };
-        assert!(!mailbox.is_null());
-        assert_eq!(
-            // SAFETY: mailbox and payload are valid for the complete copying call.
-            unsafe { crate::mailbox::hew_mailbox_send(mailbox, 1, ptr::null_mut(), 0) },
-            0
-        );
-        let slot = crate::read_slot::hew_read_slot_new();
-        let (rc, _id) =
-            // SAFETY: sender, mailbox, and slot remain live until the waiter is resolved.
-            unsafe {
-                crate::mailbox::mailbox_await_send(mailbox, 2, ptr::null_mut(), 0, sender_ptr, slot)
-            };
-        assert_eq!(rc, crate::mailbox::MAILBOX_AWAIT_SEND_SUSPEND);
-
-        assert!(
-            BLOCKED_SENDER_REINCARNATION
-                .compare_exchange(
-                    ptr::null_mut(),
-                    sender_ptr,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok(),
-            "blocked sender reincarnation target already installed"
-        );
-        let _hook = crate::mailbox::BlockedSenderPreWakeHookGuard::install(
-            sender_id,
-            reincarnate_blocked_sender_at_same_address,
-        );
-
-        // Dequeue removes the waiter and deposits readiness before the hook
-        // destroys/reuses the sender allocation and releases wake resolution.
-        // SAFETY: this test is the mailbox's sole consumer.
-        let first = unsafe { crate::mailbox::hew_mailbox_try_recv(mailbox) };
-        assert!(!first.is_null());
-        // SAFETY: dequeue transferred ownership of the first node.
-        unsafe { crate::mailbox::hew_msg_node_free(first) };
-
-        assert_eq!(sender.ptr(), sender_ptr, "the allocation address is reused");
-        assert_ne!(sender.id, sender_id, "the replacement has a fresh identity");
-        assert_eq!(
-            sender.actor_state.load(Ordering::Acquire),
-            HewActorState::Suspended as i32,
-            "the replacement incarnation must not be resumed"
-        );
-        assert_eq!(
-            sched.pop_global(),
-            None,
-            "no scheduler entry may be minted for the replacement incarnation"
-        );
-
-        // SAFETY: this test is still the mailbox's sole consumer.
-        let second = unsafe { crate::mailbox::hew_mailbox_try_recv(mailbox) };
-        assert!(!second.is_null());
-        // SAFETY: this test owns the admitted node, slot, and mailbox.
-        unsafe {
-            crate::mailbox::hew_msg_node_free(second);
-            crate::read_slot::hew_read_slot_free(slot);
-            crate::mailbox::mailbox_close(mailbox);
-            crate::mailbox::hew_mailbox_free(mailbox);
-        }
-    }
-
-    /// The same UAF guard exercised through the full reply path: a reply
-    /// published on a channel whose parked-waiter caller has been freed
-    /// (untracked) must reach `enqueue_resume`, find the caller dead, and drop
-    /// the wake — never deref the stale `caller_actor`. This mirrors the
-    /// orphan-retire teardown (`hew_reply_channel_retire_orphaned_ask_sender_ref`)
-    /// the callee mailbox runs while a caller is gone.
-    #[test]
-    fn reply_to_freed_parked_waiter_drops_wake() {
-        let _guard = crate::runtime_test_guard();
-        let sched = NoWorkerSchedulerForTest::install();
-        let actor = TrackedTestActor::install(stub_actor());
-        actor
-            .actor_state
-            .store(HewActorState::Suspended as i32, Ordering::Release);
-        actor.suspended_cont.store(
-            ptr::null_mut::<u8>().wrapping_add(1).cast(),
-            Ordering::Release,
-        );
-        actor.cont_tag.store(
-            crate::internal::types::ContTag::Parked as i32,
-            Ordering::Release,
-        );
-        let actor_ptr = actor.ptr();
-
-        let ch = crate::reply_channel::hew_reply_channel_new();
-        let payload = 99_i64;
-        // SAFETY: `ch` is a fresh live channel; retain the sender ref the reply
-        // consumes; arm the parked-waiter BEFORE the caller is freed (the
-        // production order: set_parked_waiter happens-before the ask submit).
-        unsafe {
-            crate::reply_channel::hew_reply_channel_retain(ch);
-            crate::reply_channel::hew_reply_channel_set_parked_waiter(ch, actor_ptr);
-        }
-
-        // Free (untrack) the caller while the reply is still in flight.
-        actor.untrack();
-
-        // SAFETY: the reply fires on a channel whose `caller_actor` is now stale;
-        // the deposit + wake must not deref the freed caller.
-        unsafe {
-            let delivered = crate::reply_channel::hew_reply(
-                ch,
-                (&raw const payload).cast_mut().cast(),
-                std::mem::size_of::<i64>(),
-            );
-            assert!(
-                delivered,
-                "the reply still deposits its value on the channel"
-            );
-        }
-
-        assert_eq!(
-            actor.actor_state.load(Ordering::Acquire),
-            HewActorState::Suspended as i32,
-            "the reply must not revive a freed caller"
-        );
-        assert_eq!(
-            sched.pop_global(),
-            None,
-            "a reply to a freed parked waiter must enqueue nothing"
-        );
-
-        // The value sits on `ch`; drain + free so the test leaks nothing.
-        // SAFETY: the test still holds a channel reference.
-        unsafe {
-            let v = crate::reply_channel::hew_reply_wait(ch).cast::<i64>();
-            assert!(!v.is_null());
-            crate::mem::buf_free(v.cast());
-            crate::reply_channel::hew_reply_channel_free(ch);
-        }
-    }
-
     /// `enqueue_resume` is fail-closed: a terminal (`Stopped`) actor is never
     /// enqueued — the CAS fails and the actor stays terminal, mirroring the
     /// `Idle → Runnable` waker discipline that closes the use-after-free window.
@@ -6020,83 +5782,19 @@ mod tests {
         assert!(!crate::coro_exec::take_pending_wake(&actor));
     }
 
-    /// A reply to a channel whose waiter is a PARKED
-    /// CONTINUATION wakes the caller actor via `enqueue_resume` (CAS
-    /// Suspended -> Runnable + enqueue), NOT the condvar. The resumed
-    /// continuation reads the now-ready value on its resume edge.
-    #[test]
-    fn reply_to_parked_waiter_enqueues_resume() {
-        // Serialize against tests that read the process-wide reply-channel
-        // counter (actor::tests::native_ask_*). Acquire the channel-counter
-        // guard BEFORE installing the scheduler (the actor tests' lock order).
-        let _guard = crate::runtime_test_guard();
-        let sched = NoWorkerSchedulerForTest::install();
-        let actor = TrackedTestActor::install(stub_actor());
-        // The caller is parked: Suspended with a published (sentinel) handle.
-        actor
-            .actor_state
-            .store(HewActorState::Suspended as i32, Ordering::Release);
-        actor.suspended_cont.store(
-            ptr::null_mut::<u8>().wrapping_add(1).cast(),
-            Ordering::Release,
-        );
-        actor.cont_tag.store(
-            crate::internal::types::ContTag::Parked as i32,
-            Ordering::Release,
-        );
-        let actor_ptr = actor.ptr();
-
-        let ch = crate::reply_channel::hew_reply_channel_new();
-        let payload = 42_i64;
-        // SAFETY: `ch` is a fresh live channel; retain for the sender ref the
-        // reply consumes; `actor_ptr` is live (tracked) for this scope.
-        unsafe {
-            crate::reply_channel::hew_reply_channel_retain(ch);
-            crate::reply_channel::hew_reply_channel_set_parked_waiter(ch, actor_ptr);
-            let delivered = crate::reply_channel::hew_reply(
-                ch,
-                (&raw const payload).cast_mut().cast(),
-                std::mem::size_of::<i64>(),
-            );
-            assert!(delivered, "reply to a parked waiter must deliver the value");
-        }
-
-        assert_eq!(
-            actor.actor_state.load(Ordering::Acquire),
-            HewActorState::Runnable as i32,
-            "a parked-continuation reply must wake the caller via enqueue_resume"
-        );
-        assert_eq!(
-            sched.pop_global(),
-            Some(actor_ptr),
-            "the woken caller actor must be enqueued exactly once"
-        );
-
-        // The value is held on `ch` for the resume edge to read; drain + free.
-        // SAFETY: `ch` is still live (the test holds the waiter reference).
-        unsafe {
-            let v = crate::reply_channel::hew_reply_wait(ch).cast::<i64>();
-            assert!(!v.is_null(), "the reply value must be readable on resume");
-            assert_eq!(*v, 42, "the resumed caller binds the CORRECT reply value");
-            crate::mem::buf_free(v.cast());
-            crate::reply_channel::hew_reply_channel_free(ch);
-        }
-    }
-
     /// A reply to a channel with NO parked waiter (a foreign/main-thread
     /// condvar ask) does NOT touch the scheduler queue; the condvar wakes the
     /// foreign thread.
     #[test]
     fn reply_to_condvar_waiter_does_not_enqueue() {
-        // Serialize against the process-wide reply-channel counter (see the
-        // parked-waiter test above) — guard before installing the scheduler.
+        // Serialize against the process-wide reply-channel counter.
         let _guard = crate::runtime_test_guard();
         let sched = NoWorkerSchedulerForTest::install();
 
         let ch = crate::reply_channel::hew_reply_channel_new();
         let payload = 7_i64;
-        // SAFETY: `ch` is a fresh live channel; retain for the sender ref. No
-        // `set_parked_waiter` -> `caller_actor` stays null (condvar path).
+        // SAFETY: `ch` is a fresh live channel; retain for the sender ref.
+        // No waker is registered, so the reply signals the condition variable.
         unsafe {
             crate::reply_channel::hew_reply_channel_retain(ch);
             let delivered = crate::reply_channel::hew_reply(

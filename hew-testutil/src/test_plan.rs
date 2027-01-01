@@ -775,7 +775,7 @@ mod tests {
     fn a_change_to_proven_code_runs_the_runtime_proofs() {
         for path in [
             // Included by a proof host, and declared by a file that is.
-            "hew-runtime/src/read_slot.rs",
+            "hew-runtime/src/channel_core.rs",
             "hew-runtime/src/vec/bounds.rs",
             "hew-runtime/src/timer_index.rs",
             "hew-cabi/src/mem.rs",

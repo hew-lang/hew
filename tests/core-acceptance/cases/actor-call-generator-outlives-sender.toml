@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-call-generator-outlives-sender"
+intent = "A generator that holds an Rc in a forked task belongs to the actor it was sent to after its sender has ended."
+source = "cases/actor-call-generator-outlives-sender.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2]
+
+[case.expected]
+stdout = "15\n"
+exit = 0

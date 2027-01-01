@@ -1124,3 +1124,58 @@ fn generator_driving_main_reports_an_unrecovered_fault() {
         &["unsupervised crash beside a generator drive"],
     );
 }
+
+const TRAP_BESIDE_A_GENERATOR: &str = r#"import std.stream;
+
+extern "C" {
+    fn hew_panic();
+}
+
+fn work(consume ready: Sink<i64>) -> i64 {
+    let cell = Rc.new(7);
+    ready.send(1).expect("ready");
+    sleep(200ms);
+    cell.get()
+}
+
+gen fn values(consume ready: Sink<i64>) -> i64 {
+    scope {
+        let task = fork work(ready);
+        yield 1;
+        yield await task;
+    }
+}
+
+actor Holder {
+    receive fn start() {
+        let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        let items = stream.from_generator(values(ready));
+        println(items.recv() ?? -1);
+        let _ = started.recv();
+        unsafe { hew_panic(); }
+        println(items.recv() ?? -1);
+    }
+}
+
+fn main() {
+    let holder = spawn Holder;
+    mailbox(holder).start().expect("start");
+    stopped(holder);
+    sleep(1s);
+    println("went on");
+}
+"#;
+
+/// A trap that skips the handler's cleanup leaves the tasks of its generators
+/// running, and their `Rc` values are the crashed actor's to free.
+#[test]
+fn trap_beside_a_generator_with_a_running_task_ends_the_program() {
+    require_codegen();
+    let dir = tempdir();
+    let binary = compile_fixture(TRAP_BESIDE_A_GENERATOR, dir.path(), "trap");
+    let output = run_fixture(&binary);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("whose tasks may still run"), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1\n");
+}

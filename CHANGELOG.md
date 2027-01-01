@@ -103,6 +103,8 @@
   an element is left out of the result, and so does an `Rc` cycle made by the
   initializer of a field, an error that a one-way message leaves to its actor,
   and the partial text of a list or map whose element panics in its `Display`.
+- An actor with a `#[max_heap]` limit can read the headers of an HTTP request or
+  response again. It always failed with `HeapExceeded`.
 - A generator passed to `init` keeps working after the actor that spawned the
   new one has ended. The `Rc` values of its running task were released with
   that actor.
@@ -389,6 +391,9 @@
 - A closure can use the value that a catch-all arm of a `match` or an arm of a
   `select` binds, as in `other => items.map(|item| item + other)`. The compiler
   stopped with an internal error.
+- A pattern can name the enum of a case inside a named field, as in
+  `Cell { held: Shape.Sized(size), .. }`. The compiler stopped with an internal
+  error unless the case was written `.Sized(size)`.
 
 ### Removed
 

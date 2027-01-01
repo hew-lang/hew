@@ -265,22 +265,41 @@ pub unsafe extern "C" fn hew_actor_coro_finish(
     unsafe { hew_actor_dispatch_set_fault(context, fault.map_or(ptr::null_mut(), Box::into_raw)) };
 }
 
-/// Count a task scope the running turn opens. A scope that one of the turn's
-/// tasks opens is that task's to close, and has no count.
-pub(crate) fn open_turn_scope() -> *const std::sync::atomic::AtomicUsize {
-    // SAFETY: an installed context and the actor it names are live.
-    let native = unsafe {
-        crate::execution_context::current_context()
-            .as_ref()
-            .filter(|context| context.task_scope.is_null())
-            .and_then(|context| context.actor.as_ref())
-            .and_then(|actor| actor.native.as_ref())
-    };
-    native.map_or(ptr::null(), |native| {
-        let open = &native.cleanup.turn_scopes;
-        open.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        ptr::from_ref(open)
-    })
+/// Counts a task scope that an actor's turn opened, until the scope closes. A
+/// scope that one of the turn's tasks opens is that task's to close, and has no
+/// count.
+///
+/// The count is shared, because a generator's scope can outlive the actor. Such
+/// a scope may close on another thread while a trap ends the actor's turn. It
+/// leaves the count last, after its tasks have ended, so a turn that no longer
+/// sees it has no task of it left either.
+#[derive(Debug)]
+pub(crate) struct TurnScope(Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>);
+
+impl TurnScope {
+    pub(crate) fn open() -> Self {
+        // SAFETY: an installed context and the actor it names are live.
+        let native = unsafe {
+            crate::execution_context::current_context()
+                .as_ref()
+                .filter(|context| context.task_scope.is_null())
+                .and_then(|context| context.actor.as_ref())
+                .and_then(|actor| actor.native.as_ref())
+        };
+        Self(native.map(|native| {
+            let open = std::sync::Arc::clone(&native.cleanup.turn_scopes);
+            open.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            open
+        }))
+    }
+}
+
+impl Drop for TurnScope {
+    fn drop(&mut self) {
+        if let Some(open) = &self.0 {
+            open.fetch_sub(1, std::sync::atomic::Ordering::Release);
+        }
+    }
 }
 
 /// End the invocation of a turn that a trap unwound. The generated adapter,
@@ -309,7 +328,7 @@ pub(crate) unsafe fn retire_unwound_turn(actor: &crate::actor::HewActor) {
         native
             .cleanup
             .turn_scopes
-            .load(std::sync::atomic::Ordering::Relaxed)
+            .load(std::sync::atomic::Ordering::Acquire)
             != 0
     }) {
         crate::output::flush();

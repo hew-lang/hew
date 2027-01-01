@@ -45,18 +45,20 @@ impl Display for ObserveError {
 
 impl Error for ObserveError {}
 
-/// Returns an error when called from an actor turn or when the native runtime's
-/// bounded 30-second internal wait expires.
+/// Other tasks and actors run while it waits. Returns an error when called from
+/// an actor turn or when the native runtime's bounded 30-second internal wait
+/// expires.
 pub fn barrier() -> Result<(), ObserveError> {
-    let status = unsafe {
+    if unsafe {
+        hew_observe_in_actor_turn()
+    } != 0 {
+        return .Err(ObserveError.ActorTurn);
+    }
+    match unsafe {
         hew_observe_barrier()
-    };
-    if status == 0 {
-        .Ok(())
-    } else if status == -1 {
-        .Err(ObserveError.ActorTurn)
-    } else {
-        .Err(ObserveError.TimedOut)
+    } {
+        .Ok(0) => .Ok(()),
+        _ => .Err(ObserveError.TimedOut),
     }
 }
 
@@ -64,5 +66,7 @@ extern "C" {
     fn hew_observe_read_u64(name: string) -> i64;
     fn hew_observe_scrape() -> string;
     fn hew_observe_series() -> string;
+    fn hew_observe_in_actor_turn() -> i32;
+    #[offload]
     fn hew_observe_barrier() -> i64;
 }

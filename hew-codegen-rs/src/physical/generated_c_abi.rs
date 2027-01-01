@@ -816,6 +816,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_node_watch_snapshot", Some(Abi::Scalar("pp", "")), None),
     ("hew_node_watch_status", Some(Abi::Scalar("pl", "")), None),
     ("hew_observe_barrier", Some(Abi::Scalar("l", "")), Some(Abi::Scalar("l", ""))),
+    ("hew_observe_in_actor_turn", Some(Abi::Scalar("i", "")), Some(Abi::Scalar("i", ""))),
     ("hew_observe_read_u64", Some(Abi::Scalar("pl", "")), Some(Abi::Scalar("pl", ""))),
     ("hew_observe_scrape", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),
     ("hew_observe_series", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),

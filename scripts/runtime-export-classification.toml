@@ -388,6 +388,7 @@ stable = [
   "hew_node_watch_snapshot",
   "hew_node_watch_status",
   "hew_observe_barrier",
+  "hew_observe_in_actor_turn",
   "hew_observe_read_u64",
   "hew_observe_scrape",
   "hew_observe_series",
@@ -3706,6 +3707,14 @@ discharge-depth = "none"
 # boundary; its i64 result is a status code.
 [[ownership.contracts]]
 symbol = "hew_observe_barrier"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+# A flag about the calling turn.
+[[ownership.contracts]]
+symbol = "hew_observe_in_actor_turn"
 result = "none"
 params = []
 release-symbol = ""

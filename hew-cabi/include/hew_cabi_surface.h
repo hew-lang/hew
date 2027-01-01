@@ -4902,6 +4902,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "\"fn hew_observe_barrier() -> i64\"}",
      "native,wasm32-wasip1", "stable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_observe_in_actor_turn",
+     "{\"native\": \"fn hew_observe_in_actor_turn() -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_observe_in_actor_turn() -> i32\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_observe_read_u64",
      "{\"native\": \"fn hew_observe_read_u64( *const HewString) -> i64\", "
      "\"wasm32-wasip1\": \"fn hew_observe_read_u64( *const HewString) -> "

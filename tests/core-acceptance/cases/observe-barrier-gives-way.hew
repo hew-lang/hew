@@ -1,0 +1,31 @@
+// A task waits at the barrier for a handler that is parked inside a closure. The handler, and
+// the task that lets it go, need the worker that the barrier was called on.
+import std.observe;
+import std.stream;
+
+actor Holder {
+    receive fn hold(reached: Sink<i64>, gate: Stream<i64>) -> i64 {
+        let park = move || gate.recv() ?? -1;
+        reached.send(1).expect("reached");
+        park()
+    }
+}
+
+fn passes() -> bool {
+    observe.barrier().is_ok()
+}
+
+fn main() {
+    let holder = spawn Holder;
+    let (reached, signal): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("signal");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    scope {
+        let held = fork holder.hold(reached, gate);
+        println(signal.recv() ?? -1);
+        let passed = fork passes();
+        sleep(1ms);
+        release.send(2).expect("release");
+        println((await held).expect("held"));
+        println(f"barrier {await passed}");
+    };
+}

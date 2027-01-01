@@ -1,4 +1,5 @@
-// A generator's body runs only while someone reads it.
+// A generator's body runs only while someone reads it. A body that waits is let
+// go on before each pause, and still does nothing until the next read.
 import std.stream;
 
 gen fn now() -> i64 {
@@ -8,11 +9,11 @@ gen fn now() -> i64 {
     yield 2;
 }
 
-gen fn slow(n: i64) -> i64 {
-    sleep(10ms);
+gen fn slow(n: i64, consume gate: stream.Stream<i64>) -> i64 {
+    let _ = gate.recv();
     println(f"slow {n}");
     yield n;
-    sleep(10ms);
+    let _ = gate.recv();
     println(f"slow again {n}");
     yield n + 1;
 }
@@ -27,15 +28,17 @@ fn boom() {
     panic("cleanup");
 }
 
-gen fn cleans() -> i64 {
+gen fn cleans(consume gate: stream.Stream<i64>) -> i64 {
     defer boom();
-    sleep(10ms);
+    let _ = gate.recv();
     println("never");
 }
 
 fn dropped() {
-    let items = stream.from_generator(cleans());
+    let (open, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let items = stream.from_generator(cleans(gate));
     println(f"i {items.try_recv() ?? -1}");
+    let _ = open.send(1);
     sleep(50ms);
     println("drop");
 }
@@ -45,11 +48,14 @@ fn main() {
     println(f"a {items.try_recv() ?? -1}");
     println(f"b {items.try_recv() ?? -1}");
     println(f"c {items.try_recv() ?? -1}");
-    let s = stream.from_generator(slow(7));
+    let (go, wait): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let s = stream.from_generator(slow(7, wait));
     println(f"d {s.try_recv() ?? -1}");
+    let _ = go.send(1);
     sleep(50ms);
     println(f"e {s.try_recv() ?? -1}");
     println(f"f {s.try_recv() ?? -1}");
+    let _ = go.send(2);
     sleep(50ms);
     println(f"g {s.recv() ?? -1}");
     let (open, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");

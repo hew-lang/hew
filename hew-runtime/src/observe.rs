@@ -26,7 +26,6 @@ pub(crate) const SHARD_COUNT: usize = if cfg!(target_arch = "wasm32") {
 };
 static SHARDS_IN_USE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 pub(crate) const OBSERVE_BARRIER_OK: i64 = 0;
-const OBSERVE_BARRIER_ERR_WORKER_CONTEXT: i64 = -1;
 
 thread_local! {
     static WORKER_SHARD: Cell<usize> = const { Cell::new(0) };
@@ -400,13 +399,18 @@ pub(crate) fn record_actor_restart() {
     ACTORS_RESTARTS_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
 
-/// A turn cannot wait for its own attribution, even on a single worker.
+/// Whether an actor's turn is calling. A turn cannot wait for its own
+/// attribution, so it asks before it calls [`hew_observe_barrier`].
+#[no_mangle]
+pub extern "C" fn hew_observe_in_actor_turn() -> i32 {
+    i32::from(crate::execution_context::current_context_is_actor_dispatch())
+}
+
+/// Wait for the attribution of the dispatches that have begun. It blocks its
+/// thread, which a dispatch may need in order to end, so `std.observe` calls
+/// it on the blocking pool.
 #[no_mangle]
 pub extern "C" fn hew_observe_barrier() -> i64 {
-    if crate::execution_context::current_context_is_actor_dispatch() {
-        crate::set_last_error("observe.barrier: cannot wait from inside an actor dispatch");
-        return OBSERVE_BARRIER_ERR_WORKER_CONTEXT;
-    }
     crate::platform::host_io::observe_barrier()
 }
 
@@ -2422,7 +2426,7 @@ mod tests {
             };
             let prev = crate::execution_context::set_current_context(&raw mut ctx);
 
-            assert_eq!(hew_observe_barrier(), OBSERVE_BARRIER_ERR_WORKER_CONTEXT);
+            assert_eq!(hew_observe_in_actor_turn(), 1);
 
             let restored = crate::execution_context::set_current_context(prev);
             assert_eq!(restored, &raw mut ctx);

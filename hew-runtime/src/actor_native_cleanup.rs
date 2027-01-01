@@ -69,7 +69,9 @@ pub(crate) struct Cleanup {
     stop_release: AtomicPtr<c_void>,
     terminal: AtomicI32,
     /// Task scopes the running turn has open.
-    pub(super) turn_scopes: std::sync::atomic::AtomicUsize,
+    pub(super) turn_scopes: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+    /// A trap unwound a turn. What its frames owned is lost, not released.
+    pub(super) unwound: std::sync::atomic::AtomicBool,
     pub(crate) rc: std::sync::Arc<crate::rc::RcAllocations>,
     pub(crate) code: Option<crate::code_owner::CodeRoot>,
     pub(crate) value_owner: Option<crate::owned_value_budget::ValueOwner>,
@@ -134,11 +136,18 @@ impl Cleanup {
         self.terminal.load(Ordering::Acquire) != 0 || self.work.lock().is_some()
     }
 
+    /// Whether a trap unwound a turn and tasks may still run that use this
+    /// actor's `Rc` values.
+    fn lost_running_tasks(&self) -> bool {
+        self.unwound.load(Ordering::Acquire) && self.rc.has_open_scopes()
+    }
+
     pub(crate) fn needs_terminal_cleanup(&self) -> bool {
         !self.state_release.load(Ordering::Acquire).is_null()
             || !self.stop_release.load(Ordering::Acquire).is_null()
             || self.inbox.lock().owners != 0
             || !self.rc.is_empty()
+            || self.lost_running_tasks()
     }
 
     pub(crate) unsafe fn begin_terminal(&self, actor: &HewActor, terminal: i32) {
@@ -426,6 +435,12 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                 };
                 owner.release_backing(actor.state, bytes);
             }
+        }
+        // The actor's messages and state are released. A scope that is still
+        // open belongs to a generator that the unwound turn lost, and its tasks
+        // use the values that the sweep frees.
+        if cleanup.lost_running_tasks() {
+            super::stop_beside_running_tasks();
         }
         // State release may have left cycles or created fresh Rc values while
         // suspending. Every wave is detached and marked before consuming it.

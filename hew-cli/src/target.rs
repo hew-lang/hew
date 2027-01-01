@@ -316,6 +316,9 @@ impl TargetSpec {
                     // rustls-platform-verifier in the embedded runtime walks
                     // the Windows certificate store (CertOpenStore et al.).
                     "-lcrypt32",
+                    // Rust packages that read the user's name, as the
+                    // PostgreSQL client does, call GetUserNameExW.
+                    "-lsecur32",
                 ],
                 cxx_runtime_libs: &[],
                 needs_darwin_sdk: false,
@@ -1090,6 +1093,7 @@ mod tests {
         assert!(libs.contains(&"-lntdll"));
         assert!(libs.contains(&"-ladvapi32"));
         assert!(libs.contains(&"-lcrypt32"));
+        assert!(libs.contains(&"-lsecur32"));
     }
 
     #[test]

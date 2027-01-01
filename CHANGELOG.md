@@ -70,6 +70,16 @@
 
 ### Fixed
 
+- An actor with `#[max_heap]` can take strings, lists, maps and other owned
+  values as `init` arguments. They were left in the memory account of the actor
+  that spawned it, so the program aborted or stopped responding when `init` or
+  a later handler changed or dropped them. An actor that can't hold the
+  arguments is now refused with `HeapExceeded` before `init` runs.
+- A generator passed to `init` keeps working after the actor that spawned the
+  new one has ended. The `Rc` values of its running task were released with
+  that actor.
+- A fault of the runtime on a worker thread ends the program with a message
+  instead of leaving it waiting.
 - A Ctrl-C or SIGTERM that arrives just before `main` starts to wait ends
   `main` there. When the stop finished what `main` was about to wait for, such
   as a call to an actor whose listener loop it ended, `main` could take the

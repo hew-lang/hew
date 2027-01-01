@@ -4,25 +4,96 @@ use super::transfer::ValueTransfer;
 use super::{Acquisition, ManagedStorage};
 use crate::coro_state::HewCoroState;
 use crate::util::MutexExt;
+use core::ffi::c_void;
+use hew_cabi::managed::{
+    visit_value, HewManagedFrameOperation, HewManagedStorageVisitor, HewManagedValueDescriptor,
+};
+use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
+
+/// Everything a spawn hands to the new actor: the fields it sets, and the
+/// arguments that `init` will consume. They move as one value, so a refusal
+/// leaves all of them with the spawner.
+#[derive(Debug)]
+struct Inputs {
+    state: HewManagedFrameOperation,
+    arguments: *const HewManagedFrameOperation,
+    count: usize,
+}
+
+unsafe extern "C" fn visit_inputs(
+    slot: *const c_void,
+    visitor: *const HewManagedStorageVisitor,
+) -> i32 {
+    // SAFETY: `ConstructionBudget` pins these inputs, and its constructor the
+    // rows they name, until the transfer ends.
+    unsafe {
+        let inputs = &*slot.cast::<Inputs>();
+        let arguments = if inputs.count == 0 {
+            &[][..]
+        } else {
+            core::slice::from_raw_parts(inputs.arguments, inputs.count)
+        };
+        for input in core::iter::once(&inputs.state).chain(arguments) {
+            let status = visit_value(&*input.layout, input.slot, visitor);
+            if status != 0 {
+                return status;
+            }
+        }
+    }
+    0
+}
+
+static INPUTS: HewManagedValueDescriptor = HewManagedValueDescriptor {
+    slot_bytes: 0,
+    visit: Some(visit_inputs),
+};
+
+const INPUTS_LAYOUT: HewValueLayout = HewValueLayout {
+    size: size_of::<Inputs>(),
+    align: align_of::<Inputs>(),
+    ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+    clone_fn: None,
+    drop_fn: None,
+    release_start: None,
+    code_owner: core::ptr::null(),
+    managed: &raw const INPUTS,
+};
 
 #[derive(Debug)]
 pub(crate) struct ConstructionBudget {
+    // The transfer ends before the inputs that it walks.
     transfer: ValueTransfer,
     backing: Option<Acquisition>,
+    _inputs: Box<Inputs>,
 }
 // SAFETY: construction pins state; the budget mutex serializes preparation.
 unsafe impl Send for ConstructionBudget {}
 
-/// Poll the frozen initial-state handoff before init/start can execute.
-/// Returns 0 pending, 1 ready, 2 refused with an owned checked fault.
+/// Report that `actor` can't hold what it was given.
+fn heap_exceeded(actor: u64) -> *mut crate::fault::HewFault {
+    crate::tracing::record_substrate_event(
+        actor,
+        crate::tracing::SPAN_MAX_HEAP_EXCEEDED,
+        crate::internal::types::HEW_TRAP_HEAP_EXCEEDED,
+    );
+    crate::fault::hew_fault_new(crate::internal::types::HEW_TRAP_HEAP_EXCEEDED)
+}
+
+/// Poll the handoff of the initial state and of the arguments for `init`
+/// before init/start can execute. Returns 0 pending, 1 ready, 2 refused with an
+/// owned checked fault. A refused spawn still owns its arguments.
 /// # Safety
 /// The constructor uniquely owns its invocation and keeps the actor reserved.
+/// `arguments` names `count` initialized values. The rows and the values stay
+/// live and unchanged until the result is not pending.
 #[no_mangle]
 /// # Panics
 /// Panics if a reserved native actor lacks required construction metadata.
 pub unsafe extern "C" fn hew_actor_prepare_managed_state(
     token: crate::lifetime::local_handles::HewLocalPidId,
     construction: *mut HewCoroState,
+    arguments: *const HewManagedFrameOperation,
+    count: usize,
     fault: *mut *mut crate::fault::HewFault,
 ) -> i32 {
     let Some(pin) = crate::lifetime::live_actors::pin_actor(token) else {
@@ -51,13 +122,7 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
                     Some(guard)
                 } else {
                     drop(pending);
-                    crate::tracing::record_substrate_event(
-                        actor.id,
-                        crate::tracing::SPAN_MAX_HEAP_EXCEEDED,
-                        crate::internal::types::HEW_TRAP_HEAP_EXCEEDED,
-                    );
-                    *fault =
-                        crate::fault::hew_fault_new(crate::internal::types::HEW_TRAP_HEAP_EXCEEDED);
+                    *fault = heap_exceeded(actor.id);
                     return 2;
                 }
             } else {
@@ -69,17 +134,30 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
                 .as_ref()
                 .unwrap()
                 .clone();
+            let inputs = Box::new(Inputs {
+                state: HewManagedFrameOperation {
+                    layout: layout_pointer,
+                    slot: actor.state,
+                },
+                arguments,
+                count,
+            });
+            let inputs_layout = INPUTS_LAYOUT;
             let mut transfer = ValueTransfer::begin(
                 source,
                 cleanup.value_owner.clone(),
-                layout_pointer,
-                actor.state,
+                &raw const inputs_layout,
+                (&raw const *inputs).cast(),
             );
             transfer.set_destination_actor(pin.as_ptr());
             transfer.set_waker(crate::wake::OwnedWaker::retain(
                 &*crate::coro_state::hew_coro_state_waker(construction),
             ));
-            *pending = Some(ConstructionBudget { transfer, backing });
+            *pending = Some(ConstructionBudget {
+                transfer,
+                backing,
+                _inputs: inputs,
+            });
         }
         match pending.as_mut().unwrap().transfer.poll_prepare() {
             Ok(false) => 0,
@@ -104,13 +182,7 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
             Err(_) => {
                 pending.take();
                 drop(pending);
-                crate::tracing::record_substrate_event(
-                    actor.id,
-                    crate::tracing::SPAN_MAX_HEAP_EXCEEDED,
-                    crate::internal::types::HEW_TRAP_HEAP_EXCEEDED,
-                );
-                *fault =
-                    crate::fault::hew_fault_new(crate::internal::types::HEW_TRAP_HEAP_EXCEEDED);
+                *fault = heap_exceeded(actor.id);
                 2
             }
         }

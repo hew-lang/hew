@@ -241,11 +241,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1395] = {
      "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_prepare_managed_state",
      "{\"native\": \"fn hew_actor_prepare_managed_state( HewLocalPidId, *mut "
-     "HewCoroState, *mut *mut HewFault, ) -> i32\", \"wasm32-wasip1\": \"fn "
-     "hew_actor_prepare_managed_state( HewLocalPidId, *mut HewCoroState, *mut "
-     "*mut HewFault, ) -> i32\"}",
+     "HewCoroState, *const HewManagedFrameOperation, usize, *mut *mut "
+     "HewFault, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_actor_prepare_managed_state( HewLocalPidId, *mut HewCoroState, "
+     "*const HewManagedFrameOperation, usize, *mut *mut HewFault, ) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+     "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_publish_native",
      "{\"native\": \"fn hew_actor_publish_native( HewLocalPidId, *const "
      "HewNativePeriodicHandler, usize, *mut HewCoroState, *mut *mut HewFault, "

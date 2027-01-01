@@ -1208,6 +1208,25 @@ impl MapWrite {
     }
 }
 
+#[cold]
+#[inline(never)]
+unsafe fn ensure_unique_shared(
+    slot: *mut *mut HewLayoutHashMap,
+    map: *mut HewLayoutHashMap,
+    checked: bool,
+) -> Result<*mut HewLayoutHashMap, i32> {
+    // SAFETY: the caller has exclusive access to this live owner slot.
+    unsafe {
+        let plan = MapWrite::prepare(slot, (*map).cap, false, checked)?;
+        if plan.shared {
+            plan.detach((*map).entries, (*map).cap, (*map).hash_state)
+        } else {
+            Ok(map)
+        }
+    }
+}
+
+#[inline]
 pub(super) unsafe fn ensure_unique(
     slot: *mut *mut HewLayoutHashMap,
     checked: bool,
@@ -1218,12 +1237,10 @@ pub(super) unsafe fn ensure_unique(
         if map.is_null() {
             return Err(hew_cabi::managed::UNDESCRIBED);
         }
-        let plan = MapWrite::prepare(slot, (*map).cap, false, checked)?;
-        if plan.shared {
-            plan.detach((*map).entries, (*map).cap, (*map).hash_state)
-        } else {
-            Ok(map)
+        if (*map).owners.load(Ordering::Acquire) == 1 {
+            return Ok(map);
         }
+        ensure_unique_shared(slot, map, checked)
     }
 }
 
@@ -1249,7 +1266,6 @@ pub unsafe extern "C" fn hew_hashmap_probe_open_slot_checked_layout(
     // SAFETY: the probe pins a live map until commit. A checked detach
     // publishes an identical table or leaves all inputs untouched.
     unsafe {
-        status.write(hew_cabi::managed::UNDESCRIBED);
         if probe.is_null()
             || (*probe).map.is_null()
             || position.is_null()
@@ -1258,29 +1274,38 @@ pub unsafe extern "C" fn hew_hashmap_probe_open_slot_checked_layout(
             || super::handle(slot) != (*probe).map_ptr()
             || (*probe).is_staged()
         {
+            status.write(hew_cabi::managed::UNDESCRIBED);
             return false;
         }
-        if !(*probe).is_found() {
-            (*probe).disarm();
+        let p = &mut *probe;
+        if !p.is_found() {
+            p.map = ptr::null_mut();
             status.write(0);
             return false;
         }
-        let map = match ensure_unique(slot, true) {
-            Ok(map) => &mut *map,
-            Err(error) => {
-                status.write(error);
-                return false;
+        let map_ptr = p.map_ptr();
+        let map = if (*map_ptr).owners.load(Ordering::Acquire) == 1 {
+            &mut *map_ptr
+        } else {
+            match ensure_unique_shared(slot, map_ptr, true) {
+                Ok(map) => &mut *map,
+                Err(error) => {
+                    status.write(error);
+                    return false;
+                }
             }
         };
-        let p = ready_mut(probe);
+        p.require_ready();
         let index = p.index;
-        p.disarm();
-        let source_key = slot_key(map.entries, index, map.stride, map.key_offset);
-        let source_value = slot_val(map.entries, index, map.stride, map.val_offset);
+        p.map = ptr::null_mut();
+        let entries = map.entries;
+        let stride = map.stride;
+        let source_key = slot_key(entries, index, stride, map.key_offset);
+        let source_value = slot_val(entries, index, stride, map.val_offset);
         position.write(i64::try_from(index).unwrap_or_else(|_| std::process::abort()));
-        ptr::copy_nonoverlapping(source_key, key.cast(), map.key_layout.value.size);
-        ptr::copy_nonoverlapping(source_value, value.cast(), map.val_layout.size);
-        *slot_state(map.entries, index, map.stride) = TOMBSTONE;
+        copy_slot_bytes(source_key, key.cast(), map.key_layout.value.size);
+        copy_slot_bytes(source_value, value.cast(), map.val_layout.size);
+        *slot_state(entries, index, stride) = TOMBSTONE;
         map.len -= 1;
         map.tombstones += 1;
         status.write(0);
@@ -1314,11 +1339,13 @@ pub unsafe extern "C" fn hew_hashmap_refill_slot_layout(
             std::process::abort();
         }
         let map = &mut *map;
-        let dest_key = slot_key(map.entries, index, map.stride, map.key_offset);
-        let dest_value = slot_val(map.entries, index, map.stride, map.val_offset);
-        ptr::copy_nonoverlapping(key.cast(), dest_key, map.key_layout.value.size);
-        ptr::copy_nonoverlapping(value.cast(), dest_value, map.val_layout.size);
-        *slot_state(map.entries, index, map.stride) = OCCUPIED;
+        let entries = map.entries;
+        let stride = map.stride;
+        let dest_key = slot_key(entries, index, stride, map.key_offset);
+        let dest_value = slot_val(entries, index, stride, map.val_offset);
+        copy_slot_bytes(key.cast(), dest_key, map.key_layout.value.size);
+        copy_slot_bytes(value.cast(), dest_value, map.val_layout.size);
+        *slot_state(entries, index, stride) = OCCUPIED;
         map.len += 1;
         map.tombstones -= 1;
     }
@@ -2964,6 +2991,105 @@ mod tests {
                 hew_hashmap_free_layout(receiver);
             }
         }
+    }
+
+    #[test]
+    fn open_slot_fast_path_respects_budget_for_unique_and_shared_maps() {
+        use crate::hashmap::managed::{
+            hew_hashmap_clone_layout_checked, hew_hashmap_new_with_layout_checked,
+        };
+        use crate::owned_value_budget::{with_value_owner, ValueOwner};
+        use hew_cabi::managed::{HewManagedValueDescriptor, HEAP_EXCEEDED};
+
+        const MAP_MANAGED: HewManagedValueDescriptor = HewManagedValueDescriptor {
+            slot_bytes: 8,
+            visit: Some(crate::owned_value_budget::visit::hew_managed_visit_map),
+        };
+        let map_layout = HewValueLayout {
+            managed: &MAP_MANAGED,
+            ..hew_layout_val_i64
+        };
+        let owner = ValueOwner::new(Some(256));
+        with_value_owner(&Some(owner.clone()), || {
+            // SAFETY: descriptors, query keys, and output slots match live i64 values.
+            unsafe {
+                let mut status = -1;
+                let mut map = hew_hashmap_new_with_layout_checked(
+                    &raw const hew_layout_key_i64,
+                    &raw const hew_layout_val_i64,
+                    &raw const map_layout,
+                    &raw mut status,
+                );
+                assert_eq!(status, 0);
+                assert_eq!(owner.live_bytes(), 256);
+
+                let key = 7_i64;
+                let val = 41_i64;
+                let mut probe = begin_ready(map, (&raw const key).cast(), 1);
+                let mut cursor = ptr::null_mut();
+                assert!(hew_hashmap_probe_insert_clone_checked(
+                    &raw mut probe,
+                    &raw mut map,
+                    (&raw const val).cast(),
+                    &raw mut cursor,
+                    &raw mut status,
+                ));
+                assert_eq!(status, 0);
+                assert!(cursor.is_null());
+
+                // Unique map: opens and refills in place without allocating or
+                // detaching under a zero-headroom heap budget.
+                let original = map;
+                let mut probe = begin_ready(map, (&raw const key).cast(), 0);
+                let (mut pos, mut out_key, mut out_val) = (-1_i64, 0_i64, 0_i64);
+                assert!(hew_hashmap_probe_open_slot_checked_layout(
+                    &raw mut probe,
+                    &raw mut map,
+                    &raw mut pos,
+                    (&raw mut out_key).cast(),
+                    (&raw mut out_val).cast(),
+                    &raw mut status,
+                ));
+                assert_eq!(status, 0);
+                assert_eq!(map, original);
+                assert_eq!((out_key, out_val), (7, 41));
+                assert_eq!(owner.live_bytes(), 256);
+
+                let updated = out_val + 1;
+                hew_hashmap_refill_slot_layout(
+                    map,
+                    pos,
+                    (&raw const out_key).cast(),
+                    (&raw const updated).cast(),
+                );
+                assert_eq!(owner.live_bytes(), 256);
+
+                // Shared map: must attempt checked detach and refuse with
+                // HEAP_EXCEEDED without mutating the map or consuming the probe.
+                let shared =
+                    hew_hashmap_clone_layout_checked(map, &raw const map_layout, &raw mut status);
+                assert_eq!(status, 0);
+                let mut probe = begin_ready(map, (&raw const key).cast(), 0);
+                let mut pos2 = -1_i64;
+                assert!(!hew_hashmap_probe_open_slot_checked_layout(
+                    &raw mut probe,
+                    &raw mut map,
+                    &raw mut pos2,
+                    (&raw mut out_key).cast(),
+                    (&raw mut out_val).cast(),
+                    &raw mut status,
+                ));
+                assert_eq!(status, HEAP_EXCEEDED);
+                assert_eq!(map, original);
+                assert_eq!((*map).len, 1);
+                assert!(!probe.map.is_null());
+                hew_hashmap_probe_free(&raw mut probe);
+
+                hew_hashmap_free_layout(shared);
+                hew_hashmap_free_layout(map);
+                assert_eq!(owner.live_bytes(), 0);
+            }
+        });
     }
 
     #[test]

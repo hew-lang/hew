@@ -232,6 +232,10 @@ fn the_cut_of_restarts_cancels_a_running_init_and_terminates_what_it_returns() {
 
 /// Notes whether `main` was cancelled each time a wait for a role is woken.
 struct Looks {
+    tree: Arc<tree::Tree>,
+    /// The tree has told its waiters of the delay. It does so after the delay
+    /// is armed, and that wake is none of the wait under test.
+    told: AtomicBool,
     token: usize,
     cancelled: Mutex<Vec<bool>>,
     main: crate::wake::OwnedWaker,
@@ -243,6 +247,10 @@ impl crate::wake::WakeTarget for Looks {
     }
 
     fn wake(&self) {
+        if !self.told.load(Ordering::Acquire) {
+            self.told.store(self.tree.has_armed(), Ordering::Release);
+            return;
+        }
         let token = self.token as *mut crate::cancel_token::HewCancellationToken;
         // SAFETY: the test keeps the token until nothing wakes this.
         let requested = unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) };
@@ -268,18 +276,21 @@ fn main_is_cancelled_before_its_role_is_gone(end: fn()) {
         };
         let sup = spawn_tree(STRATEGY_ONE_FOR_ONE, 5, &[delayed]);
         let finished = Arc::clone(&(*sup).completion);
-        actor::hew_actor_trap((*sup).roster.lock_or_recover().children[0], 1);
-        let book = &(*sup).book;
-        wait_until(|| book.tree.has_armed());
         let token = crate::cancel_token::hew_cancel_token_new_child(ptr::null_mut());
         let (readiness, waker) = crate::wake::blocking::Readiness::new();
-        let main = crate::program_end::MainRoot::enter(token, &readiness).expect("main");
+        let book = &(*sup).book;
+        let tree = Arc::clone(&book.tree);
         let looks = Arc::new(Looks {
+            tree: Arc::clone(&tree),
+            told: AtomicBool::new(false),
             token: token as usize,
             cancelled: Mutex::default(),
             main: waker,
         });
-        book.tree.register(&looks);
+        tree.register(&looks);
+        actor::hew_actor_trap((*sup).roster.lock_or_recover().children[0], 1);
+        wait_until(|| looks.told.load(Ordering::Acquire));
+        let main = crate::program_end::MainRoot::enter(token, &readiness).expect("main");
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 crate::program_end::tests::await_main_parked();

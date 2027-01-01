@@ -115,6 +115,11 @@ its `[native]` code builds with the program. `[dev-dependencies]` is used by `he
 reaches a consumer of the package. `[features]` maps feature names to the
 features they enable.
 
+A program uses one version of each package. `hew pkg install` takes the highest
+version that everything asking for the package admits. If those versions do not
+fit together, it tries lower ones, and it refuses the dependencies only when no
+combination fits. Packages cannot depend on each other in a circle.
+
 ## Build paths
 
 `hew build --trim-paths` removes the checkout prefix from source diagnostics

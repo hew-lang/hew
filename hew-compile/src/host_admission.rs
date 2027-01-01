@@ -1160,6 +1160,22 @@ fn call_graph(
             });
         }
     }
+    // A compiler callable has no body. Calling it through a value runs the
+    // target selected where it was named.
+    for (span, declaration) in &output.function_values {
+        if output.defs.site(*declaration).is_some() {
+            continue;
+        }
+        if let Some(target) = selected_call_target(output, span) {
+            edges
+                .entry(CallableNode::Declaration(*declaration))
+                .or_default()
+                .push(CallEdge {
+                    span: span.clone(),
+                    target: target.clone(),
+                });
+        }
+    }
     // A callable that a builtin runs itself, such as the one passed to
     // `Vec.map`, has candidates but no selected target.
     let builtin_callbacks = output
@@ -3771,6 +3787,36 @@ fn main() {
                     "{form}: {failure}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_named_function_is_a_known_callback_in_every_profile() {
+        let program = |attribute: &str, host: &str| {
+            // A confined function accepts no lazy pipeline over a callback yet.
+            let lazy = if attribute.is_empty() {
+                "let _ = [1].iter().map(K.f).collect(); "
+            } else {
+                ""
+            };
+            format!("import std.net;\ntype K {{ n: i64; }}\nimpl K {{ fn f(n: i64) -> i64 {{ {host} n }} fn keep(n: i64) -> bool {{ n > 0 }} }}\ntype Box2<T> {{ t: T; }}\nimpl<T> Box2<T> {{ fn of(t: T) -> Box2<T> {{ Box2 {{ t: t }} }} }}\nfn twice(f: fn(i64) -> i64) -> Vec<i64> {{ [1].map(f) }}\n{attribute}fn run() {{ let _ = [1].map(to_string); let _ = [1].map(K.f).filter(K.keep); let g = K.f; let _ = [1].map(g); {lazy}let _ = twice(K.f); let _ = [1].map(Box2.of); let _ = g(1); let s = to_string; let _ = s(1); }}\nfn main() {{ run(); }}")
+        };
+        for (attribute, admission, code) in [
+            ("", HostAdmission::Generate, "E_GENERATE_HOST_OPERATION"),
+            (
+                "",
+                HostAdmission::ProcessEntry,
+                "E_DETERMINISTIC_HOST_OPERATION",
+            ),
+            ("#[confined] ", HostAdmission::Off, "E_CONFINED_AUTHORITY"),
+        ] {
+            check_source(&program(attribute, ""), admission.clone()).unwrap();
+            let failure = check_source(
+                &program(attribute, "let _ = net.listen(\":0\");"),
+                admission,
+            )
+            .expect_err("the named function listens");
+            assert!(failure.contains(code), "{failure}");
         }
     }
 

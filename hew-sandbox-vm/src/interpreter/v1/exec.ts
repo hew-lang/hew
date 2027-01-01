@@ -11107,7 +11107,23 @@ class ExecutorV1 {
     if (this.awaitsAdoption(owner)) return true;
     // A crash of a role a group restart has taken joins it uncharged.
     if (owner.joinRestart && owner.groupRoles?.has(child)) return true;
-    return this.spentRestarts(owner, child) < owner.maxRestarts;
+    const affordable = (role: number) =>
+      this.spentRestarts(owner, role) < owner.maxRestarts;
+    if (affordable(child)) return true;
+    // So does the restart of a sibling that takes it along: one that waits out
+    // its delay, or one that the sibling's crash is certain of. A delay is
+    // charged as it ends, so it always begins.
+    return Object.entries(owner.book).some(([key, { fault, declaration }]) => {
+      const role = Number(key);
+      return (
+        role !== child &&
+        (owner.restartTimers.has(role) ||
+          (fault !== null &&
+            declaration.spec.restart !== "temporary" &&
+            (affordable(role) || (declaration.backoff?.initial ?? 0n) > 0n))) &&
+        this.restartGroup(owner, role).includes(child)
+      );
+    });
   }
 
   /// The role `owner` fills in its parent, also while the parent still builds

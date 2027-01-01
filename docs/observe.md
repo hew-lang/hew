@@ -210,8 +210,7 @@ the scrape leaves it out.
 | `node.pending_asks` | gauge | no | Outbound asks awaiting a reply; service offers, imports and link setup are excluded. |
 | `swim.alive`, `swim.suspect`, `swim.dead` | gauge | no | Membership entries in each failure-detector state. |
 | `swim.quarantined` | gauge | no | Peers currently quarantined by this runtime. |
-| `registry.names` | gauge | no | Names in the running node's distributed registry, or local registered names when no node runs. |
-| `registry.conflicts_total` | counter | yes | Duplicate-name refusals by the local registry during this runtime lifetime. |
+| `registry.names` | gauge | no | Names in the running node's registry. |
 
 Native node gauges report zero when no node runs. Node counters reset when a
 new node is constructed; distributed registry winner policy is unchanged.

@@ -50,7 +50,6 @@ fn graceful_stop_reaches_peer_as_left_using(
     }
     let _guard = crate::runtime_test_guard();
     let _swim_env = SwimTimingEnv::fast();
-    crate::registry::hew_registry_clear();
 
     let (node_a, _node_a_port, node_b, node_b_port) = start_pair(NODE_A, NODE_B);
     let connect_addr = CString::new(format!("127.0.0.1:{node_b_port}")).unwrap();
@@ -109,7 +108,6 @@ fn graceful_stop_reaches_peer_as_left_using(
         departure_rx.try_iter().all(|state| state == MEMBER_LEFT),
         "A must stay departed through B's connection teardown"
     );
-    crate::registry::hew_registry_clear();
 }
 
 /// A dead node is detected by a survivor via the now-driven SWIM detector:
@@ -139,7 +137,6 @@ fn dead_node_is_detected_by_survivor_via_driven_swim() {
     // Enable simtime BEFORE any node starts so the SWIM drivers pick up
     // the sim clock at thread spawn time.
     let _swim_env = SwimTimingEnv::fast();
-    crate::registry::hew_registry_clear();
 
     let (node_a, _node_a_port, node_b, node_b_port) = start_authorized_tcp_pair(NODE_A, NODE_B);
 
@@ -184,7 +181,6 @@ fn dead_node_is_detected_by_survivor_via_driven_swim() {
     );
     // SAFETY: nodes were allocated in this test and remain valid.
     unsafe { assert_eq!(hew_node_stop(node_a.as_ptr()), 0) };
-    crate::registry::hew_registry_clear();
 }
 
 #[test]
@@ -212,7 +208,6 @@ fn check_live_swim_peers(start: fn(u16, u16) -> (TestNode, u16, TestNode, u16)) 
     // Enable simtime BEFORE any node starts so the SWIM drivers pick up
     // the sim clock at thread spawn time.
     let _swim_env = SwimTimingEnv::fast();
-    crate::registry::hew_registry_clear();
 
     let (node_a, _node_a_port, node_b, node_b_port) = start(NODE_A, NODE_B);
     let connect_addr = CString::new(format!("127.0.0.1:{node_b_port}")).unwrap();
@@ -238,7 +233,6 @@ fn check_live_swim_peers(start: fn(u16, u16) -> (TestNode, u16, TestNode, u16)) 
         assert_eq!(hew_node_stop(node_a.as_ptr()), 0);
         assert_eq!(hew_node_stop(node_b.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// The SWIM driver thread applies a node's membership effects in the runtime
@@ -333,7 +327,6 @@ fn reconnect_after_retirement_is_admitted_end_to_end() {
     const NODE_B: u16 = 371;
     let _guard = crate::runtime_test_guard();
     let _swim_env = SwimTimingEnv::fast();
-    crate::registry::hew_registry_clear();
     // A real ticker processes the two explicit membership deadlines even
     // if its first scheduling turn follows the simulated clock advance.
     crate::deterministic::hew_simtime_disable();
@@ -426,7 +419,6 @@ fn reconnect_after_retirement_is_admitted_end_to_end() {
         assert_eq!(hew_node_stop(node_a.as_ptr()), 0);
         assert_eq!(hew_node_stop(node_b.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// A program can end without an explicit node stop. The membership ticker
@@ -493,7 +485,6 @@ fn reconnect_buried_peer(id_a: u16, id_b: u16, mutual: bool) {
     use crate::peer_binding::ClaimState;
     let _guard = crate::runtime_test_guard();
     let _swim_env = SwimTimingEnv::fast();
-    crate::registry::hew_registry_clear();
     // Start the publisher first so B owns the process publication index.
     let (node_b, port_b, node_a, port_a) = start_authorized_tcp_pair(id_b, id_a);
     let (a, b) = (node_a.as_ptr(), node_b.as_ptr());
@@ -586,5 +577,4 @@ fn reconnect_buried_peer(id_a: u16, id_b: u16, mutual: bool) {
         assert_eq!(hew_node_stop(a), 0);
         assert_eq!(hew_node_stop(b), 0);
     }
-    crate::registry::hew_registry_clear();
 }

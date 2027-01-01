@@ -855,20 +855,6 @@ impl Checker {
                                 record_name: name.to_string(),
                             },
                         );
-                        // Seed for codegen's `emit_state_clone_drop_synthesis`.
-                        // Bare-seed MONOMORPHIC records only: a generic
-                        // instantiation (`type_args` present) is keyed by its
-                        // monomorphized layout (`Pair$$i64$i64`) in MIR and
-                        // seeded from the `RecordCloneInplace` walk in codegen
-                        // (`collect_record_clone_inplace_seeds`). The bare name
-                        // names no monomorphic layout, so seeding it here would
-                        // register a dead key. This mirrors the MIR keying
-                        // (`monomorphic_user_record_key`, `args.is_empty()`).
-                        if type_args.is_empty()
-                            && !self.user_clone_record_seeds.iter().any(|seed| seed == name)
-                        {
-                            self.user_clone_record_seeds.push(name.to_string());
-                        }
                         return record_ty;
                     }
                     RecordCloneAdmissibility::OpaqueField {
@@ -926,12 +912,8 @@ impl Checker {
                         return Ty::Error;
                     }
                     RecordCloneAdmissibility::AbstractParamClone => {
-                        // Bare type param `x: T` with `T: Clone`. Record the
-                        // clone rewrite but DO NOT seed `user_clone_record_seeds`
-                        // — `T` names no monomorphic record layout; codegen
-                        // would synthesize a dead `__hew_record_clone_inplace_T`.
-                        // The concrete copy path is selected per-mono in MIR
-                        // (`subst_ty(T)` → value-class dispatch).
+                        // Bare type param `x: T` with `T: Clone`. The copy is
+                        // chosen per instantiation in MIR.
                         let param_ty = receiver_ty.clone();
                         self.require_value_clone(receiver_ty, span);
                         self.record_method_call_rewrite(

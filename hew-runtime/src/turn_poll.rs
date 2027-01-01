@@ -195,9 +195,6 @@ pub(crate) struct TurnRare {
     /// fault-free releases never touch [`RARE`].
     pub(crate) release_sink_faults: Vec<(u32, i32, *mut crate::fault::HewFault)>,
     pub(crate) adopting: Vec<std::sync::Arc<crate::actor::AdoptionHold>>,
-    /// Dispatch crash-cleanup scopes beyond the two inline slots on
-    /// [`TurnHot`].
-    pub(crate) cleanup_overflow: Vec<*mut crate::cont::CrashCleanupRegistry>,
 }
 
 impl TurnRare {
@@ -211,7 +208,6 @@ impl TurnRare {
             spans: Vec::new(),
             release_sink_faults: Vec::new(),
             adopting: Vec::new(),
-            cleanup_overflow: Vec::new(),
         }
     }
 }
@@ -263,9 +259,6 @@ define_turn_hot! {
     owner: crate::lifetime::live_actors::ActorIncarnation =
         crate::lifetime::live_actors::ActorIncarnation::NONE,
     polling_task: (usize, usize) = (0, 0),
-    cleanup_inline_0: *mut crate::cont::CrashCleanupRegistry = std::ptr::null_mut(),
-    cleanup_inline_1: *mut crate::cont::CrashCleanupRegistry = std::ptr::null_mut(),
-    cleanup_inline_len: u8 = 0,
     ask_error: i32 = crate::internal::types::AskError::None as i32,
     release_sink_depth: u32 = 0,
     release_sink_faults: u32 = 0,
@@ -328,59 +321,6 @@ pub(crate) fn current_polling_task() -> (usize, usize) {
 #[inline]
 pub(crate) fn replace_polling_task(task: (usize, usize)) -> (usize, usize) {
     HOT.with(|hot| hot.polling_task.replace(task))
-}
-
-#[inline]
-pub(crate) fn last_cleanup_scope() -> Option<*mut crate::cont::CrashCleanupRegistry> {
-    HOT.with(|hot| match hot.cleanup_inline_len.get() {
-        0 => None,
-        1 => Some(hot.cleanup_inline_0.get()),
-        _ => with_rare(|rare| rare.cleanup_overflow.last().copied())
-            .flatten()
-            .or_else(|| Some(hot.cleanup_inline_1.get())),
-    })
-}
-
-#[inline]
-pub(crate) fn push_cleanup_scope(scope: *mut crate::cont::CrashCleanupRegistry) {
-    let pushed_inline = HOT.with(|hot| match hot.cleanup_inline_len.get() {
-        0 => {
-            hot.cleanup_inline_0.set(scope);
-            hot.cleanup_inline_len.set(1);
-            true
-        }
-        1 => {
-            hot.cleanup_inline_1.set(scope);
-            hot.cleanup_inline_len.set(2);
-            true
-        }
-        _ => false,
-    });
-    if !pushed_inline {
-        with_rare_mut(|rare| rare.cleanup_overflow.push(scope));
-    }
-}
-
-#[inline]
-pub(crate) fn pop_cleanup_scope() -> Option<*mut crate::cont::CrashCleanupRegistry> {
-    let inline = HOT.with(|hot| match hot.cleanup_inline_len.get() {
-        0 => Ok(None),
-        1 => {
-            hot.cleanup_inline_len.set(0);
-            Ok(Some(hot.cleanup_inline_0.get()))
-        }
-        _ => Err(()),
-    });
-    if let Ok(scope) = inline {
-        return scope;
-    }
-    if let Some(scope) = with_rare_mut_if_present(|rare| rare.cleanup_overflow.pop()).flatten() {
-        return Some(scope);
-    }
-    HOT.with(|hot| {
-        hot.cleanup_inline_len.set(1);
-        Some(hot.cleanup_inline_1.get())
-    })
 }
 
 #[inline]
@@ -586,8 +526,6 @@ impl TurnLocals {
 fn outside_critical_sections() -> bool {
     !crate::stack_limit::unwinding()
         && !crate::fault::crash_in_progress()
-        && !crate::cont::crash_cleanup_draining()
-        && !crate::signal::finalizing()
         && !crate::release_walker::walking()
         && !crate::tracing::remote_source_active()
         && !crate::actor_native::wait_graph::selecting()
@@ -1487,7 +1425,7 @@ mod tests {
     struct TurnSlotSpec {
         owner_id: u64,
         polling_task: (usize, usize),
-        cleanup_scope_addr: usize,
+        turn_code_holder: usize,
         ask_error: crate::internal::types::AskError,
         activations: i64,
         outer_reply_addr: usize,
@@ -1511,7 +1449,6 @@ mod tests {
         assert!(super::current_root_context().is_null());
         assert!(super::current_owning_actor().is_none());
         assert_eq!(super::current_polling_task(), (0, 0));
-        assert!(super::last_cleanup_scope().is_none());
         assert_eq!(
             crate::actor::actor_ask_take_last_error_raw(),
             crate::internal::types::AskError::None as i32
@@ -1557,20 +1494,10 @@ mod tests {
             ),
         );
         let _ = super::replace_polling_task(spec.polling_task);
-        // Push 3 cleanup scopes so both the two inline slots and rare overflow
-        // (`TurnRare::cleanup_overflow`) are populated and carried across
-        // every park and cross-worker resume.
-        super::push_cleanup_scope(std::ptr::without_provenance_mut(spec.cleanup_scope_addr));
-        super::push_cleanup_scope(std::ptr::without_provenance_mut(
-            spec.cleanup_scope_addr + 8,
-        ));
-        super::push_cleanup_scope(std::ptr::without_provenance_mut(
-            spec.cleanup_scope_addr + 16,
-        ));
         crate::actor::record_ask_error(spec.ask_error);
         super::add_activations_here(spec.activations);
         super::set_turn_code(super::TurnCodeCall {
-            holder: spec.cleanup_scope_addr,
+            holder: spec.turn_code_holder,
             ..super::TurnCodeCall::EMPTY
         });
 
@@ -1621,14 +1548,8 @@ mod tests {
         assert_eq!(super::current_owning_actor().actor_id(), spec.owner_id);
         assert_eq!(super::current_polling_task(), spec.polling_task);
         super::HOT.with(|hot| {
-            assert_eq!(hot.turn_code.get().holder, spec.cleanup_scope_addr);
+            assert_eq!(hot.turn_code.get().holder, spec.turn_code_holder);
         });
-        assert_eq!(
-            super::last_cleanup_scope(),
-            Some(std::ptr::without_provenance_mut(
-                spec.cleanup_scope_addr + 16
-            ))
-        );
         assert_eq!(
             super::activations_here_for_test(),
             spec.activations.cast_unsigned()
@@ -1739,23 +1660,6 @@ mod tests {
             .as_ref()
             .is_some_and(|h| std::sync::Arc::ptr_eq(h, hold)));
 
-        assert_eq!(
-            super::pop_cleanup_scope(),
-            Some(std::ptr::without_provenance_mut(
-                spec.cleanup_scope_addr + 16
-            ))
-        );
-        assert_eq!(
-            super::pop_cleanup_scope(),
-            Some(std::ptr::without_provenance_mut(
-                spec.cleanup_scope_addr + 8
-            ))
-        );
-        assert_eq!(
-            super::pop_cleanup_scope(),
-            Some(std::ptr::without_provenance_mut(spec.cleanup_scope_addr))
-        );
-        assert!(super::pop_cleanup_scope().is_none());
         super::add_activations_here(-spec.activations);
         let _ = super::replace_polling_task((0, 0));
         let _ = super::replace_owning_actor(crate::lifetime::live_actors::ActorIncarnation::NONE);
@@ -1769,7 +1673,7 @@ mod tests {
             TurnSlotSpec {
                 owner_id: 101,
                 polling_task: (0x1110, 0x1111),
-                cleanup_scope_addr: 0x2010,
+                turn_code_holder: 0x2010,
                 ask_error: crate::internal::types::AskError::MailboxFull,
                 activations: 7,
                 outer_reply_addr: 0x3010,
@@ -1792,7 +1696,7 @@ mod tests {
             TurnSlotSpec {
                 owner_id: 202,
                 polling_task: (0x2220, 0x2221),
-                cleanup_scope_addr: 0x2020,
+                turn_code_holder: 0x2020,
                 ask_error: crate::internal::types::AskError::Timeout,
                 activations: 13,
                 outer_reply_addr: 0x3110,
@@ -1993,16 +1897,6 @@ mod tests {
 
             crate::release_walker::arm_release_sink();
             assert!(crate::release_walker::disarm_release_sink().is_none());
-            super::push_cleanup_scope(std::ptr::without_provenance_mut(0x10));
-            super::push_cleanup_scope(std::ptr::without_provenance_mut(0x20));
-            assert_eq!(
-                super::pop_cleanup_scope(),
-                Some(std::ptr::without_provenance_mut(0x20))
-            );
-            assert_eq!(
-                super::pop_cleanup_scope(),
-                Some(std::ptr::without_provenance_mut(0x10))
-            );
             crate::hew_clear_error();
             crate::stream_error::set_last_write_committed(0);
             assert_eq!(crate::stream_error::hew_stream_last_write_committed(), 0);

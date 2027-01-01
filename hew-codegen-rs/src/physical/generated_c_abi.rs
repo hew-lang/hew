@@ -15,7 +15,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_actor_call_poll", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_actor_call_resume_in_place", Some(Abi::Scalar("pwipwpplippppp", "")), Some(Abi::Scalar("pwipwpplippppp", ""))),
     ("hew_actor_call_take", Some(Abi::Scalar("pppi", "")), Some(Abi::Scalar("pppi", ""))),
-    ("hew_actor_construct_native", Some(Abi::Scalar("pwppppiiilppppipppipw", "")), Some(Abi::Scalar("pwppppiiilppppipppipw", ""))),
+    ("hew_actor_construct_native", Some(Abi::Scalar("pwpppiiilppppipppipw", "")), Some(Abi::Scalar("pwpppiiilppppipppipw", ""))),
     ("hew_actor_coro_bind_stream", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
     ("hew_actor_coro_finish", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
     ("hew_actor_coro_state_new", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),

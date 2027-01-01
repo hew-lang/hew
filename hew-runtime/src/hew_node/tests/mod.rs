@@ -291,9 +291,6 @@ fn spawn_native_test_actor(
     overflow: crate::internal::types::HewOverflowPolicy,
 ) -> crate::lifetime::local_handles::HewLocalPidId {
     unsafe extern "C" fn release_state(_state: *mut c_void) {}
-    unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
-        crate::mem::buf_alloc(1)
-    }
     let mut fault = ptr::null_mut();
     // SAFETY: the state is a fresh one-byte allocation the spawn consumes,
     // and the callbacks live for the process.
@@ -309,7 +306,6 @@ fn spawn_native_test_actor(
             1,
             dispatch,
             release_state,
-            clone_state,
             None,
             capacity,
             capacity,

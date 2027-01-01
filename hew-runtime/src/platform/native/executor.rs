@@ -164,11 +164,6 @@ pub(crate) fn spin_waiter(ready: impl FnMut() -> bool) -> bool {
 }
 
 #[inline]
-pub(crate) fn publish_crash_cleanup_drain_to_signal_handler(active: bool) {
-    crate::signal::set_crash_cleanup_drain_active(active);
-}
-
-#[inline]
 pub(crate) fn local_route_slot() -> u16 {
     crate::runtime::rt_current_opt().map_or(0, |rt| rt.node.local_route_slot())
 }

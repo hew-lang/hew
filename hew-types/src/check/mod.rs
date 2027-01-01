@@ -4440,7 +4440,6 @@ impl Checker {
                 std::mem::take(&mut self.errors)
             },
             warnings: std::mem::take(&mut self.warnings),
-            user_clone_record_seeds: std::mem::take(&mut self.user_clone_record_seeds),
             type_defs: resolved_type_defs,
             resolved_type_aliases,
             defs,

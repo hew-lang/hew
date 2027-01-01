@@ -197,6 +197,13 @@ impl Builder<'_, '_> {
             return Ok(self.fresh_value());
         }
         self.current_site = Some(expression.site);
+        let element = self
+            .value_ty(sink.value)
+            .as_ref()
+            .and_then(crate::sink_element)
+            .cloned()
+            .ok_or_else(|| SirLoweringError::from("a pipe send needs a sink"))?;
+        let value = self.coerce_value(value, &element, Provenance::Site(expression.site))?;
         self.lower_stream_send(sink.value, value, &loans, park, Some(&result_ty))?
             .ok_or_else(|| SirLoweringError::from("a pipe send answers with its Result"))
     }

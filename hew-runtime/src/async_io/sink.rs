@@ -73,7 +73,7 @@ mod finish {
                 }
             }
             // SAFETY: this finish owns the child and retains its source loan through producer quiescence.
-            if unsafe { super::super::hew_async_io_status(self.child) } == 0
+            if unsafe { super::super::request_status(self.child) } == 0
                 // SAFETY: logical readiness precedes mandatory producer cleanup.
                 || unsafe {
                     super::super::hew_async_io_cleanup_status(self.child, self.waker.descriptor())
@@ -155,7 +155,7 @@ pub unsafe extern "C" fn hew_sink_finish_cleanup_poll(
 ) -> i32 {
     // SAFETY: both handles remain live through this cleanup poll.
     unsafe {
-        if super::hew_async_io_status(operation) == 0 {
+        if super::request_status(operation) == 0 {
             return 0;
         }
         let waker = crate::coro_state::hew_coro_state_waker(state);
@@ -170,7 +170,7 @@ pub unsafe extern "C" fn hew_sink_finish_cleanup_fault(
     operation: *const HewAsyncIo,
 ) -> *mut crate::fault::HewFault {
     // SAFETY: the caller retains a complete request.
-    if unsafe { super::hew_async_io_status(operation) } == 1 {
+    if unsafe { super::request_status(operation) } == 1 {
         return std::ptr::null_mut();
     }
     // SAFETY: the caller retains the failed request and its diagnostic.

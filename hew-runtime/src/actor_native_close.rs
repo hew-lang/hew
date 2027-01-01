@@ -722,6 +722,9 @@ pub struct HewNativeActorWait {
     /// write while a request is held for the incarnation that returns.
     role: Option<(local_handles::HewLocalPidId, crate::supervisor::Slot)>,
     waker: Arc<OwnedWaker>,
+    /// The wait rolls back a failed construction. It ignores cancellation, so
+    /// it reports the end to a cancelled `main` as well.
+    pub(crate) rolls_back: std::cell::Cell<bool>,
 }
 
 /// One role resolution retains the chosen incarnation through owner teardown.
@@ -751,6 +754,7 @@ pub(crate) unsafe fn wait_from_target(
         retired: None,
         role: None,
         waker,
+        rolls_back: std::cell::Cell::new(false),
     }))
 }
 
@@ -839,6 +843,7 @@ pub unsafe extern "C" fn hew_actor_wait_new(
             retired: None,
             role: None,
             waker: owned,
+            rolls_back: std::cell::Cell::new(false),
         }));
     }
     if let Some((owner, slot)) = local_handles::current_actor_role_owner_slot(token) {
@@ -870,6 +875,19 @@ pub unsafe extern "C" fn hew_actor_wait_new(
 /// The caller uniquely owns the wait until it detaches or consumes completion.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_wait_poll(wait: *const HewNativeActorWait) -> i32 {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        let status = poll_wait(wait);
+        if (*wait).rolls_back.get() {
+            return status;
+        }
+        crate::program_end::wait_status(status, 0)
+    }
+}
+
+/// # Safety
+/// As [`hew_actor_wait_poll`].
+unsafe fn poll_wait(wait: *const HewNativeActorWait) -> i32 {
     // SAFETY: the operation remains live during this poll.
     let wait = unsafe { &mut *wait.cast_mut() };
     // SAFETY: the unique wait owner serializes polls of its setup operation.
@@ -1054,6 +1072,7 @@ mod tests {
                 retired: None,
                 role: None,
                 waker,
+                rolls_back: std::cell::Cell::new(false),
             }));
             actor
                 .actor_state
@@ -1165,6 +1184,7 @@ mod tests {
                 retired: None,
                 role: None,
                 waker: Arc::new(waker),
+                rolls_back: std::cell::Cell::new(false),
             }));
             // SAFETY: this test owns the unique observer until its final free.
             unsafe {
@@ -1295,6 +1315,7 @@ mod tests {
                 retired: None,
                 role: None,
                 waker: Arc::new(waker),
+                rolls_back: std::cell::Cell::new(false),
             }));
             // SAFETY: this test owns its completed observation until final release.
             unsafe {
@@ -1329,6 +1350,7 @@ mod tests {
             retired: None,
             role: None,
             waker: Arc::new(waker),
+            rolls_back: std::cell::Cell::new(false),
         }));
         // SAFETY: the test owns the unique observer until its final free.
         unsafe {
@@ -1370,6 +1392,7 @@ mod tests {
             retired: None,
             role: None,
             waker: Arc::new(waker),
+            rolls_back: std::cell::Cell::new(false),
         }));
         // SAFETY: the test owns the unique observer until its final free.
         unsafe {

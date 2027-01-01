@@ -101,12 +101,22 @@ pub unsafe extern "C" fn hew_native_actor_observe_new(
 pub unsafe extern "C" fn hew_native_actor_observe_poll(
     operation: *mut HewNativeActorObservation,
 ) -> i32 {
-    // SAFETY: the caller owns this operation.
-    if unsafe { operation.as_mut() }.is_none_or(HewNativeActorObservation::poll) {
+    // SAFETY: forwarded from the caller.
+    let status = if unsafe { observation_is_set_up(operation) } {
         0
     } else {
         -1
-    }
+    };
+    crate::program_end::wait_status(status, -1)
+}
+
+/// Advance an observation that is part of another wait or a cleanup.
+///
+/// # Safety
+/// As [`hew_native_actor_observe_poll`].
+pub(crate) unsafe fn observation_is_set_up(operation: *mut HewNativeActorObservation) -> bool {
+    // SAFETY: the caller owns this operation.
+    unsafe { operation.as_mut() }.is_none_or(HewNativeActorObservation::poll)
 }
 
 /// Transfer a completed setup result. Only successful monitor results initialize

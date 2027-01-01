@@ -529,7 +529,7 @@ impl SharedWrite {
             }
         }
         // SAFETY: this owner drives its unique underlying operation.
-        let status = unsafe { super::native::hew_stream_write_poll_native(self.child) };
+        let status = unsafe { super::native::poll_write(self.child) };
         // SAFETY: this sender retains its unique child operation until cleanup.
         if status == 1 && unsafe { super::native::borrows_write_input(self.child) } {
             self.child_consumed_input();

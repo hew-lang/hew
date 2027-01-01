@@ -59,6 +59,10 @@
 
 ### Fixed
 
+- A Ctrl-C or SIGTERM that arrives just before `main` starts to wait ends
+  `main` there. When the stop finished what `main` was about to wait for, such
+  as a call to an actor whose listener loop it ended, `main` could take the
+  result and run on.
 - A generator that waits at a `yield` follows the cancellation of whoever reads
   it next. One first read inside a `scope within` failed with a deadline fault
   at every read after that scope's time had run out, also outside the scope.

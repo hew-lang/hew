@@ -224,7 +224,11 @@ files, sites, symtab, has_debug_info)` first. The call also carries the
   so the runtime's exported data would need `dllimport` in codegen. The
   `/alternatename` defaults in `debug_tables.c` do not cross a DLL boundary.
   And without an rpath, every program would need its own copy of the DLL.
-  The experimental live SDK uses a separate runtime DLL.
+  The `hew eval` prompt does share a runtime DLL, `lib/hew_native.dll`, among
+  the lines it compiles: one worker process loads it first, by its full path,
+  and a line's code reads the one piece of exported data it needs, the stack
+  limit, through a function. The experimental live SDK uses a separate
+  runtime DLL.
 - **Data symbols.** Codegen emits position-independent code (`RelocMode::PIC`)
   and the drivers link position-independent executables, so references to
   the runtime's exported data go through the GOT and create no copy

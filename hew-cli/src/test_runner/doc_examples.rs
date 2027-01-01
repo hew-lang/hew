@@ -71,7 +71,11 @@ fn prepare_file(
         let number = by_item.entry(fence.item.clone()).or_default();
         *number += 1;
         let identity = format!("{relative}::doc({})#{}", fence.item, number);
-        let selector = format!("{}::doc({})#{}", file.display(), fence.item, number);
+        let selector = format!(
+            "{}::doc({})#{number}",
+            hew_compile::display_path(file),
+            fence.item
+        );
         let generated_path = generated.join(format!("doc_{}.hew", tests.len()));
         let wrapper = format!("__hew_doc_example_{}", tests.len());
         let code = if fence.ignored {

@@ -1372,7 +1372,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let word = self.ctx.ptr_sized_int_type(self.target_data, None);
         let wasm = self.module.target.triple.starts_with("wasm32");
-        let slot = stack_limit_slot(self.llvm, word, wasm);
+        let slot = stack_limit_slot(self.ctx, self.llvm, &self.builder, word, wasm)?;
         let frame = if wasm {
             // A wasm function keeps most locals off the linear-memory stack, so
             // its stack pointer need not move between nested calls. A marker
@@ -1420,7 +1420,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .llvm_ctx("read the frame address")?;
         let limit = self
             .builder
-            .build_load(word, slot.as_pointer_value(), "stack.limit")
+            .build_load(word, slot, "stack.limit")
             .llvm_ctx("read the thread's stack limit")?
             .into_int_value();
         let below = self
@@ -1446,7 +1446,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let status = super::suspend::call_value(
             &self.builder,
             check,
-            &[slot.as_pointer_value().into(), frame.into()],
+            &[slot.into(), frame.into()],
             "stack.status",
         )?
         .into_int_value();

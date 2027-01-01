@@ -312,6 +312,10 @@ jobs:
             [ -e "${runtime}" ] || continue
             cp -L "${runtime}" "${destination}/"
           done
+          # On Windows the hew eval prompt alone loads a shared runtime.
+          if [[ "${{ matrix.builder }}" == "xwin" ]]; then
+            cp "$(dirname "${archive}")"/hew_native.dll{,.lib} "${destination}/"
+          fi
 
           if [[ "${{ matrix.build_std }}" == "true" ]]; then
             cp "cross-release-consumer-target/${{ matrix.rust_target }}/release/libhew_release_link_probe.a" \

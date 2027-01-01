@@ -198,7 +198,6 @@ pub(crate) fn host_link_args() -> Result<Vec<String>, String> {
 }
 
 /// The C compiler that links for `target`.
-#[cfg(unix)]
 pub(crate) fn native_driver(target: &TargetSpec) -> Result<String, String> {
     Ok(select_native_compiler(target)?.program)
 }
@@ -1397,6 +1396,16 @@ pub(crate) fn find_shared_hew_lib(target: &TargetSpec) -> Result<String, String>
              link without it.\nSearched:\n  {searched}"
         )
     })
+}
+
+/// Locate the runtime that the `hew eval` prompt's lines share. Windows has one
+/// for the prompt alone; elsewhere it is the one `--link=dynamic` uses.
+pub(crate) fn find_prompt_runtime(target: &TargetSpec) -> Result<String, String> {
+    if target.os() == TargetOs::Windows {
+        find_hew_lib("hew_native.dll", target.normalized_triple(), true)
+    } else {
+        find_shared_hew_lib(target)
+    }
 }
 
 /// Directories a dynamically linked program searches for the shared runtime,

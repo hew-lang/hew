@@ -1,0 +1,61 @@
+// A child crashes after a stop was requested. The delayed restart of a child
+// beside its supervisor is under way and takes it along, so its role reads as
+// restarting until it is back (HEW-SPEC-2026 §5.3).
+import std.failure.{CrashAction, CrashInfo};
+import std.restart;
+
+actor Job {
+    let name: string;
+    let delay: duration;
+    let escalates: bool;
+    init(called: string, after: duration, gives_up_above: bool) {
+        name = called;
+        delay = after;
+        escalates = gives_up_above;
+        println(f"{called} starts");
+    }
+    receive fn fail() {
+        panic(name);
+    }
+    receive fn ping() {}
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        sleep(delay);
+        println(f"{name} answers");
+        if escalates { .Escalate } else { .Restart }
+    }
+}
+
+supervisor Inner {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child worker: Job { called: "worker", after: 10ms, gives_up_above: false };
+}
+
+supervisor Group {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+    child slow: Job { called: "slow", after: 10ms, gives_up_above: false } backoff: restart.exponential(initial: 300ms);
+    child inner: Inner;
+}
+
+supervisor App {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child holder: Job { called: "holder", after: 900ms, gives_up_above: false };
+    child group: Group;
+}
+
+fn main() {
+    let app = spawn App;
+    let _ = app.group.slow.fail();
+    sleep(50ms);
+    let _ = app.holder.fail();
+    stop(app);
+    let _ = app.group.inner.worker.fail();
+    sleep(50ms);
+    println(f"{app.group.inner.worker.ping():?}");
+    restarted(app.group.inner.worker);
+    println(f"{app.group.inner.worker.ping():?}");
+    println(f"{stopped(app):?}");
+}

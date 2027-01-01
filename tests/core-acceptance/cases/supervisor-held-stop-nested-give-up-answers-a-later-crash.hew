@@ -1,0 +1,47 @@
+// A nested supervisor gives up over a crash that a held stop met, and the
+// restart of its group answers a crash that came after the stop, though that
+// child's own hook answered first and its role read as gone
+// (HEW-SPEC-2026 §5.3).
+import std.failure.{CrashAction, CrashInfo};
+
+actor Job {
+    let name: string;
+    let delay: duration;
+    let escalates: bool;
+    init(called: string, after: duration, gives_up_above: bool) {
+        name = called;
+        delay = after;
+        escalates = gives_up_above;
+        println(f"{called} starts");
+    }
+    receive fn fail() {
+        panic(name);
+    }
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        sleep(delay);
+        println(f"{name} answers");
+        if escalates { .Escalate } else { .Restart }
+    }
+}
+
+supervisor Inner {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child worker: Job { called: "worker", after: 400ms, gives_up_above: true };
+}
+
+supervisor App {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+    child inner: Inner;
+    child sibling: Job { called: "sibling", after: 10ms, gives_up_above: false };
+}
+
+fn main() {
+    let app = spawn App;
+    let _ = app.inner.worker.fail();
+    stop(app);
+    let _ = app.sibling.fail();
+    println(f"{stopped(app):?}");
+}

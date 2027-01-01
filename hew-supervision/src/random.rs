@@ -76,6 +76,23 @@ impl Dice {
         }
     }
 
+    /// A tree small enough to visit every ordering of two crashes in it.
+    fn small_shape(&mut self, depth: usize) -> Shape {
+        let children = (0..=self.roll(3))
+            .map(|_| {
+                let kind = KINDS[self.roll(KINDS.len())];
+                if depth < 2 && self.once_in(3) {
+                    nested(kind, self.small_shape(depth + 1))
+                } else if self.once_in(5) {
+                    member(actor(kind))
+                } else {
+                    actor(kind)
+                }
+            })
+            .collect();
+        tree(STRATEGIES[self.roll(3)], self.roll(4) as u64, children)
+    }
+
     fn case(&mut self) -> Case {
         let shape = self.shape(0);
         let answers = if self.once_in(3) {
@@ -178,4 +195,73 @@ fn random_orderings_of_larger_trees() {
         .map(|(why, (seed, steps))| format!("{why}, walk {seed}:\n  {}", steps.join("\n  ")))
         .collect();
     assert!(report.is_empty(), "{}", report.join("\n\n"));
+}
+
+/// How many states to visit of one tree; larger ones are visited in part.
+const STATES: usize = 400;
+
+/// A child crashes, the tree is asked to stop, and another child crashes at
+/// some moment while the stop waits. What the second crash counts as depends on
+/// what the two crash hooks answer, and on no ordering.
+#[test]
+fn no_ordering_decides_a_crash_after_a_stop() {
+    let mut held = 0;
+    for seed in walks().take(200) {
+        let mut dice = Dice::new(seed);
+        let shape = dice.small_shape(0);
+        let case = Case {
+            name: format!("walk {seed}: {shape:?}"),
+            shape,
+            budget: Budget {
+                crashes: 2,
+                ..Budget::default()
+            },
+            answers: vec![Answer::Restart, Answer::GiveUp, Answer::Escalate],
+        };
+        let world = settled(&case, World::new(&case));
+        let actors: Vec<_> = world.actors.keys().copied().collect();
+        let (met, late) = (
+            actors[dice.roll(actors.len())],
+            actors[dice.roll(actors.len())],
+        );
+        if met == late {
+            continue;
+        }
+        let crash = format!("actor {late} crashes");
+        let mut world = take(&case, &world, &|name| {
+            name == format!("actor {met} crashes")
+        });
+        let stop = Event::RequestNode {
+            node: ROOT,
+            request: Request::Stop,
+        };
+        world.event(&case, stop);
+        world.disturbed = true;
+        held += 1;
+        let mut outcomes = BTreeMap::new();
+        let mut seen = HashSet::new();
+        let mut open = vec![world];
+        while let Some(world) = open.pop().filter(|_| seen.len() < STATES) {
+            let waits = world.raised.len() == 1
+                && world.forest.nodes.get(&ROOT).is_some_and(|root| root.held)
+                && world
+                    .actors
+                    .get(&late)
+                    .is_some_and(|actor| actor.asked.is_none() && !world.is_ending(actor.node));
+            let steps = world.steps(&case).into_iter();
+            let steps: Vec<_> = steps
+                .filter(|(name, own, _)| *own || waits && *name == crash)
+                .collect();
+            if !steps.iter().any(|(_, own, _)| *own) && world.raised.len() == 2 {
+                let raised: Vec<_> = world.raised.values().collect();
+                let answers = format!("{:?}, {:?}", raised[0].answer, raised[1].answer);
+                let outcome = raised[1].outcome.expect("it settles");
+                let before = *outcomes.entry(answers).or_insert(outcome);
+                assert_eq!(before, outcome, "{}", case.name);
+            }
+            let next = steps.into_iter().map(|(_, _, next)| next);
+            open.extend(next.filter(|next| seen.insert(key(next))));
+        }
+    }
+    assert!(held > 0);
 }

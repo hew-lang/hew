@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-held-stop-group-answers-a-later-crash"
+intent = "A child that crashes while a stop waits comes back with the group restart that the stop waits for, even if its own crash hook answers first, so its crash is recovered."
+source = "cases/supervisor-held-stop-group-answers-a-later-crash.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "first starts\nsecond starts\nsecond answers\nfirst answers\nfirst starts\nsecond starts\nsecond stops\nfirst stops\nStopped\n"
+exit = 0

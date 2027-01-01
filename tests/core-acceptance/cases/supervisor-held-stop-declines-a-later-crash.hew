@@ -1,0 +1,77 @@
+// A stop waits for the restarts it met and for no other. `first` is being
+// restarted when the stop arrives, so it comes back and then stops. `second`
+// crashes after the stop: it is not started again, its crash counts, and the
+// run exits 1 (HEW-SPEC-2026 §5.3).
+actor Gate {
+    var starts: i64 = 0;
+    var open: bool = false;
+    receive fn start() -> i64 {
+        starts += 1;
+        starts
+    }
+    receive fn started() -> i64 {
+        starts
+    }
+    receive fn release() {
+        open = true;
+    }
+    receive fn is_open() -> bool {
+        open
+    }
+}
+
+actor First {
+    init(gate: Gate) {
+        if gate.start().expect("gate") > 1 {
+            while !gate.is_open().expect("gate") {
+                sleep(1ms);
+            }
+        }
+        println("first starts");
+    }
+    receive fn fail() {
+        panic("first");
+    }
+    #[on(stop)]
+    fn finish() {
+        println("first stops");
+    }
+}
+
+actor Second {
+    init() {
+        println("second starts");
+    }
+    receive fn fail() {
+        panic("second");
+    }
+    receive fn read() -> i64 {
+        2
+    }
+    #[on(stop)]
+    fn finish() {
+        println("second stops");
+    }
+}
+
+supervisor App(gate: Gate) {
+    intensity: 5 within 60s;
+    child first: First { gate: gate };
+    child second: Second;
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let _ = app.first.fail();
+    while gate.started().expect("gate") < 2 {
+        sleep(1ms);
+    }
+    stop(app);
+    println(f"{app.second.read():?}");
+    println(f"{app.second.fail():?}");
+    restarted(app.second);
+    println(f"{app.second.read():?}");
+    let _ = gate.release();
+    println(f"{stopped(app):?}");
+}

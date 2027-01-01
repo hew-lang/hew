@@ -2,7 +2,8 @@
 
 use super::roles::Role;
 use super::{
-    ArmingId, End, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, Request, RoleIx, State,
+    ArmingId, End, Fault, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, Request, RoleIx,
+    State,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -53,11 +54,66 @@ impl Forest {
                 }
             }
         }
-        match over {
+        let ruling = match over {
             Some(Ruling::Live) => Ruling::Gone,
             Some(over) => over,
             None => own,
+        };
+        if ruling == Ruling::Gone && self.comes_back_from_above(node, role) {
+            return Ruling::Returning { delayed: false };
         }
+        ruling
+    }
+
+    /// Whether `role`, or a supervisor above it, failed after a stop was
+    /// requested, and a restart further up is still to take it along.
+    fn comes_back_from_above(&self, node: NodeId, role: RoleIx) -> bool {
+        if !self.holds_stop(node) {
+            return false;
+        }
+        let mut late = false;
+        for (at, role) in self.path((node, role)) {
+            let Some(slot) = self.role(at, role) else {
+                return false;
+            };
+            let returns = slot.declared.returns;
+            let stays_down = match slot.state {
+                State::Gone | State::GaveUp => true,
+                State::Requested(request) => !returns.after(request),
+                _ => !returns.crashed,
+            };
+            if slot.declared.set || stays_down {
+                return false;
+            }
+            if late && self.is_to_be_taken(at, role) {
+                return true;
+            }
+            late |= self.is_late(at, role);
+        }
+        false
+    }
+
+    /// Whether `role` failed after a stop was requested.
+    pub(super) fn is_late(&self, node: NodeId, role: RoleIx) -> bool {
+        self.nodes.get(&node).is_some_and(|state| {
+            state.late.contains_key(&role) || state.failing.get(&role).is_some_and(|at| at.late)
+        })
+    }
+
+    /// Whether the restart of a sibling will take `role`: one under way, one
+    /// that waits out a delay, or one that follows a crash or a requested end.
+    fn is_to_be_taken(&self, node: NodeId, role: RoleIx) -> bool {
+        self.taker(node, role).is_some()
+            || self.unruled_takers(node, role).next().is_some()
+            || self.waits_for_delay(node, role)
+            || self.takers(node, role).any(|other| {
+                other != role
+                    && !self.is_late(node, other)
+                    && self.role(node, other).is_some_and(|slot| {
+                        matches!(slot.state, State::Requested(request)
+                            if slot.declared.returns.after(request))
+                    })
+            })
     }
 
     /// Whether the supervisor `node` ends or a restart is to replace it.
@@ -228,7 +284,11 @@ impl Forest {
     pub fn is_settling(&self, role: &(NodeId, Vec<RoleIx>)) -> bool {
         self.supervisor_at(role).is_some_and(|within| {
             let below = |node: NodeId| self.is_below(node, within);
-            self.faults.walk().any(|(_, fault)| below(fault.node))
+            // A late crash on its own replaces nothing.
+            let settles = |fault: &Fault| !fault.late || fault.owner.is_some();
+            self.faults
+                .walk()
+                .any(|(_, fault)| settles(fault) && below(fault.node))
                 || self
                     .recoveries
                     .walk()
@@ -402,7 +462,13 @@ impl Forest {
             State::Taken => returning(returns.crashed && self.is_awaited(node, role)),
             State::GaveUp => returning(self.returns_by_restart(node, role)),
             State::Vacant => {
-                returning(self.nodes[&node].starting || self.returns_by_restart(node, role))
+                let state = &self.nodes[&node];
+                let back = if state.late.contains_key(&role) {
+                    returns.crashed && self.is_to_be_taken(node, role)
+                } else {
+                    state.starting
+                };
+                returning(back || self.returns_by_restart(node, role))
             }
         }
     }
@@ -418,6 +484,10 @@ impl Forest {
         };
         if state.failing.get(&role).is_some_and(|at| at.beyond) {
             return false;
+        }
+        // Another restart can still take one that failed late.
+        if state.failing.get(&role).is_some_and(|at| at.late) {
+            return self.is_to_be_taken(node, role) || self.returns_by_restart(node, role);
         }
         let affordable = |since: u64| self.spent(node, since) < state.intensity;
         // One that crashed before it was reported is judged once it is. A delay

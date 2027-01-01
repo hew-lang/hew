@@ -10,6 +10,8 @@ pub(crate) struct CapabilityWalk<R> {
     states: HashMap<Key, State<R>>,
     active: Vec<(Key, Vec<usize>)>,
     completed: Vec<Key>,
+    /// A path outgrew its limit, so what is left of the graph may have no end.
+    endless: bool,
     /// The walk only asks whether a type has a capability, so the published
     /// facts of a member answer for it.
     pub(crate) reads_rows: bool,
@@ -38,6 +40,7 @@ impl<R> Default for CapabilityWalk<R> {
             states: HashMap::default(),
             active: Vec::new(),
             completed: Vec::new(),
+            endless: false,
             reads_rows: false,
         }
     }
@@ -83,12 +86,29 @@ impl<R: Clone> CapabilityWalk<R> {
         self.completed.push(entry.key);
     }
 
-    fn grows(&self, ty: &ResolvedTy, arg_depths: &[usize], capability: ValueCapability) -> bool {
+    fn grows(
+        &mut self,
+        ty: &ResolvedTy,
+        arg_depths: &[usize],
+        capability: ValueCapability,
+    ) -> bool {
         let ResolvedTy::Named { head, args, .. } = ty else {
             return false;
         };
-        !args.is_empty()
-            && self
+        if args.is_empty() {
+            return false;
+        }
+        let around = self
+            .active
+            .iter()
+            .filter(|((previous, operation), _)| {
+                *operation == capability
+                    && matches!(previous, ResolvedTy::Named { head: previous, .. } if previous == head)
+            })
+            .map(|((previous, _), _)| type_size(previous));
+        self.endless = self.endless || outgrows(type_size(ty), around);
+        self.endless
+            || self
                 .active
                 .iter()
                 .any(|((previous, operation), previous_depths)| {
@@ -124,66 +144,95 @@ fn named_arg_depths(ty: &ResolvedTy) -> Vec<usize> {
     args.iter().map(type_depth).collect()
 }
 
+/// The types directly inside `ty` that an instance of it can store.
+fn for_each_part<'a>(ty: &'a ResolvedTy, visit: &mut impl FnMut(&'a ResolvedTy)) {
+    match ty {
+        ResolvedTy::Generator {
+            yields,
+            returns,
+            producers,
+        } => {
+            visit(yields);
+            visit(returns);
+            for producer in producers {
+                producer.arguments.iter().for_each(|(_, ty)| visit(ty));
+            }
+        }
+        ResolvedTy::GenericCallable { callable, .. } => {
+            if let ResolvedTy::Closure { captures, .. } = callable.callable_body() {
+                captures.iter().for_each(visit);
+            }
+        }
+        ResolvedTy::Tuple(elements) => elements.iter().for_each(visit),
+        ResolvedTy::Array(inner, _)
+        | ResolvedTy::Slice(inner)
+        | ResolvedTy::Pointer { pointee: inner, .. }
+        | ResolvedTy::Borrow { pointee: inner }
+        | ResolvedTy::Task(inner) => visit(inner),
+        ResolvedTy::Named { args, .. } => args.iter().for_each(visit),
+        ResolvedTy::Function { params, ret, .. } => {
+            for parameter in params {
+                visit(&parameter.ty);
+            }
+            visit(ret);
+        }
+        ResolvedTy::Closure {
+            params,
+            ret,
+            captures,
+            ..
+        } => {
+            for parameter in params {
+                visit(&parameter.ty);
+            }
+            visit(ret);
+            captures.iter().for_each(visit);
+        }
+        ResolvedTy::TraitObject { traits } => {
+            for bound in traits {
+                bound.args.iter().for_each(&mut *visit);
+                bound.assoc_bindings.iter().for_each(|(_, ty)| visit(ty));
+            }
+        }
+        _ => {}
+    }
+}
+
 fn type_depth(ty: &ResolvedTy) -> usize {
     let mut max_depth = 0usize;
     let mut stack = vec![(ty, 0usize)];
     while let Some((node, depth)) = stack.pop() {
         max_depth = max_depth.max(depth);
-        let next = depth + 1;
-        match node {
-            ResolvedTy::Generator {
-                yields,
-                returns,
-                producers,
-            } => {
-                stack.push((yields, next));
-                stack.push((returns, next));
-                for producer in producers {
-                    stack.extend(producer.arguments.iter().map(|(_, ty)| (ty, next)));
-                }
-            }
-            ResolvedTy::GenericCallable { callable, .. } => {
-                if let ResolvedTy::Closure { captures, .. } = callable.callable_body() {
-                    stack.extend(captures.iter().map(|capture| (capture, next)));
-                }
-            }
-            ResolvedTy::Tuple(elements) => {
-                stack.extend(elements.iter().map(|element| (element, next)));
-            }
-            ResolvedTy::Array(element, _) | ResolvedTy::Slice(element) => {
-                stack.push((element, next));
-            }
-            ResolvedTy::Named { args, .. } => {
-                stack.extend(args.iter().map(|arg| (arg, next)));
-            }
-            ResolvedTy::Function { params, ret, .. } => {
-                stack.extend(params.iter().map(|parameter| (&parameter.ty, next)));
-                stack.push((ret, next));
-            }
-            ResolvedTy::Closure {
-                params,
-                ret,
-                captures,
-                ..
-            } => {
-                stack.extend(params.iter().map(|parameter| (&parameter.ty, next)));
-                stack.push((ret, next));
-                stack.extend(captures.iter().map(|capture| (capture, next)));
-            }
-            ResolvedTy::Pointer { pointee, .. } | ResolvedTy::Borrow { pointee } => {
-                stack.push((pointee, next));
-            }
-            ResolvedTy::Task(inner) => stack.push((inner, next)),
-            ResolvedTy::TraitObject { traits } => {
-                for bound in traits {
-                    stack.extend(bound.args.iter().map(|arg| (arg, next)));
-                    stack.extend(bound.assoc_bindings.iter().map(|(_, ty)| (ty, next)));
-                }
-            }
-            _ => {}
-        }
+        for_each_part(node, &mut |part| stack.push((part, depth + 1)));
     }
     max_depth
+}
+
+/// How many types `ty` is made of.
+pub(crate) fn type_size(ty: &ResolvedTy) -> usize {
+    let mut size = 0;
+    let mut pending = vec![ty];
+    while let Some(node) = pending.pop() {
+        size += 1;
+        for_each_part(node, &mut |part| pending.push(part));
+    }
+    size
+}
+
+/// Ever larger instances of one declaration a member walk follows on one path.
+const MAX_GROWING_INSTANCES: usize = 32;
+/// The largest instance a walk enters below a smaller one of its declaration.
+const MAX_RECURSIVE_INSTANCE_SIZE: usize = 4096;
+
+/// Whether a member walk gives up on an instance of size `size`, given the
+/// sizes of the same declaration's instances around it.
+///
+/// An associated type can compute the next instance from the last one, and
+/// need not contain it: `Vec<T>` can lead to `Vec<(T, T)>`. Whether that ends
+/// can't be read off the declarations, so every walk stops here instead.
+pub(crate) fn outgrows(size: usize, around: impl Iterator<Item = usize>) -> bool {
+    let smaller = around.filter(|previous| *previous < size).count();
+    smaller >= MAX_GROWING_INSTANCES || (smaller > 0 && size > MAX_RECURSIVE_INSTANCE_SIZE)
 }
 
 fn contains_type(ty: &ResolvedTy, needle: &ResolvedTy) -> bool {
@@ -192,52 +241,7 @@ fn contains_type(ty: &ResolvedTy, needle: &ResolvedTy) -> bool {
         if node == needle {
             return true;
         }
-        match node {
-            ResolvedTy::Generator {
-                yields,
-                returns,
-                producers,
-            } => {
-                pending.push(yields);
-                pending.push(returns);
-                for producer in producers {
-                    pending.extend(producer.arguments.iter().map(|(_, ty)| ty));
-                }
-            }
-            ResolvedTy::GenericCallable { callable, .. } => {
-                if let ResolvedTy::Closure { captures, .. } = callable.callable_body() {
-                    pending.extend(captures.iter());
-                }
-            }
-            ResolvedTy::Tuple(elements) => pending.extend(elements.iter()),
-            ResolvedTy::Array(element, _) | ResolvedTy::Slice(element) => pending.push(element),
-            ResolvedTy::Named { args, .. } => pending.extend(args.iter()),
-            ResolvedTy::Function { params, ret, .. } => {
-                pending.extend(params.iter().map(|parameter| &parameter.ty));
-                pending.push(ret);
-            }
-            ResolvedTy::Closure {
-                params,
-                ret,
-                captures,
-                ..
-            } => {
-                pending.extend(params.iter().map(|parameter| &parameter.ty));
-                pending.push(ret);
-                pending.extend(captures.iter());
-            }
-            ResolvedTy::Pointer { pointee, .. } | ResolvedTy::Borrow { pointee } => {
-                pending.push(pointee);
-            }
-            ResolvedTy::Task(inner) => pending.push(inner),
-            ResolvedTy::TraitObject { traits } => {
-                for bound in traits {
-                    pending.extend(bound.args.iter());
-                    pending.extend(bound.assoc_bindings.iter().map(|(_, ty)| ty));
-                }
-            }
-            _ => {}
-        }
+        for_each_part(node, &mut |part| pending.push(part));
     }
     false
 }

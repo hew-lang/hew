@@ -1692,7 +1692,12 @@ impl Checker {
         let root = ResolvedTy::from_ty(ty).ok()?;
         // A polymorphically recursive type (`Nest(Vec<Grow<Vec<T>>>)`) has
         // no finite set of components to search.
-        if !crate::check::declaration_walk_terminates(&root, service.context().types()) {
+        if !crate::check::declaration_walk_terminates(&root, service.context().types())
+            || matches!(
+                service.classify(&root),
+                Err(crate::ClassError::RecursiveInstantiation { .. })
+            )
+        {
             return None;
         }
         let mut pending = vec![root];

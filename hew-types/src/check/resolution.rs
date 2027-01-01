@@ -2493,10 +2493,12 @@ impl Checker {
         }
         if let Ty::Named { head, args } = ty {
             if let Some(target) = self.alias_target_for_instance(*head, args) {
-                if active.iter().any(|ancestor| {
-                    ancestor == ty
-                        || super::admissibility::StructuralTypeWalk::grows_from(ancestor, ty)
-                }) {
+                if super::admissibility::StructuralTypeWalk::outgrows(active.iter(), ty)
+                    || active.iter().any(|ancestor| {
+                        ancestor == ty
+                            || super::admissibility::StructuralTypeWalk::grows_from(ancestor, ty)
+                    })
+                {
                     return true;
                 }
                 active.push(ty.clone());
@@ -2539,10 +2541,12 @@ impl Checker {
                         self.expand_type_aliases(child, active, completed)
                     });
                 };
-                if active.iter().any(|ancestor| {
-                    ancestor == ty
-                        || super::admissibility::StructuralTypeWalk::grows_from(ancestor, ty)
-                }) {
+                if super::admissibility::StructuralTypeWalk::outgrows(active.iter(), ty)
+                    || active.iter().any(|ancestor| {
+                        ancestor == ty
+                            || super::admissibility::StructuralTypeWalk::grows_from(ancestor, ty)
+                    })
+                {
                     return Ty::Error;
                 }
                 // The arguments can settle the target's associated types.
@@ -2600,7 +2604,7 @@ impl Checker {
     /// re-walks across the registration / body-check sweeps; the
     /// walker therefore visits every nested position unconditionally
     /// and relies on the helper to drop duplicates.
-    fn enforce_type_def_bounds_recursive(&mut self, ty: &Ty, span: &Span) {
+    pub(super) fn enforce_type_def_bounds_recursive(&mut self, ty: &Ty, span: &Span) {
         if let Ty::GenericCallable { callable, .. } = ty {
             let signature = Self::generic_callable_signature(ty)
                 .expect("checked quantified callable has its signature");
@@ -2611,6 +2615,13 @@ impl Checker {
         }
         if let Ty::Named { head, args } = ty {
             if !args.is_empty() {
+                // An alias has no bounds of its own to enforce; what it stands
+                // for at these arguments does.
+                if self.alias_target_for_instance(*head, args).is_some() {
+                    let target = self.normalize_for_use(ty);
+                    self.enforce_type_def_bounds_recursive(&target, span);
+                    return;
+                }
                 self.enforce_head_instantiation_bounds(*head, args, span);
             }
         }

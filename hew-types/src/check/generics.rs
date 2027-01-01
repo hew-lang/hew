@@ -510,12 +510,9 @@ impl Checker {
             // the codegen output, preventing unresolved holes from reaching the
             // codegen backend. `drain_deferred_bound_checks` revisits the
             // deferred entry once post-inference defaulting settles.
-            if resolved_arg.has_inference_var()
-                || (!self.impls_registered
-                    && param_bounds
-                        .iter()
-                        .any(|bound| self.trait_marker(bound.trait_id) == Some(MarkerTrait::Eq)))
-            {
+            // While impls are still being registered, a missing one may be the
+            // impl this very signature or associated type belongs to.
+            if resolved_arg.has_inference_var() || !self.impls_registered {
                 self.deferred_bound_checks.push(DeferredBoundCheck {
                     owner: self.current_callable_declaration(),
                     type_param: param,

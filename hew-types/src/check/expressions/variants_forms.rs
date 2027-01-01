@@ -105,7 +105,7 @@ impl Checker {
     /// Whether `ty` has a structural rendering: a value `f"{v:?}"` can spell
     /// from its own parts.
     pub(in crate::check) fn renders_structurally(&mut self, ty: &Ty) -> bool {
-        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        let resolved = self.normalize_for_use(ty).materialize_literal_defaults();
         self.first_unrendered(&resolved).is_none()
     }
 
@@ -188,14 +188,14 @@ impl Checker {
                 if matches!(def.kind, TypeDefKind::Actor | TypeDefKind::Supervisor) {
                     return unrendered(holder);
                 }
-                let size = type_size(ty);
+                let size = ty.size();
                 let growth = walk
                     .visiting
                     .iter()
                     .filter(|seen| {
                         matches!(seen, Ty::Named { head: crate::TypeHead::Nominal(other), .. }
                             if other.id == nominal.id)
-                            && type_size(seen) < size
+                            && seen.size() < size
                     })
                     .count();
                 if growth >= GROWTH_LIMIT {
@@ -260,7 +260,7 @@ impl Checker {
     /// `f"{v:?}"` reaches here only when `v` has no `Display` impl to defer
     /// to, so this is the structural half of the same admission.
     pub(in crate::check) fn require_structural_render(&mut self, ty: &Ty, span: &Span) {
-        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        let resolved = self.normalize_for_use(ty).materialize_literal_defaults();
         self.require_instance_render(&resolved, span);
         if let Some(error) = self.structural_render_error(&resolved, span) {
             self.errors.push(error);
@@ -323,7 +323,7 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
         if self.display_impl_type(ty).is_some() {
             return;
         }
-        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        let resolved = self.normalize_for_use(ty).materialize_literal_defaults();
         if self.report_uncalled_function(TypeErrorKind::BoundsNotSatisfied, span, &resolved, None) {
             return;
         }
@@ -1235,17 +1235,6 @@ const GROWTH_LIMIT: usize = 4;
 struct RenderWalk {
     visiting: Vec<Ty>,
     done: HashSet<Ty>,
-}
-
-/// The number of type constructors in `ty`, which a growing instantiation
-/// raises at each step.
-fn type_size(ty: &Ty) -> usize {
-    let size = std::cell::Cell::new(1);
-    ty.any_child(&|child| {
-        size.set(size.get() + type_size(child));
-        false
-    });
-    size.get()
 }
 
 /// A part `:?` cannot spell, and the innermost type holding it that the

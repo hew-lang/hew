@@ -1,0 +1,15 @@
+[[case]]
+id = "forked-wait-trace"
+intent = "A failure in a waiting helper called by a forked task keeps its source site and a backtrace naming the helper and its caller."
+source = "cases/forked-wait-trace.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads"]
+env = { HEW_BACKTRACE = "1" }
+timeout_seconds = 30
+
+[case.expected]
+stdout = """
+site ok
+trace ok
+"""
+exit = 0

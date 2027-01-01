@@ -202,6 +202,77 @@ fn task_callees(module: &hew_sir::SemModule, function: &hew_sir::SemFunction) ->
     callees
 }
 
+/// The bodies of the tasks that a function forks, and the functions that its
+/// `select`s start.
+fn task_starts(module: &hew_sir::SemModule, function: &hew_sir::SemFunction) -> Vec<CallableId> {
+    use hew_sir::{InvocationCallee, SemOpKind, SemTerminator};
+    let forked: BTreeSet<_> = function
+        .blocks
+        .iter()
+        .flat_map(hew_sir::SemBlock::operations)
+        .filter_map(|operation| match &operation.kind {
+            SemOpKind::TaskSpawn { callable, .. } => Some(callable.value),
+            _ => None,
+        })
+        .collect();
+    let mut starts = Vec::new();
+    for block in &function.blocks {
+        // Making a closure can fail, so its value reaches the fork as an
+        // argument of the next block.
+        if let SemTerminator::Materialize {
+            operation, normal, ..
+        } = &block.terminator
+        {
+            if let SemOpKind::ClosureMake { closure, .. } = &operation.kind {
+                let next = function.blocks.iter().find(|next| next.id == normal.target);
+                if next.is_some_and(|next| next.args.iter().any(|it| forked.contains(&it.value))) {
+                    let entries = &module.closures[closure.0 as usize].entries;
+                    starts.extend(entries.iter().map(|entry| entry.body));
+                }
+            }
+        }
+        for operation in block.operations() {
+            if let SemOpKind::TaskInvoke {
+                callee:
+                    InvocationCallee::Direct(callee) | InvocationCallee::Mutable { target: callee, .. },
+                ..
+            } = &operation.kind
+            {
+                starts.push(*callee);
+            }
+        }
+    }
+    starts
+}
+
+/// The functions that only tasks reach and never through a loop or recursion,
+/// so that each task runs them a fixed number of times.
+fn fixed_per_task(
+    starts: BTreeSet<CallableId>,
+    calls: &BTreeMap<CallableId, Vec<CallableId>>,
+    cyclic_bodies: &BTreeSet<CallableId>,
+) -> BTreeSet<CallableId> {
+    let mut callers = BTreeMap::<_, Vec<_>>::new();
+    for (caller, callees) in calls {
+        for callee in callees {
+            callers.entry(*callee).or_default().push(*caller);
+        }
+    }
+    let mut fixed = BTreeSet::new();
+    let mut pending: Vec<_> = starts.into_iter().collect();
+    while let Some(callable) = pending.pop() {
+        let called_from_fixed = callers.get(&callable).is_none_or(|callers| {
+            callers
+                .iter()
+                .all(|caller| fixed.contains(caller) && !cyclic_bodies.contains(caller))
+        });
+        if called_from_fixed && fixed.insert(callable) {
+            pending.extend(calls.get(&callable).into_iter().flatten());
+        }
+    }
+    fixed
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one terminator dispatch closes direct and selected callback dependencies"
@@ -218,7 +289,9 @@ pub(super) fn semantic_callables(
     let mut stack_waits = BTreeSet::new();
     let mut driven = BTreeSet::new();
     let mut tasks = BTreeMap::new();
+    let mut starts = BTreeSet::new();
     for function in &module.functions {
+        starts.extend(task_starts(module, function));
         tasks.insert(function.callable, task_callees(module, function));
         if matches!(
             module.callables[function.callable.0 as usize].instance,
@@ -614,6 +687,10 @@ pub(super) fn semantic_callables(
                 }
             }
         }
+        // A task that waits in a coroutine keeps a small frame instead of a
+        // stack. A call to a coroutine costs more, so this holds only for
+        // functions that a task doesn't call in a loop.
+        driven.extend(fixed_per_task(starts, &calls, &cyclic_bodies));
         resumable.extend(stack_waits.intersection(&driven).copied());
         return SemanticCallables {
             resumable: close_callers(resumable, &calls),

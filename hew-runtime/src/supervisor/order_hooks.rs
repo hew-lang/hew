@@ -172,6 +172,15 @@ pub(crate) fn wait_held(point: Point) {
     }));
 }
 
+/// How often `who` has reached `point`, held there or not.
+pub(crate) fn arrivals(point: Point, who: usize) -> usize {
+    let guard = HOOKS.lock_or_recover();
+    guard
+        .as_ref()
+        .and_then(|hooks| hooks.hits.get(&(point, who)).copied())
+        .unwrap_or_default()
+}
+
 /// Disarm the hold at `point` and let every thread held there go on.
 pub(crate) fn release(point: Point) {
     if let Some(hooks) = HOOKS.lock_or_recover().as_mut() {

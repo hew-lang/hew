@@ -17,6 +17,8 @@ use crate::fault::HewFault;
 use crate::lifetime::local_handles::{self, HewLocalPidId};
 use crate::supervision::{Event, Request, RoleIx};
 
+/// A restart delay that only a test ends.
+const HOUR_NS: i64 = 3_600_000_000_000;
 /// How often the constructor under test has run.
 static BUILDS: AtomicUsize = AtomicUsize::new(0);
 /// How many of its actors ran their stop hook.
@@ -263,7 +265,6 @@ impl crate::wake::WakeTarget for Looks {
 /// program. The restart is given up, so the role is gone, but `main` hears of
 /// its own cancellation first: it does not run on as if its wait were over.
 fn main_is_cancelled_before_its_role_is_gone(end: fn()) {
-    const HOUR_NS: i64 = 3_600_000_000_000;
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(1);
     crate::exit_status::reset_process_exit_status();
@@ -351,7 +352,6 @@ unsafe extern "C-unwind" fn spawn_once(
 /// crash led to the restart: a stop that finds it unanswered fails the program.
 #[test]
 fn an_init_fault_after_a_requested_stop_is_a_crash() {
-    const HOUR_NS: i64 = 3_600_000_000_000;
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(1);
     reset();
@@ -385,7 +385,6 @@ fn an_init_fault_after_a_requested_stop_is_a_crash() {
 /// delay ends before it asks what the role waits for.
 #[test]
 fn a_restart_wait_sees_a_group_restart_that_begins_while_it_reads() {
-    const HOUR_NS: i64 = 3_600_000_000_000;
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
     let _hooks = order::Reset::install();
@@ -483,6 +482,319 @@ fn an_observer_keeps_up_with_children_freed_as_it_looks() {
         wait_until(|| end.is_finished());
     }
     crate::exit_status::reset_process_exit_status();
+}
+
+/// Whether every turn is over, and every order carried out.
+fn nothing_moves() -> bool {
+    !tree::orders_under_way(false) && crate::scheduler::drain_is_idle()
+}
+
+/// Whether the program goes on: it neither ends nor looks stalled.
+fn goes_on() -> bool {
+    crate::shutdown::work_remains()
+        && crate::shutdown::can_progress()
+        // A program with a `#[background]` actor looks for its work here.
+        && crate::program_end::foreground_work_remains()
+}
+
+/// A tree over `roles` in a program that does nothing else.
+fn with_idle_tree(roles: &[HewNativeChildSpec], test: impl FnOnce(*mut HewSupervisor)) {
+    with_idle_tree_under(STRATEGY_ONE_FOR_ONE, roles, test);
+}
+
+fn with_idle_tree_under(
+    strategy: c_int,
+    roles: &[HewNativeChildSpec],
+    test: impl FnOnce(*mut HewSupervisor),
+) {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    crate::exit_status::reset_process_exit_status();
+    // SAFETY: the test owns the tree until its stop.
+    unsafe {
+        let sup = spawn_tree(strategy, 5, roles);
+        let end = Arc::clone(&(*sup).completion);
+        wait_until(|| !crate::shutdown::work_remains());
+        test(sup);
+        wait_until(|| !crate::shutdown::work_remains());
+        hew_supervisor_stop(sup);
+        wait_until(|| end.is_finished());
+    }
+    crate::exit_status::reset_process_exit_status();
+}
+
+/// A child that waits out a delay before it returns.
+fn delayed_child(restart: c_int) -> HewNativeChildSpec {
+    HewNativeChildSpec {
+        backoff_initial_ns: HOUR_NS,
+        backoff_maximum_ns: HOUR_NS,
+        ..role(ROLE_KIND_ACTOR, restart, 0, spawn_plain)
+    }
+}
+
+/// The child in the first role of `sup`.
+fn first_child(sup: *mut HewSupervisor) -> crate::lifetime::live_actors::ActorIncarnation {
+    // SAFETY: the test keeps the tree live.
+    match current_actor_role(unsafe { first_actor_role(sup) }) {
+        RoleOccupant::Occupied(actor) => actor,
+        RoleOccupant::Vacant(_) => panic!("the child runs"),
+    }
+}
+
+fn crash(actor: crate::lifetime::live_actors::ActorIncarnation) {
+    let pin = crate::lifetime::live_actors::pin_incarnation(actor).expect("a live child");
+    // SAFETY: the pin keeps the child live.
+    unsafe { actor::hew_actor_trap(pin.as_ptr(), 1) };
+}
+
+/// A child crashed and its supervisor has yet to hear of its end.
+#[test]
+fn a_crash_is_work_until_its_supervisor_rules() {
+    with_idle_tree(
+        &[role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 0, spawn_plain)],
+        |sup| {
+            let child = first_child(sup);
+            order::hold(Point::ActorEnd, usize::try_from(child.actor_id()).unwrap());
+            crash(child);
+            order::wait_held(Point::ActorEnd);
+            assert!(goes_on());
+            order::release(Point::ActorEnd);
+        },
+    );
+}
+
+/// An actor without a supervisor crashed, and its observers have yet to hear.
+#[test]
+fn an_unsupervised_crash_is_work_until_it_is_published() {
+    with_idle_tree(&[], |_| {
+        // SAFETY: the fresh actor is live until its end is released.
+        let actor = unsafe {
+            let actor = actor::hew_actor_spawn(ptr::null_mut(), 0, Some(noop_child_dispatch));
+            make_native(actor);
+            actor
+        };
+        // SAFETY: as above.
+        order::hold(
+            Point::ActorEnd,
+            usize::try_from(unsafe { (*actor).id }).unwrap(),
+        );
+        // SAFETY: as above.
+        unsafe { actor::hew_actor_trap(actor, 1) };
+        order::wait_held(Point::ActorEnd);
+        assert!(goes_on());
+        order::release(Point::ActorEnd);
+    });
+}
+
+/// The actor `pass_on` sends to.
+static RECEIVER: std::sync::atomic::AtomicPtr<HewActor> =
+    std::sync::atomic::AtomicPtr::new(ptr::null_mut());
+
+unsafe extern "C-unwind" fn pass_on(
+    _context: *mut crate::execution_context::HewExecutionContext,
+    _state: *mut c_void,
+    _message: i32,
+    _data: *mut c_void,
+    _size: usize,
+    _borrow_mode: i32,
+) -> *mut c_void {
+    // SAFETY: the test keeps the receiver live.
+    unsafe { actor::hew_actor_send(RECEIVER.load(Ordering::Acquire), 1, ptr::null_mut(), 0) };
+    ptr::null_mut()
+}
+
+/// A turn sends the program's last message, which is in the mailbox while no
+/// queue holds its receiver yet.
+#[test]
+fn a_message_is_work_between_two_mailboxes() {
+    with_idle_tree(&[], |_| {
+        // SAFETY: both actors live until runtime cleanup.
+        unsafe {
+            let receiver = actor::hew_actor_spawn(ptr::null_mut(), 0, Some(noop_child_dispatch));
+            let sender = actor::hew_actor_spawn(ptr::null_mut(), 0, Some(pass_on));
+            RECEIVER.store(receiver, Ordering::Release);
+            let (hook, entered, release) =
+                crate::scheduler::SchedulerQueueHandoffHookGuard::install_enqueue_pre_publish(
+                    (*receiver).id,
+                );
+            actor::hew_actor_send(sender, 1, ptr::null_mut(), 0);
+            entered.wait();
+            assert!(goes_on());
+            release.wait();
+            drop(hook);
+        }
+    });
+}
+
+/// A restart is to wait out a delay that is not on the wheel yet, and then the
+/// delay is over and nobody was asked for the build yet. `end` ends the child.
+fn a_delay_is_work_at_both_ends(
+    restart: c_int,
+    end: fn(crate::lifetime::live_actors::ActorIncarnation),
+) {
+    with_idle_tree(&[delayed_child(restart)], |sup| {
+        // SAFETY: the test keeps the tree live.
+        let token = unsafe { (*sup).local_pid_id }.as_usize();
+        order::hold(Point::DelayArming, token);
+        end(first_child(sup));
+        order::wait_held(Point::DelayArming);
+        assert!(goes_on());
+        order::release(Point::DelayArming);
+        order::hold(Point::Constructing, sup as usize);
+        let sup = sup as usize;
+        let timer = std::thread::spawn(move || {
+            // SAFETY: as above.
+            unsafe { super::test_tree::end_delays(sup as *mut HewSupervisor) };
+        });
+        order::wait_held(Point::Constructing);
+        assert!(goes_on());
+        order::release(Point::Constructing);
+        timer.join().unwrap();
+    });
+}
+
+/// A `#[background]` child's crash, delay and restart are no work at any step
+/// (HEW-SPEC-2026 §5.9.1), unless the restart takes another child with it.
+#[test]
+fn a_background_restart_is_no_work_unless_it_takes_another_child() {
+    for (strategy, holds) in [(STRATEGY_ONE_FOR_ONE, false), (STRATEGY_ONE_FOR_ALL, true)] {
+        let plain = role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 1, spawn_plain);
+        let background = HewNativeChildSpec {
+            dispatch: Some(background_dispatch),
+            ..delayed_child(RESTART_PERMANENT)
+        };
+        crate::actor_names::register_background_addr(background_dispatch as *const () as usize);
+        with_idle_tree_under(strategy, &[background, plain], |sup| {
+            // SAFETY: the test keeps the tree live.
+            let token = unsafe { (*sup).local_pid_id }.as_usize();
+            let foreground = crate::supervisor::orders_issued(true);
+            order::hold(Point::DelayArming, token);
+            crash(first_child(sup));
+            order::wait_held(Point::DelayArming);
+            assert!(!crate::supervisor::orders_under_way(true));
+            order::release(Point::DelayArming);
+            // SAFETY: as above.
+            let book = unsafe { &(*sup).book };
+            wait_until(|| book.tree.has_armed() && nothing_moves());
+            assert!(!crate::program_end::foreground_work_remains());
+            assert_eq!(crate::supervisor::orders_issued(true), foreground);
+            order::hold(Point::Constructing, sup as usize);
+            let sup = sup as usize;
+            let timer = std::thread::spawn(move || {
+                // SAFETY: as above.
+                unsafe { super::test_tree::end_delays(sup as *mut HewSupervisor) };
+            });
+            order::wait_held(Point::Constructing);
+            assert_eq!(
+                crate::supervisor::orders_issued(true) != foreground,
+                holds,
+                "{strategy}"
+            );
+            order::release(Point::Constructing);
+            timer.join().unwrap();
+        });
+    }
+}
+
+unsafe extern "C-unwind" fn background_dispatch(
+    _context: *mut crate::execution_context::HewExecutionContext,
+    _state: *mut c_void,
+    _message: i32,
+    _data: *mut c_void,
+    _size: usize,
+    _borrow_mode: i32,
+) -> *mut c_void {
+    ptr::null_mut()
+}
+
+#[test]
+fn a_delay_after_a_crash_is_work_at_both_ends() {
+    a_delay_is_work_at_both_ends(RESTART_PERMANENT, crash);
+}
+
+#[test]
+fn a_delay_after_a_terminated_child_is_work_at_both_ends() {
+    a_delay_is_work_at_both_ends(RESTART_TRANSIENT, |child| {
+        let pin = crate::lifetime::live_actors::pin_incarnation(child).expect("a live child");
+        // SAFETY: the pin keeps the child live.
+        unsafe { actor::begin_end(pin.as_ptr(), EndCause::Terminate) };
+    });
+}
+
+/// A nested supervisor gave up, and its stop has yet to begin. Then that stop
+/// has yet to reach a worker.
+#[test]
+fn an_escalation_is_work_until_the_supervisor_above_restarts() {
+    with_idle_tree(
+        &[role(
+            ROLE_KIND_SUPERVISOR,
+            RESTART_PERMANENT,
+            0,
+            spawn_fragile,
+        )],
+        |sup| {
+            // SAFETY: the test keeps the tree live.
+            let nested = unsafe { (*sup).roster.lock_or_recover().nested[0].token };
+            let (inner, child) = {
+                let pin = local_handles::pin_current_supervisor(nested).expect("it runs");
+                (pin.supervisor() as usize, first_child(pin.supervisor()))
+            };
+            order::hold(Point::GiveUpDecided, nested.as_usize());
+            order::hold(Point::TeardownQueueing, inner);
+            order::hold(Point::Constructing, sup as usize);
+            crash(child);
+            for point in [
+                Point::GiveUpDecided,
+                Point::TeardownQueueing,
+                Point::Constructing,
+            ] {
+                order::wait_held(point);
+                assert!(goes_on(), "{point:?}");
+                order::release(point);
+            }
+        },
+    );
+}
+
+/// A look for work finds no turn while a restart waits out its delay. Before it
+/// looks at the restarts, the delay ends, the child returns and has a turn.
+#[test]
+fn a_restart_that_becomes_a_turn_is_not_overlooked() {
+    MEET_IN_HOOK.store(true, Ordering::Release);
+    let gate = reset();
+    // The constructor meets the test in every `init` but the first.
+    let child = HewNativeChildSpec {
+        spawn: Some(spawn_meeting),
+        ..delayed_child(RESTART_PERMANENT)
+    };
+    with_idle_tree(&[child], |sup| {
+        crash(first_child(sup));
+        // SAFETY: the test keeps the tree live.
+        let book = unsafe { &(*sup).book };
+        wait_until(|| book.tree.has_armed() && nothing_moves());
+        order::hold(Point::WorkSought, 0);
+        let look = std::thread::spawn(crate::shutdown::work_remains);
+        order::wait_held(Point::WorkSought);
+        let at = sup as usize;
+        let timer = std::thread::spawn(move || {
+            // SAFETY: as above.
+            unsafe { super::test_tree::end_delays(at as *mut HewSupervisor) };
+        });
+        gate.wait();
+        gate.wait();
+        timer.join().unwrap();
+        wait_until(|| !crate::exit_status::has_armed_restarts());
+        crate::actor_native::hew_actor_stop_native(*LAST_BUILT.lock_or_recover());
+        gate.wait();
+        order::release(Point::WorkSought);
+        assert!(look.join().unwrap(), "the child is in its stop hook");
+        MEET_IN_HOOK.store(false, Ordering::Release);
+        gate.wait();
+        // It is permanent, so it returns from this end as well, at once.
+        gate.wait();
+        gate.wait();
+    });
 }
 
 /// A supervisor that gives up says so, though a terminate from another thread
@@ -824,7 +1136,6 @@ unsafe extern "C-unwind" fn spawn_plain_or_slow(
 /// A group restart gives a nested supervisor the time its `stop:` clause says.
 #[test]
 fn a_group_restart_bounds_the_stop_of_a_nested_supervisor() {
-    const HOUR_NS: i64 = 3_600_000_000_000;
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
     let gate = reset();

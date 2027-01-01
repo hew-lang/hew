@@ -75,6 +75,10 @@
   for the actor that spawned it, so that actor received the notice or the
   crash, and answered `LinkError.NoContext` when `main` did the spawning or a
   task made the call.
+- A program with a `#[background]` actor waits for a child that crashes as
+  `main` returns. It could end before the supervisor decided to restart the
+  child, and then exited 1. A program could also end, or stop with "program
+  cannot finish", just as a restart delay ran out.
 - A Ctrl-C or SIGTERM that arrives just before `main` starts to wait ends
   `main` there. When the stop finished what `main` was about to wait for, such
   as a call to an actor whose listener loop it ended, `main` could take the

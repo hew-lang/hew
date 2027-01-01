@@ -98,6 +98,9 @@ impl HewNativeChildSpec {
             set,
             start: self.startup_rank,
             backoff,
+            background: self
+                .dispatch
+                .is_some_and(|dispatch| crate::actor_names::is_background(dispatch as usize)),
         }
     }
 }

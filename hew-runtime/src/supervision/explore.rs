@@ -56,6 +56,7 @@ impl Child {
             set: self.set,
             start: place,
             backoff: self.delayed.then(|| Backoff::new(1, 1)),
+            background: false,
         }
     }
 }
@@ -536,7 +537,7 @@ impl World {
                 assert!(known, "disarms a delay that is not armed");
                 self.disarmed.insert(arming);
             }
-            Command::Settle { fault, outcome } => self.settled(case, fault, outcome),
+            Command::Settle { fault, outcome, .. } => self.settled(case, fault, outcome),
             Command::FailProgram => self.failed_program = true,
             Command::Escalated { node, answered } => {
                 assert!(self.gave_up.insert(node), "gives up twice");

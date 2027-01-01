@@ -1223,11 +1223,9 @@ pub struct HewActor {
     /// Registered post-spawn via [`hew_actor_set_sys_dispatch`].
     pub sys_dispatch: Option<HewSysDispatchFn>,
 
-    /// Explicit one-shot authority proving the dispatch crash escrow already
-    /// invoked (or quarantined after entering) the typed state finalizer.
-    /// Lifecycle state alone is insufficient: actors may become `Crashed`
-    /// before dispatch opens an escrow or while idle. Only the recovery path
-    /// that actually consumes a state snapshot sets this bit.
+    /// Set by whoever drops the typed state, so that it is dropped once.
+    /// `Crashed` alone does not say so: a crash leaves the state to the
+    /// actor's teardown.
     pub state_drop_consumed: AtomicBool,
 
     /// The reply channel of the `ask` this actor's PARKED activation still
@@ -1289,28 +1287,6 @@ unsafe impl Send for HewActor {}
 // SAFETY: Concurrent reads/writes of shared mutable fields use atomics.
 // Raw-pointer fields are lifecycle-managed by scheduler CAS transitions.
 unsafe impl Sync for HewActor {}
-
-/// Transfer the actor's one-shot typed state-drop authority to a completed
-/// dispatch crash escrow.
-///
-/// The descriptor remains installed for supervisor/restart metadata; this bit
-/// belongs to one actor incarnation and is initialized false for every spawn.
-/// A second transfer is an invariant violation (it would imply two escrows
-/// both believed they owned the same initialized state).
-pub(crate) unsafe fn record_dispatch_state_drop_consumed(actor: *mut HewActor) {
-    if actor.is_null() {
-        eprintln!("fatal: null actor while recording crash-escrow state authority");
-        std::process::abort();
-    }
-    // SAFETY: caller owns the actor activation or terminal recovery edge.
-    let already_consumed = unsafe { &*actor }
-        .state_drop_consumed
-        .swap(true, Ordering::AcqRel);
-    if already_consumed {
-        eprintln!("fatal: actor state-drop authority consumed by more than one crash escrow");
-        std::process::abort();
-    }
-}
 
 pub(crate) fn clear_suspended_cancel_token(actor: &HewActor) {
     let token = actor

@@ -8781,18 +8781,12 @@ mod tests {
     /// swap-pop runs, so the swap is left open across the unwind.
     unsafe extern "C-unwind" fn swap_open_then_panic_dispatch(
         _ctx: *mut crate::execution_context::HewExecutionContext,
-        state: *mut std::ffi::c_void,
+        _state: *mut std::ffi::c_void,
         _msg_type: i32,
         _data: *mut std::ffi::c_void,
         _size: usize,
         _borrow_mode: i32,
     ) -> *mut c_void {
-        // Model generated overwrite lowering immediately before a Rust-authored
-        // C-unwind callback panics: the clear makes snapshot authority one-way.
-        // SAFETY: the test actor registers one live u64 state field.
-        assert!(unsafe {
-            crate::cont::hew_dispatch_state_cleanup_clear(state, std::mem::size_of::<u64>() as u64)
-        });
         let driver = CATCH_UNWIND_SWAP_DRIVER.with(std::cell::Cell::get);
         crate::execution_context::hew_context_reply_channel_swap_push(driver);
         panic!("suspending-closure child Rust-unwound with the reply-channel swap open");
@@ -8897,14 +8891,10 @@ mod tests {
         activate_actor(actor_ptr);
 
         assert!(
-            actor.state_drop_consumed.load(Ordering::Acquire),
-            "the caught-unwind edge must transfer authority after generated state clear"
+            !actor.state_drop_consumed.load(Ordering::Acquire),
+            "a caught unwind leaves the state with the crashed actor"
         );
-        assert_eq!(
-            CATCH_UNWIND_STATE_DROP_COUNT.load(Ordering::SeqCst),
-            1,
-            "the mutated state snapshot must be consumed exactly once"
-        );
+        assert_eq!(CATCH_UNWIND_STATE_DROP_COUNT.load(Ordering::SeqCst), 0);
 
         assert_eq!(
             crate::execution_context::reply_channel_swap_stack_depth(),

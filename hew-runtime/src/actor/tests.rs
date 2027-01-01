@@ -6397,10 +6397,9 @@ unsafe extern "C" fn authority_state_drop_callback(_state: *mut c_void) {
 }
 
 #[test]
-fn externally_crashed_actor_without_escrow_runs_state_drop_once() {
-    // An actor may be marked Crashed while idle, before dispatch has opened
-    // or consumed any state escrow. Lifecycle state cannot suppress its
-    // still-live typed owner.
+fn externally_crashed_actor_runs_state_drop_once() {
+    // An actor may be marked Crashed while idle. That does not release its
+    // state; its free still must.
     let _guard = crate::runtime_test_guard();
     STATE_DROP_AUTHORITY_COUNT.store(0, Ordering::SeqCst);
 
@@ -6435,136 +6434,6 @@ fn externally_crashed_actor_without_escrow_runs_state_drop_once() {
         STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst),
         1,
         "an externally crashed actor retained final typed-drop authority"
-    );
-}
-
-#[test]
-fn crash_escrow_consumed_state_is_not_dropped_twice_at_free() {
-    let _guard = crate::runtime_test_guard();
-    STATE_DROP_AUTHORITY_COUNT.store(0, Ordering::SeqCst);
-
-    // SAFETY: malloc returns a valid 8-byte allocation or null.
-    let src = crate::mem::buf_try_alloc(8);
-    assert!(!src.is_null());
-    // SAFETY: spawn deep-copies initialized bytes; src is released below.
-    let actor = unsafe { hew_actor_spawn(src, 8, Some(noop_dispatch)) };
-    assert!(!actor.is_null());
-    // SAFETY: spawn completed its deep copy and retains no source pointer.
-    unsafe { crate::mem::buf_free(src) };
-
-    // Model the scheduler's post-drain authority transfer. The callback
-    // count represents the escrow's exactly-once typed drop.
-    // SAFETY: the test exclusively owns the live actor and intentionally
-    // models the scheduler's ordered drop-then-authority transfer.
-    unsafe {
-        hew_actor_set_state_drop(actor, authority_state_drop_callback);
-        authority_state_drop_callback((*actor).state);
-        record_dispatch_state_drop_consumed(actor);
-        (*actor)
-            .actor_state
-            .store(HewActorState::Crashed as i32, Ordering::Release);
-        assert_eq!(hew_actor_free(actor), 0);
-    }
-    assert_eq!(
-        STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst),
-        1,
-        "final free must not retry state already consumed by crash escrow"
-    );
-}
-
-#[test]
-fn caught_unwind_after_state_clear_transfers_final_drop_authority() {
-    let _guard = crate::runtime_test_guard();
-    STATE_DROP_AUTHORITY_COUNT.store(0, Ordering::SeqCst);
-
-    let src = 41_u64;
-    // SAFETY: spawn copies the initialized scalar bytes into actor state.
-    let actor = unsafe {
-        hew_actor_spawn(
-            std::ptr::from_ref(&src).cast_mut().cast(),
-            std::mem::size_of::<u64>(),
-            Some(noop_dispatch),
-        )
-    };
-    assert!(!actor.is_null());
-
-    // Model the caught-Rust-unwind window after generated code neutralized
-    // the escrow field but before it completed the live-field overwrite.
-    // Recovery(false) must consume the now-authoritative snapshot and
-    // transfer that fact to final actor teardown.
-    // SAFETY: the test exclusively owns the actor and brackets one complete
-    // dispatch escrow before terminal free.
-    unsafe {
-        hew_actor_set_state_drop(actor, authority_state_drop_callback);
-        assert!(crate::cont::begin_dispatch_crash_cleanup(
-            (*actor).state,
-            (*actor).state_size,
-            Some(authority_state_drop_callback),
-        ));
-        assert!(crate::cont::hew_dispatch_state_cleanup_clear(
-            (*actor).state,
-            std::mem::size_of::<u64>() as u64,
-        ));
-        let outcome = crate::cont::recover_dispatch_crash_cleanup_with_outcome(false);
-        assert!(outcome.registry_found);
-        assert!(
-            outcome.state_authority_consumed,
-            "a begun state mutation makes false-recovery one-way"
-        );
-        assert_eq!(STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst), 1);
-        record_dispatch_state_drop_consumed(actor);
-        (*actor)
-            .actor_state
-            .store(HewActorState::Crashed as i32, Ordering::Release);
-        assert_eq!(hew_actor_free(actor), 0);
-    }
-    assert_eq!(
-        STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst),
-        1,
-        "final free must not retry live bytes after a cleared escrow consumed state authority"
-    );
-}
-
-#[test]
-fn caught_unwind_before_state_mutation_preserves_final_drop_authority() {
-    let _guard = crate::runtime_test_guard();
-    STATE_DROP_AUTHORITY_COUNT.store(0, Ordering::SeqCst);
-
-    let src = 42_u64;
-    // SAFETY: spawn copies the initialized scalar bytes into actor state.
-    let actor = unsafe {
-        hew_actor_spawn(
-            std::ptr::from_ref(&src).cast_mut().cast(),
-            std::mem::size_of::<u64>(),
-            Some(noop_dispatch),
-        )
-    };
-    assert!(!actor.is_null());
-
-    // Untouched false-recovery remains the control: discard only escrow
-    // bytes and leave the original state callback for final actor free.
-    // SAFETY: the test exclusively owns the actor and brackets one complete
-    // dispatch escrow before terminal free.
-    unsafe {
-        hew_actor_set_state_drop(actor, authority_state_drop_callback);
-        assert!(crate::cont::begin_dispatch_crash_cleanup(
-            (*actor).state,
-            (*actor).state_size,
-            Some(authority_state_drop_callback),
-        ));
-        let outcome = crate::cont::recover_dispatch_crash_cleanup_with_outcome(false);
-        assert!(outcome.registry_found);
-        assert!(!outcome.state_authority_consumed);
-        assert_eq!(STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst), 0);
-        (*actor)
-            .actor_state
-            .store(HewActorState::Crashed as i32, Ordering::Release);
-        assert_eq!(hew_actor_free(actor), 0);
-    }
-    assert_eq!(
-        STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst),
-        1,
-        "untouched false-recovery must preserve final live-state drop authority"
     );
 }
 

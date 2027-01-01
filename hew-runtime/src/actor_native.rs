@@ -1156,11 +1156,6 @@ pub(crate) unsafe fn finish_dispatch_failure(
 ) -> i32 {
     match failure {
         DispatchFailure::Checked(fault) => {
-            // SAFETY: checked completion owns the still-open dispatch scope.
-            if !unsafe { crate::cont::finish_dispatch_crash_cleanup() } {
-                eprintln!("fatal: checked actor failure retained crash-cleanup owners");
-                std::process::abort();
-            }
             // SAFETY: the completed activation retains the exact incarnation.
             report_actor_failure(unsafe { &*actor }, *fault)
         }
@@ -1168,13 +1163,6 @@ pub(crate) unsafe fn finish_dispatch_failure(
             crate::execution_context::reply_channel_swap_unwind();
             // SAFETY: this activation caught the unwind under its own context.
             unsafe { retire_unwound_turn(&*actor) };
-            // SAFETY: the scheduler owns the legacy state-recovery boundary.
-            let outcome =
-                unsafe { crate::cont::recover_dispatch_crash_cleanup_with_outcome(false) };
-            if outcome.state_authority_consumed {
-                // SAFETY: this activation exclusively owns the actor.
-                unsafe { crate::actor::record_dispatch_state_drop_consumed(actor) };
-            }
             let code = payload
                 .downcast_ref::<crate::actor::HewPanic>()
                 .map_or(101, |panic| panic.code);

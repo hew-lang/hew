@@ -416,27 +416,6 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor, base: Option<&TurnBa
     let installed_prev = crate::execution_context::set_current_context(&raw mut resume_context);
     debug_assert_eq!(installed_prev, prev_context);
 
-    // Establish the actor-state escrow before resumed user code can mutate it.
-    // Lexical and coroutine-frame owners are handled by LLVM cleanup edges.
-    // SAFETY: this activation exclusively owns the live actor state through
-    // the matching finish/recovery call.
-    let crash_state_drop = match (a.state_clone_fn, a.state_drop_fn) {
-        (Some(_), Some(drop)) => Some(drop),
-        (None, None) => None,
-        _ => {
-            eprintln!("fatal: actor state has incomplete clone/drop registration");
-            std::process::abort();
-        }
-    };
-    // SAFETY: this activation exclusively owns the live actor state through
-    // the matching finish/recovery call.
-    if !unsafe {
-        crate::cont::begin_dispatch_crash_cleanup(a.state, a.state_size, crash_state_drop)
-    } {
-        eprintln!("fatal: could not establish resumed dispatch crash cleanup");
-        std::process::abort();
-    }
-
     crate::observe::record_coroutine_resume();
     // The suspension closed the dispatch; the resumed handler runs here.
     let outer_dispatch = crate::observe::swap_dispatch_now(crate::observe::DispatchNow::new(
@@ -496,15 +475,6 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor, base: Option<&TurnBa
             return;
         }
     };
-
-    // A normal resume must have retired every lexical dispatch token. The
-    // state escrow is raw-discarded here; the actor's live state remains the
-    // sole normal-path owner.
-    // SAFETY: this is the matching close for the scope opened above.
-    if !unsafe { crate::cont::finish_dispatch_crash_cleanup() } {
-        eprintln!("fatal: resumed dispatch returned with live crash-cleanup owners");
-        std::process::abort();
-    }
 
     // Read the consumed flag before restoring the context: a completion that
     // did not deposit its reply (or a refused resume) leaves the slot holding
@@ -898,36 +868,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor, base: Option<&TurnBase
                     break;
                 }
 
-                // Open the cooperative cleanup domain before any
-                // dispatch-adjacent fail-closed guard can call Hew panic.
-                // The handler's state is fully initialized at this point.
-                // SAFETY: this activation exclusively owns the live actor
-                // state until the matching finish/recovery call.
-                let crash_state_drop = match (a.state_clone_fn, a.state_drop_fn) {
-                    (Some(_), Some(drop)) => Some(drop),
-                    (None, None) => None,
-                    _ => {
-                        eprintln!("fatal: actor state has incomplete clone/drop registration");
-                        std::process::abort();
-                    }
-                };
-                // SAFETY: this activation exclusively owns the live actor
-                // state until the matching finish/recovery call.
-                if !unsafe {
-                    crate::cont::begin_dispatch_crash_cleanup(
-                        a.state,
-                        a.state_size,
-                        // The paired clone/drop classifier is also the
-                        // relocation proof for byte-escrowing this state.
-                        // Unsupported/interior-pointer layouts fall back
-                        // to lexical cleanup only.
-                        crash_state_drop,
-                    )
-                } {
-                    eprintln!("fatal: could not establish actor dispatch crash cleanup");
-                    std::process::abort();
-                }
-
                 // Every producer publishes one owned envelope. The generated
                 // adapter takes each field and clears its typed owner bit.
                 // SAFETY: this dequeued node owns its live envelope.
@@ -997,14 +937,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor, base: Option<&TurnBase
                     // teardown, counted in flight from its first cleanup
                     // step for the same reason.
                     let _crash_publication = crate::exit_status::CrashPublication::begin();
-                    // SAFETY: the handler was not entered; this activation
-                    // exclusively owns the open dispatch cleanup scope.
-                    let outcome =
-                        unsafe { crate::cont::recover_dispatch_crash_cleanup_with_outcome(true) };
-                    if outcome.state_authority_consumed {
-                        // SAFETY: this activation exclusively owns actor.
-                        unsafe { crate::actor::record_dispatch_state_drop_consumed(actor) };
-                    }
                     // Refuse to enter the handler without the per-actor lock.
                     // SAFETY: `actor` is the actor currently owned by this
                     // scheduler frame.
@@ -1106,14 +1038,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor, base: Option<&TurnBase
                     // crash teardown, counted in flight from its first
                     // cleanup step for the same reason.
                     let _crash_publication = crate::exit_status::CrashPublication::begin();
-                    // SAFETY: dispatch returned and this activation owns
-                    // the still-open cleanup scope.
-                    let outcome =
-                        unsafe { crate::cont::recover_dispatch_crash_cleanup_with_outcome(true) };
-                    if outcome.state_authority_consumed {
-                        // SAFETY: this activation exclusively owns actor.
-                        unsafe { crate::actor::record_dispatch_state_drop_consumed(actor) };
-                    }
                     // SAFETY: `actor` is the actor currently owned by this
                     // scheduler frame.
                     unsafe {
@@ -1146,17 +1070,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor, base: Option<&TurnBase
                 let dispatch_result =
                     unsafe { crate::actor_native::dispatch_result(ec_ptr, dispatch_result) };
                 let suspend_handle: *mut c_void = match dispatch_result {
-                    Ok(handle) => {
-                        // SAFETY: normal dispatch return matches the cleanup
-                        // scope opened immediately before handler entry.
-                        if !unsafe { crate::cont::finish_dispatch_crash_cleanup() } {
-                            eprintln!(
-                                "fatal: actor dispatch returned with live crash-cleanup owners"
-                            );
-                            std::process::abort();
-                        }
-                        handle
-                    }
+                    Ok(handle) => handle,
                     Err(failure) => {
                         let _crash_publication = crate::exit_status::CrashPublication::begin();
                         // SAFETY: the activation owns the returned native
@@ -1621,12 +1535,6 @@ unsafe fn finish_failed_resume(
     let checked = matches!(&failure, crate::actor_native::DispatchFailure::Checked(_));
     let code = match failure {
         crate::actor_native::DispatchFailure::Checked(fault) => {
-            // SAFETY: the source cleanup returned normally; its actor state
-            // escrow remains borrowed and the final frame has one destroy owner.
-            if !unsafe { crate::cont::finish_dispatch_crash_cleanup() } {
-                eprintln!("fatal: checked resumed actor failure retained crash-cleanup owners");
-                std::process::abort();
-            }
             crate::actor_native::report_actor_failure(a, *fault)
         }
         crate::actor_native::DispatchFailure::Unwind(payload) => {
@@ -1666,18 +1574,10 @@ unsafe fn finish_failed_resume(
     }
 
     if !checked {
-        // Restore reply routing before draining the dispatch-owned state escrow.
         crate::execution_context::reply_channel_swap_unwind();
         // SAFETY: this frame owns the activation whose resume unwound, and
         // `resume_context` is still installed.
         unsafe { crate::actor_native::retire_unwound_turn(a) };
-        // SAFETY: catch_unwind proves the dispatch stack is abandoned and this recovery
-        // path exclusively owns its cleanup scope.
-        let outcome = unsafe { crate::cont::recover_dispatch_crash_cleanup_with_outcome(false) };
-        if outcome.state_authority_consumed {
-            // SAFETY: this recovery frame exclusively owns the crashed actor.
-            unsafe { crate::actor::record_dispatch_state_drop_consumed(actor) };
-        }
     }
 
     // Capture the crashed resume's reply-channel state from the still-installed

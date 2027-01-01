@@ -131,12 +131,6 @@ pub(crate) fn spin_waiter(_ready: impl FnMut() -> bool) -> bool {
 }
 
 #[inline]
-pub(crate) fn publish_crash_cleanup_drain_to_signal_handler(_active: bool) {
-    // wasm32 has no native signal module or hardware-fault boundary;
-    // the thread-local drain-depth guard suffices for cooperative trap checks.
-}
-
-#[inline]
 pub(crate) fn local_route_slot() -> u16 {
     0
 }

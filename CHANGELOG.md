@@ -70,6 +70,9 @@
 
 ### Fixed
 
+- A function that passes a closure or a `dyn` value to an actor and waits
+  nowhere else compiles. It stopped with "resumable destruction lacks caller
+  continuation".
 - `link`, `monitor` and `unlink` act for the actor whose code calls them in
   `init`, in an `#[on(start)]` hook and in a task the actor forks. They acted
   for the actor that spawned it, so that actor received the notice or the

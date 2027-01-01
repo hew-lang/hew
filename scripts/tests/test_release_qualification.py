@@ -140,6 +140,10 @@ class PublishedEvidence(unittest.TestCase):
                 "Build & test (Linux)",
             )
         ] + [self.shard]
+        for number, job in enumerate(self.ci_jobs):
+            job["html_url"] = (
+                f"https://github.com/hew-lang/hew/actions/runs/103/job/{number}"
+            )
         self.version = "1.2.3"
         self.ledger = "# suite\tplatforms\tid\texpect\tissue\treason\n"
         self.jobs = [
@@ -241,6 +245,23 @@ class PublishedEvidence(unittest.TestCase):
             ):
                 self.shard.update(conclusion=state, status="in_progress")
                 self.check()
+
+    def test_linux_ignores_the_report_of_another_run(self):
+        report = {
+            "name": "Compiled Hew Test Results",
+            "conclusion": "failure",
+            "html_url": "https://github.com/hew-lang/hew/runs/7",
+        }
+        self.ci_jobs.append(report)
+        self.check().assert_called_with("qualified")
+        # The job that writes this run's own report still decides.
+        self.ci_jobs[3]["conclusion"] = "failure"
+        with self.assertRaisesRegex(SystemExit, "Build & test"):
+            self.check()
+        self.ci_jobs[3]["conclusion"] = "success"
+        report["html_url"] = "https://github.com/hew-lang/hew/actions/runs/103/job/7"
+        with self.assertRaisesRegex(SystemExit, "Compiled Hew Test Results"):
+            self.check()
 
     def test_linux_needs_a_push_of_the_candidate(self):
         for key, value in (

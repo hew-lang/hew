@@ -1455,6 +1455,25 @@ fn typecheck_cast_expression_invalid() {
     );
 }
 
+#[test]
+fn casting_a_value_that_failed_to_check_adds_no_error() {
+    for (binding, cast, kind) in [
+        ("a: i8 = 300", "a as i64", TypeErrorKind::LiteralOutOfRange),
+        ("a = missing", "a as i64", TypeErrorKind::UndefinedVariable),
+        ("a = 1", "a as Missing", TypeErrorKind::UndefinedType),
+        ("a = missing", "a as _", TypeErrorKind::UndefinedVariable),
+    ] {
+        let source = format!(
+            "fn main() {{\n    let {binding};\n    let b: i64 = {cast};\n    println(b);\n}}\n"
+        );
+        let result = hew_parser::parse(&source);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let output = Checker::new(ModuleRegistry::new(vec![])).check_program(&result.program);
+        let kinds: Vec<_> = output.errors.iter().map(|e| &e.kind).collect();
+        assert_eq!(kinds, [&kind], "{source}: {:?}", output.errors);
+    }
+}
+
 // ── Literal coercion tests ────────────────────────────────────────
 
 #[test]

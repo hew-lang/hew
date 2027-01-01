@@ -101,6 +101,10 @@ pub(super) fn common_numeric_type(a: &Ty, b: &Ty, ptr_width: u8) -> Option<Ty> {
 }
 
 pub(super) fn cast_is_valid(actual: &Ty, target: &Ty) -> bool {
+    // An expression or type that failed to check already has its own error.
+    if matches!(actual, Ty::Error) || matches!(target, Ty::Error) {
+        return true;
+    }
     crate::resolved_ty::ExplicitCastClass::can_cast(
         crate::resolved_ty::ExplicitCastClass::of_ty(actual),
         crate::resolved_ty::ExplicitCastClass::of_ty(target),

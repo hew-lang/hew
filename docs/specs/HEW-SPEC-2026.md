@@ -11431,7 +11431,8 @@ stack and leaves the worker free; the turn resumes on that worker once its
 wait is woken or cancelled, and a spent poll budget parks the same way.
 Generator bodies, and code that a runtime callback or a runtime-run release
 reaches, keep coroutine suspension so that a selection can still abandon
-them. WebAssembly keeps coroutine suspension throughout. The observable
+them. So does code that a generator's tasks reach, because only a coroutine
+can move to another actor while it waits. WebAssembly keeps coroutine suspension throughout. The observable
 behaviour, including cancellation (§4.5), deadlines and the program-end
 reports, is the same either way.
 Message traffic between other actors never starves a runnable actor: the

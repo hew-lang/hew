@@ -168,6 +168,40 @@ fn moved_releases<'a>(
     (intrinsic, callees)
 }
 
+/// What the tasks that a function starts may run. A fork's body is a closure
+/// that the function makes, and a `select` starts its calls directly.
+fn task_callees(module: &hew_sir::SemModule, function: &hew_sir::SemFunction) -> Vec<CallableId> {
+    use hew_sir::{InvocationCallee, SemOpKind};
+    let mut callees = Vec::new();
+    for operation in function
+        .blocks
+        .iter()
+        .flat_map(hew_sir::SemBlock::operations)
+    {
+        match &operation.kind {
+            SemOpKind::ClosureMake { closure, .. } => {
+                let entries = &module.closures[closure.0 as usize].entries;
+                callees.extend(entries.iter().map(|entry| entry.body));
+            }
+            SemOpKind::TaskInvoke { callee, .. } => match callee {
+                InvocationCallee::Direct(callee)
+                | InvocationCallee::Mutable { target: callee, .. } => callees.push(*callee),
+                InvocationCallee::Dyn { method, .. } => callees.extend(
+                    module
+                        .vtables
+                        .iter()
+                        .flat_map(|table| &table.slots)
+                        .filter(|slot| slot.method == *method)
+                        .map(|slot| slot.callee),
+                ),
+                InvocationCallee::Indirect { .. } => {}
+            },
+            _ => {}
+        }
+    }
+    callees
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one terminator dispatch closes direct and selected callback dependencies"
@@ -183,7 +217,9 @@ pub(super) fn semantic_callables(
     let mut cyclic_bodies = BTreeSet::new();
     let mut stack_waits = BTreeSet::new();
     let mut driven = BTreeSet::new();
+    let mut tasks = BTreeMap::new();
     for function in &module.functions {
+        tasks.insert(function.callable, task_callees(module, function));
         if matches!(
             module.callables[function.callable.0 as usize].instance,
             hew_sir::CallableInstance::ActorConstruction { .. }
@@ -572,10 +608,17 @@ pub(super) fn semantic_callables(
         // runtime may perform are driven by something that may abandon a
         // step in progress, as a selection does when another arm wins, or
         // that may run them where the turn's stack cannot park. Code those
-        // drivers reach keeps resumable waits.
+        // drivers reach keeps resumable waits. So does a task that a generator
+        // forks: a generator can move to another actor while its tasks wait,
+        // and only a coroutine's frame can move.
         let mut pending: Vec<_> = driven.iter().copied().collect();
         while let Some(callable) = pending.pop() {
-            for callee in calls.get(&callable).into_iter().flatten() {
+            for callee in calls
+                .get(&callable)
+                .into_iter()
+                .chain(tasks.get(&callable))
+                .flatten()
+            {
                 if driven.insert(*callee) {
                     pending.push(*callee);
                 }

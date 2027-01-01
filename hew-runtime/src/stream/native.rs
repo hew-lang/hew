@@ -213,12 +213,13 @@ pub unsafe extern "C" fn hew_stream_read_ready_native(
         stream.is_null() || layout.is_null() || out.is_null() || fault_out.is_null(),
         2
     );
+    let through = crate::turn_poll::ParkThrough::open();
     // The parked read that follows a pending answer meets the cancellation.
     if crate::program_end::main_ends_here() {
         return 0;
     }
     // SAFETY: forwarded from the caller, with every operand present.
-    let status = unsafe { read_ready(stream, layout, out, fault_out, parent) };
+    let status = unsafe { read_ready(stream, layout, out, fault_out, parent, &through) };
     if status != 0 {
         // The caller checks the cancellation this requests before it uses the
         // result, and releases an element it does not use.
@@ -235,6 +236,7 @@ unsafe fn read_ready(
     out: *mut c_void,
     fault_out: *mut *mut crate::fault::HewFault,
     parent: *mut crate::coro_state::HewCoroState,
+    through: &crate::turn_poll::ParkThrough,
 ) -> i32 {
     // SAFETY: the caller supplies the same exact witness as a parked receive.
     let layout = unsafe { move_elem_layout_witness(layout, "ready native stream read") };
@@ -254,7 +256,6 @@ unsafe fn read_ready(
             if parent.is_null() {
                 return 0;
             }
-            let through = crate::turn_poll::ParkThrough::open();
             let status = through.call(|| generator.poll_native(parent));
             return match status {
                 1 => {
@@ -663,18 +664,22 @@ pub(super) unsafe fn start_underlying(
 #[no_mangle]
 pub unsafe extern "C" fn hew_stream_read_poll_native(operation: *mut HewNativeStream) -> i32 {
     cabi_guard!(operation.is_null(), 2);
+    let through = crate::turn_poll::ParkThrough::open();
     // A poll takes the item, which then leaves the pipe with this read. Leave
     // it to other receivers if `main` already ends here.
     if crate::program_end::main_ends_here() {
         return 0;
     }
     // SAFETY: forwarded from the caller.
-    crate::program_end::wait_status(unsafe { poll_read(operation) }, 0)
+    crate::program_end::wait_status(unsafe { poll_read(operation, &through) }, 0)
 }
 
 /// # Safety
 /// As [`hew_stream_read_poll_native`], with a non-null operation.
-unsafe fn poll_read(operation: *mut HewNativeStream) -> i32 {
+unsafe fn poll_read(
+    operation: *mut HewNativeStream,
+    through: &crate::turn_poll::ParkThrough,
+) -> i32 {
     // SAFETY: the creator reference remains live throughout this exclusive poll.
     let owner = unsafe { HewNativeStream::borrow(operation) };
     // SAFETY: the caller lends the live exclusive operation.
@@ -699,7 +704,6 @@ unsafe fn poll_read(operation: *mut HewNativeStream) -> i32 {
             std::process::abort()
         }
         Backing::Generator { stream, parent, .. } => {
-            let through = crate::turn_poll::ParkThrough::open();
             // SAFETY: the operation retains the exclusive stream and parent loans.
             let status = through.call(|| unsafe {
                 (**stream)

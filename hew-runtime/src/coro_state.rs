@@ -658,6 +658,16 @@ pub(crate) unsafe fn new_sharing_token(
     }
 }
 
+/// The chain that `cleanup` shared its budget with goes on. Polls in a cleanup
+/// don't end its turn, and may all fall into it where closes do most of the
+/// work, so a turn asked to end polls again at its next step.
+fn leave_cleanup(cleanup: &InvocationContext) {
+    if let (Some(budget), true) = (cleanup.budget.get(), crate::actor_native::turn_is_ending()) {
+        budget.store(1, Ordering::Relaxed);
+        crate::turn_poll::poll_at_next_step();
+    }
+}
+
 /// Release an invocation record after its LLVM frame and operation handles.
 ///
 /// # Safety
@@ -682,6 +692,9 @@ pub unsafe extern "C" fn hew_coro_state_free(state: *mut HewCoroState) {
             // `Box::from_raw`.
             unsafe {
                 let owned = state.cast::<OwnedCoroState>();
+                if (*owned).context.cleanup_level > 0 {
+                    leave_cleanup(&(*owned).context);
+                }
                 (*owned).state.invocation.flags &=
                     !(hew_cabi::coro::OWNS_CONTEXT | hew_cabi::coro::HEAP_ALLOCATED);
                 while (*owned).state.invocation.lexical_depth != 0 {

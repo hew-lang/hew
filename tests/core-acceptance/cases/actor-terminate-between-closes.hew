@@ -1,0 +1,89 @@
+// Nearly all the work of these handlers is in closes, which a termination
+// doesn't cut. It still ends the handler once a close returns, also where the
+// handler itself never waits or only takes items that are ready.
+
+import std.stream;
+
+#[resource]
+type Batch {
+    steps: i64;
+}
+
+impl Batch {
+    fn close(consume self) {
+        var sum = 0;
+        for i in 0..self.steps {
+            sum += i % 7;
+        }
+        assert(sum > 0);
+    }
+}
+
+fn count(steps: i64) -> i64 {
+    var sum = 0;
+    for i in 0..steps {
+        sum += i;
+    }
+    sum
+}
+
+fn drain(items: Stream<i64>) -> i64 {
+    var done = 0;
+    while let .Some(_) = items.recv() {
+        {
+            defer count(3);
+            {
+                let _batch = Batch { steps: 39990 };
+            };
+        };
+        done += 1;
+    }
+    done
+}
+
+actor Worker {
+    receive fn compute(steps: i64) {
+        loop {
+            let _batch = Batch { steps: steps };
+        }
+    }
+
+    receive fn consume(items: Stream<i64>) -> i64 {
+        terminate(self);
+        var done = 0;
+        for _ in items {
+            let _batch = Batch { steps: 39990 };
+            done += 1;
+        }
+        done
+    }
+
+    receive fn consume_and_defer(items: Stream<i64>) -> i64 {
+        terminate(self);
+        drain(items)
+    }
+}
+
+fn ready() -> Stream<i64> {
+    let (sink, items): (Sink<i64>, Stream<i64>) = stream.pipe(100).expect("pipe");
+    for n in 0..100 {
+        sink.send(n).expect("room");
+    }
+    sink.close();
+    items
+}
+
+fn main() {
+    // A turn polls every 4,000 steps. For some of these lengths each poll falls
+    // into a close.
+    for steps in 3992..4001 {
+        let worker = spawn Worker;
+        mailbox(worker).compute(steps).expect("sent");
+        sleep(5ms);
+        terminate(worker);
+        stopped(worker);
+    }
+    println("stopped");
+    println(f"takes ready items: {(spawn Worker).consume(ready()).is_ok()}");
+    println(f"and defers: {(spawn Worker).consume_and_defer(ready()).is_ok()}");
+}

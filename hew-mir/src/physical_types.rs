@@ -2018,8 +2018,9 @@ pub struct PhysicalDebugChange {
     pub ended: Vec<StorageId>,
 }
 
-/// Frame-backed source storage certified initialized at each reachable block's entry.
-pub type PhysicalDebugAvailability = BTreeMap<BlockId, BTreeSet<StorageId>>;
+/// Frame-backed source storage certified initialized at each reachable block's
+/// entry, in ascending order.
+pub type PhysicalDebugAvailability = BTreeMap<BlockId, Vec<StorageId>>;
 
 /// One source binding and the storage that realizes it.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -637,11 +637,25 @@ pub(super) fn verify_regions(
             "physical registration has no action body",
         ));
     }
+    let mut incoming = BTreeMap::<BlockId, Vec<(&PhysicalBlock, usize)>>::new();
+    for block in &function.blocks {
+        for (slot, edge) in edges(&block.terminator).iter().enumerate() {
+            incoming.entry(edge.target).or_default().push((block, slot));
+        }
+    }
     for block in &function.blocks {
         if let PhysicalTerminator::CheckedRaiseFault { kind, .. } = block.terminator {
             let refused_entry = kind == TrapKind::ActorRefused
                 && interceptor_refusal_origin(module, function, block.id);
-            if !refused_entry && !raise_origin(block.id, kind, function, &mut BTreeSet::new()) {
+            if !refused_entry
+                && !raise_origin(
+                    block.id,
+                    kind,
+                    function.entry,
+                    &incoming,
+                    &mut BTreeSet::new(),
+                )
+            {
                 return Err(PhysicalError::new(
                     "physical checked raise differs from its producing failure edge",
                 ));
@@ -752,54 +766,46 @@ fn interceptor_refusal_origin(
     found && valid
 }
 
+/// Every edge into `target` is the failure edge that produces `kind`.
+/// `incoming` lists each block's predecessors with the slot of the edge.
 fn raise_origin(
     target: BlockId,
     kind: TrapKind,
-    function: &PhysicalFunction,
+    entry: BlockId,
+    incoming: &BTreeMap<BlockId, Vec<(&PhysicalBlock, usize)>>,
     visiting: &mut BTreeSet<BlockId>,
 ) -> bool {
-    if target == function.entry || !visiting.insert(target) {
+    if target == entry || !visiting.insert(target) {
         return false;
     }
-    let mut found = false;
-    for block in &function.blocks {
-        for (slot, edge) in edges(&block.terminator).iter().enumerate() {
-            if edge.target != target {
-                continue;
-            }
-            found = true;
-            let valid = match &block.terminator {
-                PhysicalTerminator::Materialize { .. } => {
-                    slot == 1 && kind == TrapKind::HeapExceeded
-                }
-                PhysicalTerminator::CheckedBinary { failures, .. } => {
-                    slot > 0 && failures.get(slot - 1).is_some_and(|f| f.kind == kind)
-                }
-                PhysicalTerminator::RuntimeCall {
-                    action,
-                    failure: Some(_),
-                    ..
-                } => {
-                    slot == 1
-                        && action.family.semantic_contract().is_some_and(|c| {
-                            !c.failures.is_empty()
-                                && c.failures
-                                    .iter()
-                                    .all(|f| hew_sir::runtime_failure_trap_kind(*f) == Some(kind))
-                        })
-                }
-                PhysicalTerminator::Goto(_) | PhysicalTerminator::Branch { .. } => {
-                    block.ops.iter().all(pure) && raise_origin(block.id, kind, function, visiting)
-                }
-                _ => false,
-            };
-            if !valid {
-                return false;
-            }
+    let edges = incoming.get(&target).map_or(&[][..], Vec::as_slice);
+    let valid = edges.iter().all(|&(block, slot)| match &block.terminator {
+        PhysicalTerminator::Materialize { .. } => slot == 1 && kind == TrapKind::HeapExceeded,
+        PhysicalTerminator::CheckedBinary { failures, .. } => {
+            slot > 0 && failures.get(slot - 1).is_some_and(|f| f.kind == kind)
         }
+        PhysicalTerminator::RuntimeCall {
+            action,
+            failure: Some(_),
+            ..
+        } => {
+            slot == 1
+                && action.family.semantic_contract().is_some_and(|c| {
+                    !c.failures.is_empty()
+                        && c.failures
+                            .iter()
+                            .all(|f| hew_sir::runtime_failure_trap_kind(*f) == Some(kind))
+                })
+        }
+        PhysicalTerminator::Goto(_) | PhysicalTerminator::Branch { .. } => {
+            block.ops.iter().all(pure) && raise_origin(block.id, kind, entry, incoming, visiting)
+        }
+        _ => false,
+    });
+    if valid {
+        visiting.remove(&target);
     }
-    visiting.remove(&target);
-    found
+    valid && !edges.is_empty()
 }
 
 pub(super) fn verify_entry_phase(

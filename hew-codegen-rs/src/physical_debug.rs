@@ -517,10 +517,10 @@ impl<'ctx> DebugEmitter<'ctx> {
         &self,
         ctx: &'ctx Context,
         function: &FunctionDebug<'ctx>,
-        held: BTreeSet<StorageId>,
+        held: &[StorageId],
         block: inkwell::basic_block::BasicBlock<'ctx>,
     ) {
-        *function.held.borrow_mut() = held;
+        *function.held.borrow_mut() = held.iter().copied().collect();
         self.locate_locals(ctx, function, function.locals.borrow().keys(), block);
     }
 

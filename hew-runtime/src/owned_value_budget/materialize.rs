@@ -321,10 +321,18 @@ pub unsafe extern "C-unwind" fn hew_array_repeat_checked(
 ///
 /// # Safety
 /// A non-null invocation is live and cannot be torn down during this borrow.
+#[inline]
 pub unsafe fn invocation_owner(state: *const HewCoroState) -> Option<ValueOwner> {
     if !super::account::has_live_owners() {
         return None;
     }
+    // SAFETY: caller retains the optional invocation.
+    unsafe { invocation_owner_slow(state) }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn invocation_owner_slow(state: *const HewCoroState) -> Option<ValueOwner> {
     // SAFETY: the caller retains the optional invocation.
     unsafe { state.as_ref() }
         .map_or_else(current_owner, |state| state.execution().value_owner.clone())

@@ -33,6 +33,7 @@ pub(crate) use collections::{
 
 mod account;
 mod budget_limit;
+pub(crate) use account::has_live_owners;
 pub use account::{
     Acquisition, BackingChange, BudgetExceeded, CleanupReserve, ManagedStorage, ResizeError,
     ResizePermit, StorageReservation, ValueOwner,
@@ -69,10 +70,17 @@ pub(crate) fn charged_string(text: &str) -> Option<*mut hew_cabi::string::HewStr
 /// Borrow the current invocation's retained account, including independently
 /// scheduled scoped tasks, before falling back to its actor incarnation.
 #[must_use]
+#[inline]
 pub fn current_owner() -> Option<ValueOwner> {
     if !account::has_live_owners() {
         return None;
     }
+    current_owner_slow()
+}
+
+#[cold]
+#[inline(never)]
+fn current_owner_slow() -> Option<ValueOwner> {
     let context = crate::execution_context::current_context();
     // SAFETY: a non-null context is the live carrier of the running code.
     let installed = unsafe { context.as_ref() };

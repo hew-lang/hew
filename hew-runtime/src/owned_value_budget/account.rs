@@ -15,7 +15,7 @@ use std::sync::Arc;
 static LIVE_VALUE_OWNERS: AtomicUsize = AtomicUsize::new(0);
 
 #[inline]
-pub(super) fn has_live_owners() -> bool {
+pub(crate) fn has_live_owners() -> bool {
     LIVE_VALUE_OWNERS.load(Ordering::Acquire) != 0
 }
 

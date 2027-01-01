@@ -59,7 +59,7 @@ use std::ptr;
 #[path = "../../proofs/runtime_protocols/src/heap.rs"]
 mod formal_heap;
 
-pub use hew_cabi::mem::{buf_alloc, buf_free, buf_realloc, buf_try_alloc, BUF_ALIGN};
+pub use hew_cabi::mem::{buf_alloc, buf_free, buf_realloc, buf_size, buf_try_alloc, BUF_ALIGN};
 
 /// Reconstruct the allocation [`Layout`] for a `(size, align)` pair.
 ///

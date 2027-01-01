@@ -44,8 +44,21 @@ kani::stub_set!(
     stub(crate::vec::copy_vector, unexpected_copy),
 );
 
-struct HeaderSlot(std::cell::UnsafeCell<HewVec>);
+#[repr(C, align(16))]
+struct HeaderBlock {
+    header: HewVec,
+    tail: [u8; EXACT_INLINE_MAX_BYTES],
+}
+
+struct HeaderSlot(std::cell::UnsafeCell<HeaderBlock>);
 unsafe impl Sync for HeaderSlot {}
+
+const fn const_header_block() -> HeaderBlock {
+    HeaderBlock {
+        header: const_header(),
+        tail: [0u8; EXACT_INLINE_MAX_BYTES],
+    }
+}
 
 const fn const_header() -> HewVec {
     HewVec {
@@ -75,15 +88,18 @@ const fn const_header() -> HewVec {
 // CBMC objects with typed fields instead of untyped `u8[]` byte arrays.
 // Each slot tracks liveness so double-free, unknown free, and header leaks fail,
 // and serves one allocation, so a stale handle never finds a newer header.
-static HEADER_0: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header()));
-static HEADER_1: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header()));
-static HEADER_2: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header()));
-static HEADER_3: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header()));
+static HEADER_0: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header_block()));
+static HEADER_1: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header_block()));
+static HEADER_2: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header_block()));
+static HEADER_3: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header_block()));
 
 struct HeaderFlags(std::cell::UnsafeCell<[bool; 4]>);
 unsafe impl Sync for HeaderFlags {}
+struct HeaderSizes(std::cell::UnsafeCell<[usize; 4]>);
+unsafe impl Sync for HeaderSizes {}
 static HEADER_LIVE: HeaderFlags = HeaderFlags(std::cell::UnsafeCell::new([false; 4]));
 static HEADER_USED: HeaderFlags = HeaderFlags(std::cell::UnsafeCell::new([false; 4]));
+static HEADER_SIZE: HeaderSizes = HeaderSizes(std::cell::UnsafeCell::new([0; 4]));
 
 const POISON: usize = usize::MAX;
 /// Overwrite every header field but the descriptor's owners and thunks, which
@@ -116,15 +132,21 @@ unsafe fn fill(header: *mut HewVec, word: usize, extent: usize, string: bool) {
     });
 }
 /// A fresh header holds arbitrary values, as an allocator leaves it.
-unsafe fn fresh(header: *mut HewVec) -> *mut c_void {
-    fill(header, kani::any(), kani::any(), kani::any());
-    header.cast()
+unsafe fn fresh(block: *mut HeaderBlock) -> *mut c_void {
+    fill(
+        block.cast::<HewVec>(),
+        kani::any(),
+        kani::any(),
+        kani::any(),
+    );
+    block.cast()
 }
 /// A freed header holds values no live vector does.
-unsafe fn poison(header: *mut HewVec) {
-    fill(header, POISON, POISON, true);
+unsafe fn poison(block: *mut HeaderBlock) {
+    fill(block.cast::<HewVec>(), POISON, POISON, true);
 }
-unsafe fn intact(header: *mut HewVec, used: bool) -> bool {
+unsafe fn intact(block: *mut HeaderBlock, used: bool) -> bool {
+    let header = block.cast::<HewVec>();
     !used
         || ((*header).data.addr() == POISON
             && (*header).len == POISON
@@ -138,34 +160,58 @@ unsafe fn intact(header: *mut HewVec, used: bool) -> bool {
             && (*header).owners.load(Ordering::Relaxed) == POISON)
 }
 fn typed_buf_try_alloc(size: usize) -> *mut c_void {
-    assert_eq!(
-        size,
-        size_of::<HewVec>(),
+    assert!(
+        size >= size_of::<HewVec>() && size <= size_of::<HeaderBlock>(),
         "vector: unexpected header allocation size"
     );
     unsafe {
         let live = &mut *HEADER_LIVE.0.get();
         let used = &mut *HEADER_USED.0.get();
+        let sizes = &mut *HEADER_SIZE.0.get();
         if !used[0] {
             live[0] = true;
             used[0] = true;
+            sizes[0] = size;
             fresh(HEADER_0.0.get())
         } else if !used[1] {
             live[1] = true;
             used[1] = true;
+            sizes[1] = size;
             fresh(HEADER_1.0.get())
         } else if !used[2] {
             live[2] = true;
             used[2] = true;
+            sizes[2] = size;
             fresh(HEADER_2.0.get())
         } else if !used[3] {
             live[3] = true;
             used[3] = true;
+            sizes[3] = size;
             fresh(HEADER_3.0.get())
         } else {
             assert!(false, "vector: header pool exhausted");
             ptr::null_mut()
         }
+    }
+}
+unsafe fn typed_buf_size(ptr: *const c_void) -> usize {
+    let live = &*HEADER_LIVE.0.get();
+    let sizes = &*HEADER_SIZE.0.get();
+    if ptr == HEADER_0.0.get().cast() {
+        assert!(live[0], "vector: buf_size on freed header");
+        sizes[0]
+    } else if ptr == HEADER_1.0.get().cast() {
+        assert!(live[1], "vector: buf_size on freed header");
+        sizes[1]
+    } else if ptr == HEADER_2.0.get().cast() {
+        assert!(live[2], "vector: buf_size on freed header");
+        sizes[2]
+    } else if ptr == HEADER_3.0.get().cast() {
+        assert!(live[3], "vector: buf_size on freed header");
+        sizes[3]
+    } else {
+        assert!(false, "vector: buf_size on unknown header pointer");
+        0
     }
 }
 unsafe fn typed_buf_free(ptr: *mut c_void) {
@@ -214,6 +260,7 @@ kani::stub_set!(
     cow_checks,
     use_stub_set(normal_checks),
     stub(crate::mem::buf_try_alloc, typed_buf_try_alloc),
+    stub(crate::mem::buf_size, typed_buf_size),
     stub(crate::mem::buf_free, typed_buf_free),
 );
 fn header(layout: HewValueLayout) -> HewVec {

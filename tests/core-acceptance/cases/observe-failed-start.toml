@@ -1,0 +1,15 @@
+[[case]]
+id = "observe-failed-start"
+intent = "An actor whose init or start hook panics has crashed for its links and monitors (spec 9.1.2); one whose start is cancelled has not."
+source = "cases/observe-failed-start.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = """
+init: spawn failed true, [link: crashed] [down: crashed]
+start: spawn failed true, [link: crashed] [down: crashed]
+cancelled: [down: terminated]
+"""
+exit = 1

@@ -2548,6 +2548,14 @@ pub(crate) struct TerminalNotification {
 }
 
 impl TerminalNotification {
+    /// An actor that ended in the failure `error_code`.
+    pub(crate) fn crash(error_code: i32) -> Self {
+        Self {
+            end_reason: crate::internal::types::ActorEndReason::Crashed,
+            error_code,
+        }
+    }
+
     /// The end and crash code this notification publishes.
     pub(crate) fn reason(self) -> crate::monitor::TerminalMonitorReason {
         crate::monitor::TerminalMonitorReason::new(self.end_reason, self.error_code)
@@ -2562,7 +2570,6 @@ impl TerminalNotification {
         close_fault: Option<&(i32, String)>,
     ) {
         let reason = self.reason();
-        let error_code = self.error_code;
         let actor_id = actor.actor_id();
         let lifecycle_event = if terminal == HewActorState::Crashed as i32 {
             crate::tracing::SPAN_CRASH
@@ -2579,10 +2586,7 @@ impl TerminalNotification {
 
         // Propagate exit to linked actors and notify monitors.
         // Do this BEFORE notifying supervisor to ensure proper ordering.
-        crate::link::propagate_exit_to_links(
-            actor_id,
-            (terminal == HewActorState::Crashed as i32).then_some(error_code),
-        );
+        crate::link::propagate_exit_to_links(actor_id, reason.link_crash());
         crate::monitor::notify_monitors_on_end(actor, reason, close_fault);
     }
 }

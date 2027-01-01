@@ -265,15 +265,15 @@ pub unsafe extern "C" fn hew_actor_coro_finish(
     unsafe { hew_actor_dispatch_set_fault(context, fault.map_or(ptr::null_mut(), Box::into_raw)) };
 }
 
-/// Counts a task scope that an actor's turn opened, until the scope closes. A
-/// scope that one of the turn's tasks opens is that task's to close, and has no
-/// count.
+/// Counts a task scope that an actor's turn opened, until the scope closes or
+/// leaves the turn with its generator. A scope that one of the turn's tasks
+/// opens is that task's to close, and has no count.
 ///
 /// The count is shared, because a generator's scope can outlive the actor. Such
 /// a scope may close on another thread while a trap ends the actor's turn. It
 /// leaves the count last, after its tasks have ended, so a turn that no longer
 /// sees it has no task of it left either.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct TurnScope(Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>);
 
 impl TurnScope {
@@ -287,7 +287,8 @@ impl TurnScope {
                 .and_then(|actor| actor.native.as_ref())
         };
         Self(native.map(|native| {
-            let open = std::sync::Arc::clone(&native.cleanup.turn_scopes);
+            let open =
+                std::sync::Arc::clone(native.cleanup.turn_scopes.get_or_init(Default::default));
             open.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             open
         }))
@@ -302,12 +303,21 @@ impl Drop for TurnScope {
     }
 }
 
+/// Tasks that a lost turn started may still run, and what they use is gone or
+/// about to go.
+fn stop_beside_running_tasks() -> ! {
+    crate::output::flush();
+    eprintln!("fatal: a runtime fault ended a handler whose tasks may still run");
+    std::process::abort();
+}
+
 /// End the invocation of a turn that a trap unwound. The generated adapter,
 /// which otherwise ends it in [`hew_actor_coro_finish`], was unwound with the
 /// handler, and an actor with an open invocation never finishes stopping.
 ///
 /// Tasks of an open scope borrow their inputs from the stack that is gone, so
-/// the program cannot go on while any may still run.
+/// the program cannot go on while any may still run. The scope of a generator
+/// that came from elsewhere is not among them; the cleanup looks for those.
 ///
 /// # Safety
 /// The caller owns the actor's activation, the turn's stack is gone, and the
@@ -328,12 +338,16 @@ pub(crate) unsafe fn retire_unwound_turn(actor: &crate::actor::HewActor) {
         native
             .cleanup
             .turn_scopes
-            .load(std::sync::atomic::Ordering::Acquire)
-            != 0
+            .get()
+            .is_some_and(|open| open.load(std::sync::atomic::Ordering::Acquire) != 0)
     }) {
-        crate::output::flush();
-        eprintln!("fatal: a runtime fault ended a handler whose tasks may still run");
-        std::process::abort();
+        stop_beside_running_tasks();
+    }
+    if let Some(native) = native {
+        native
+            .cleanup
+            .unwound
+            .store(true, std::sync::atomic::Ordering::Release);
     }
     // Ordinary code on this thread no longer belongs to the invocation.
     crate::turn_poll::publish_invocation(ptr::null_mut());

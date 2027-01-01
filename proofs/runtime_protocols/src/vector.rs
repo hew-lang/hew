@@ -1110,7 +1110,8 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
             })),
             scalar,
         };
-        let mut vector = private_vector(&element_layout());
+        // A failed read never reaches the elements, wherever they lie.
+        let mut vector = alloc_vec_header_with_elem_layout(&element_layout(), 0);
         hew_vec_push_owned_move(&mut vector, (&raw const input).cast());
         let mut out = Element {
             resource: ptr::null_mut(),

@@ -67,7 +67,15 @@ pub struct Tier {
 #[serde(rename_all = "kebab-case")]
 pub enum CheckerDisposition {
     Pass,
+    /// Refused under plain WASI, admitted where a module host supplies it.
+    ModuleHost,
     Reject,
+}
+
+impl CheckerDisposition {
+    fn can_refuse(self) -> bool {
+        self != Self::Pass
+    }
 }
 
 /// Whether an execution profile admits an operation in this row.
@@ -290,7 +298,7 @@ impl Manifest {
                 }
             }
             match feature.checker {
-                CheckerDisposition::Reject => {
+                CheckerDisposition::Reject | CheckerDisposition::ModuleHost => {
                     let variant = feature.enum_variant.as_deref().ok_or_else(|| {
                         format!(
                             "feature `{}` with {:?} disposition requires enum_variant",
@@ -317,8 +325,15 @@ impl Manifest {
                     }
                 }
             }
-            let rejected = feature.checker == CheckerDisposition::Reject;
-            if rejected != (feature.runtime == RuntimeDisposition::NativeOnly) {
+            let rejected = feature.checker.can_refuse();
+            let agrees = match feature.checker {
+                CheckerDisposition::Pass => feature.runtime != RuntimeDisposition::NativeOnly,
+                CheckerDisposition::ModuleHost => {
+                    feature.runtime == RuntimeDisposition::HostDependent
+                }
+                CheckerDisposition::Reject => feature.runtime == RuntimeDisposition::NativeOnly,
+            };
+            if !agrees {
                 return Err(format!(
                     "feature `{}` disagrees about checker and runtime availability",
                     feature.id
@@ -446,8 +461,13 @@ impl Manifest {
             let reason = feature.reason.as_deref().unwrap_or("—");
             let disposition = match feature.checker {
                 CheckerDisposition::Pass => "Pass".to_string(),
-                CheckerDisposition::Reject => format!(
-                    "Reject (`{}`)",
+                CheckerDisposition::Reject | CheckerDisposition::ModuleHost => format!(
+                    "{} (`{}`)",
+                    if feature.checker == CheckerDisposition::Reject {
+                        "Reject"
+                    } else {
+                        "Side modules only"
+                    },
                     feature
                         .enum_variant
                         .as_deref()
@@ -544,7 +564,7 @@ impl Manifest {
     fn checker_features(&self) -> impl Iterator<Item = &Feature> {
         self.features
             .iter()
-            .filter(|feature| feature.checker == CheckerDisposition::Reject)
+            .filter(|feature| feature.checker.can_refuse())
     }
 
     #[allow(
@@ -618,7 +638,19 @@ impl Manifest {
             )
             .expect("String write");
         }
-        out.push_str("        }\n    }\n}\n\n");
+        out.push_str("        }\n    }\n\n    /// Whether a host that loads the program as a side module supplies this.\n    #[must_use]\n    pub const fn module_host_supplies(self) -> bool {\n        matches!(self, ");
+        let supplied: Vec<_> = checker_features
+            .iter()
+            .filter(|feature| feature.checker == CheckerDisposition::ModuleHost)
+            .map(|feature| {
+                format!(
+                    "Self::{}",
+                    feature.enum_variant.as_deref().expect("validated variant")
+                )
+            })
+            .collect();
+        out.push_str(&supplied.join(" | "));
+        out.push_str(")\n    }\n}\n\n");
 
         let capability_ids: BTreeMap<_, _> = self
             .features

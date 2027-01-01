@@ -900,7 +900,7 @@ test('runInWorker cleans up listeners on reuse, isolates stale cancel(), and pre
 test('what a page downloads stays within 16 KB brotli', async () => {
   const { readFileSync } = await import('node:fs');
   const { brotliCompressSync } = await import('node:zlib');
-  const sources = ['index.js', 'wasi.js', 'worker.js', 'stack.js'].map((f) => readFileSync(new URL(`../src/${f}`, import.meta.url)));
+  const sources = ['index.js', 'net.js', 'stack.js', 'wasi.js', 'worker.js'].map((f) => readFileSync(new URL(`../src/${f}`, import.meta.url)));
   assert.ok(brotliCompressSync(Buffer.concat(sources)).length <= 16 * 1024);
 });
 

@@ -59,6 +59,7 @@ ed25519-dalek = { version = "3", default-features = false, features = [
   "zeroize",
 ] }
 getrandom = "0.4"
+http = "1"
 hmac.workspace = true
 sha2.workspace = true
 subtle.workspace = true

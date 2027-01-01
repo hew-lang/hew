@@ -531,8 +531,21 @@ fn run_next() -> bool {
         return false;
     };
     run_participant(participant);
+    #[cfg(target_arch = "wasm32")]
+    if STEPS
+        .load(Ordering::Relaxed)
+        .is_multiple_of(HOST_POLL_STEPS)
+        && crate::async_io::library::has_pump()
+    {
+        crate::async_io::library::wait_for_host(Duration::ZERO);
+    }
     true
 }
+
+/// How many turns a busy program takes before it lets its host deliver
+/// messages.
+#[cfg(target_arch = "wasm32")]
+const HOST_POLL_STEPS: u64 = 1024;
 
 thread_local! {
     /// Turns parked at a poll, by ticket. They hold frames on this thread's
@@ -666,6 +679,13 @@ fn advance_to_next_timer(max_wait: Duration) -> bool {
         let delay = deadline.remaining(crate::timer_wheel::now_for_wheel());
         if delay > max_wait {
             return false;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if crate::async_io::library::has_pump() {
+            // Peers outside the program see its delays, so they take real time.
+            crate::async_io::library::wait_for_host(delay);
+            fire_due_timers();
+            return true;
         }
         std::thread::sleep(delay);
     }
@@ -813,11 +833,13 @@ fn wait_for_host(max_wait: Duration) {
     let ready = READY.lock_or_recover();
     if ready.entries.is_empty() {
         // Bounded so a reactor completion that publishes nothing is
-        // re-examined promptly.
-        crate::platform::clock::wait_driver_for_host(
-            ready,
-            max_wait.min(Duration::from_millis(10)),
-        );
+        // re-examined promptly. A guest's host waits for the message itself.
+        let max_wait = if cfg!(target_arch = "wasm32") {
+            max_wait
+        } else {
+            max_wait.min(Duration::from_millis(10))
+        };
+        crate::platform::clock::wait_driver_for_host(ready, max_wait);
     }
 }
 

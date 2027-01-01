@@ -82,6 +82,11 @@
   `try_recv` returns an item that is ready at once. A generator that waited ran
   on without a reader, `try_recv` found nothing, and a handled fault of a
   generator could still end the program with exit status 1.
+- A read that a time limit or cancellation ended just after the generator had
+  published its item no longer crashes the program at the next read.
+- Dropping a generator that waits in a `scope within` whose time has run out now
+  cancels the rest of its body. The drop waited until the body had finished, and
+  in the browser VM it still does.
 - A crash of a replacement in its `init` is reported with the role it was made
   for, such as `supervised as App#3/worker`, and appears in the crash list that
   `hew observe` shows. The report named the supervisor as the failed actor.

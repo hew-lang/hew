@@ -291,6 +291,21 @@ pub(crate) unsafe fn follow_reader(state: *mut HewCoroState, reader: *mut HewCan
     }
 }
 
+/// The context of an invocation that owns it, below which its scopes nest.
+/// # Safety
+/// `state` owns its context, whose lexical scopes stay as they are for the
+/// returned borrow.
+unsafe fn base_context<'a>(state: *const HewCoroState) -> &'a InvocationContext {
+    // SAFETY: the caller keeps the whole chain live.
+    unsafe {
+        let mut base = (*state).execution();
+        while let Some(enclosing) = base.previous.as_ref() {
+            base = enclosing;
+        }
+        base
+    }
+}
+
 /// Give `execution`, which runs nothing now, a new token below `reader`.
 /// # Safety
 /// The caller owns the context, and `reader` is null or live.
@@ -1178,8 +1193,10 @@ pub unsafe extern "C" fn hew_coro_state_cancel(state: *const HewCoroState) {
         if unsafe { (*state).invocation.flags } & hew_cabi::coro::OWNS_CONTEXT == 0 {
             std::process::abort();
         }
-        // SAFETY: the caller keeps the state and its owned token live.
-        unsafe { hew_cancel_token_cancel((*state).execution().cancellation_authority(), 1) };
+        // A scope inside may handle its own cancellation, so the request goes
+        // to the token above every scope the frame is in.
+        // SAFETY: the caller keeps the state and its owned tokens live.
+        unsafe { hew_cancel_token_cancel(base_context(state).cancellation_authority(), 1) };
     }
 }
 

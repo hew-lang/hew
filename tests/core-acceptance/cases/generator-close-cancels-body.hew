@@ -1,0 +1,27 @@
+// Dropping a generator cancels its whole body, also when the body waits in a
+// scope whose own deadline has passed meanwhile.
+import std.stream;
+
+gen fn limited() -> i64 {
+    defer println("closed");
+    yield 1;
+    scope within 30ms {
+        sleep(1h);
+    } handle fault {
+        println(f"limit {fault}");
+    };
+    sleep(1h);
+    println("never");
+    yield 3;
+}
+
+fn main() {
+    {
+        let items = stream.from_generator(limited());
+        println(items.recv() ?? -1);
+        println(items.try_recv() ?? -1);
+        sleep(100ms);
+        println("drop");
+    };
+    println("end");
+}

@@ -18,6 +18,7 @@ struct Inputs {
     state: Option<HewManagedFrameOperation>,
     arguments: *const HewManagedFrameOperation,
     count: usize,
+    cells: Option<crate::rc::HeldCells>,
 }
 
 unsafe extern "C" fn visit_inputs(
@@ -39,8 +40,11 @@ unsafe extern "C" fn visit_inputs(
                 return status;
             }
         }
+        inputs
+            .cells
+            .as_ref()
+            .map_or(0, |cells| cells.visit(visitor))
     }
-    0
 }
 
 static INPUTS: HewManagedValueDescriptor = HewManagedValueDescriptor {
@@ -135,8 +139,9 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
                 .unwrap()
                 .clone();
             // The state alone needs no wrapper, and most actors start without
-            // arguments.
-            let inputs = (count != 0).then(|| {
+            // arguments or cells.
+            let cells = (!cleanup.rc.is_empty()).then(|| cleanup.rc.hold_all());
+            let inputs = (count != 0 || cells.is_some()).then(|| {
                 Box::new(Inputs {
                     state: Some(HewManagedFrameOperation {
                         layout: layout_pointer,
@@ -144,6 +149,7 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
                     }),
                     arguments,
                     count,
+                    cells,
                 })
             });
             let inputs_layout = INPUTS_LAYOUT;
@@ -238,6 +244,7 @@ pub unsafe extern "C" fn hew_supervisor_handoff_poll(
                 state: None,
                 arguments,
                 count,
+                cells: None,
             });
             let inputs_layout = INPUTS_LAYOUT;
             let mut transfer = ValueTransfer::begin(

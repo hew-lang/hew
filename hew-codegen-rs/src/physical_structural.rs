@@ -85,7 +85,11 @@ impl FunctionEmitter<'_, '_> {
             .build_conditional_branch(ok, success, failed)
             .llvm_ctx("branch on structural outcome")?;
         self.builder.position_at_end(failed);
-        values.release_rendered_text(text)?;
+        // The partial text was never charged to the actor.
+        let discard = external_drop(self.ctx, self.llvm, "hew_string_drop")?;
+        self.builder
+            .build_call(discard, &[text.into()], "")
+            .llvm_ctx("discard the partial text")?;
         self.builder
             .build_store(self.active_status, status)
             .llvm_ctx("retain structural failure status")?;

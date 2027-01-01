@@ -1077,31 +1077,12 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
             .builder
             .build_store(owner.initialized, self.values.ctx.bool_type().const_zero())
             .llvm_ctx("consume codec cleanup owner")?;
-        let layout = self
-            .values
-            .module
-            .target
-            .layout(&owner.recipe.ty)
-            .ok_or_else(|| {
-                CodegenError::FailClosed("codec cleanup has no physical layout".into())
-            })?;
-        let action = owner
-            .recipe
-            .destroy
-            .expect("owned temporary has destruction");
-        if let Some(frame) = &self.frame {
-            return release::slot(&self.values, frame, owner.slot, layout, action);
-        }
-        let value = self
-            .values
-            .builder
-            .build_load(
-                llvm_type(self.values.ctx, &layout.repr)?,
-                owner.slot,
-                "wire.partial.owner",
-            )
-            .llvm_ctx("read initialized codec owner")?;
-        self.values.destroy_loaded_value(value, layout, action)
+        release::unpublished_slot(
+            &self.values,
+            self.frame.as_ref(),
+            owner.slot,
+            &owner.recipe.ty,
+        )
     }
     fn rollback(&self) -> CodegenResult<()> {
         self.values.builder.position_at_end(self.fail);
@@ -1840,7 +1821,7 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
                 self.probe_insert(key, output.slot, key_slot.slot, Some(value_slot.slot))?;
             self.mark(value_slot, false)?;
             self.mark(key_slot, false)?;
-            release::drain(&self.values, self.frame.as_ref(), cursor)?;
+            release::drain_unpublished(&self.values, self.frame.as_ref(), cursor)?;
             let status = builder
                 .build_load(ctx.i32_type(), self.status, "wire.cleanup.status")
                 .llvm_ctx("read decoded owner cleanup status")?
@@ -1858,7 +1839,7 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
         } else {
             let (unique, cursor) = self.probe_insert(key, output.slot, key_slot.slot, None)?;
             self.mark(key_slot, false)?;
-            release::drain(&self.values, self.frame.as_ref(), cursor)?;
+            release::drain_unpublished(&self.values, self.frame.as_ref(), cursor)?;
             let status = builder
                 .build_load(ctx.i32_type(), self.status, "wire.cleanup.status")
                 .llvm_ctx("read decoded owner cleanup status")?

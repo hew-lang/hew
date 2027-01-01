@@ -1,6 +1,7 @@
 // A cluster subscription reads from a queue of the runtime, which no actor's
 // account holds. It moves into `init` and into a field, whether the actor that gives it, the one that gets it, or both have a limit. A package's
-// stream of byte images moves in the same way, through a message too.
+// stream of byte images moves in the same way, through a message too. A supervisor's argument joins no
+// account at all.
 
 import std.net.cluster;
 import std.os;
@@ -83,9 +84,16 @@ fn image() -> stream.Stream<()> {
     changes
 }
 
+supervisor Tree(sub: cluster.Subscription, text: string) {
+    strategy: one_for_one;
+    intensity: 1 within 1s;
+
+    child named: Named;
+}
+
 fn give(round: string) -> i64 {
     var total = 0;
-    for way in 0..6 {
+    for way in 0..7 {
         let sub = cluster.watch().expect("watch");
         let named = spawn Named;
         let lease = Node.publish(f"{round}-{way}", named, visibility: .Cluster).expect("publish");
@@ -115,6 +123,13 @@ fn give(round: string) -> i64 {
                 n
             }
             4 => {
+                let tree = spawn Tree { sub: sub, text: round.repeat(50) };
+                tree.named.ping().expect("supervisor");
+                stop(tree);
+                stopped(tree);
+                1
+            }
+            5 => {
                 let a = spawn SmallMessage;
                 let n = a.total(image()).expect("message");
                 stop(a);

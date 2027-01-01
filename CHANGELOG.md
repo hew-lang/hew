@@ -99,6 +99,10 @@
   against the `#[max_heap]` limit of the actor that started it. Starting
   several supervisors could end that actor with `HeapExceeded`, or stop the
   program when a child changed an argument.
+- Decoding into an actor with `#[max_heap]` keeps its memory account right when
+  an element is left out of the result, and so does an `Rc` cycle made by the
+  initializer of a field, an error that a one-way message leaves to its actor,
+  and the partial text of a list or map whose element panics in its `Display`.
 - A generator passed to `init` keeps working after the actor that spawned the
   new one has ended. The `Rc` values of its running task were released with
   that actor.

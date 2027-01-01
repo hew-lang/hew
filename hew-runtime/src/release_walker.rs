@@ -1022,6 +1022,21 @@ pub unsafe extern "C" fn hew_release_value_begin(
     unsafe { HewReleaseCursor::detached(slot, *layout) }
 }
 
+/// Release what `cursor` holds outside every account: a value that was built
+/// but never published was never charged to one. Returns `cursor`.
+/// # Safety
+/// `cursor` is null or a fresh traversal that the caller owns.
+#[no_mangle]
+pub unsafe extern "C" fn hew_release_unpublished(
+    cursor: *mut HewReleaseCursor,
+) -> *mut HewReleaseCursor {
+    // SAFETY: forwarded exclusive ownership.
+    if let Some(cursor) = unsafe { cursor.as_mut() } {
+        cursor.set_value_owner(None);
+    }
+    cursor
+}
+
 /// Leave `cursor` to the traversal that started the release running in `state`,
 /// which continues with it when that release returns. A chain released this way
 /// takes the same native stack at any length. Returns 0, and leaves `cursor`

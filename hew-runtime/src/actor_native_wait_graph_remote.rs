@@ -285,7 +285,7 @@ fn close(probe: WaitProbe, reached: &ClosedSet) -> bool {
         set.report_waiting_on(started.escape, &LiveTurns)
     };
     match report {
-        Some(Report::Handler(actor)) => super::report_handler(actor),
+        Some(Report::Handler(actor)) => crate::actor_native::wake_turn(actor),
         Some(Report::Task(task)) => {
             if let Some(execution) = task.root.get().and_then(super::TaskRoot::upgrade) {
                 execution.notify();

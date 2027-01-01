@@ -749,11 +749,6 @@ impl Waiter {
     }
 }
 
-/// Resume a handler turn reported as part of a wait cycle.
-pub(super) fn report_handler(actor: ActorIncarnation) {
-    super::wake_turn(actor);
-}
-
 /// Invalidate before readiness makes the actor runnable. The operation arms
 /// its candidate again before the next poll, then confirms only a pending poll.
 #[inline]
@@ -785,7 +780,7 @@ pub(crate) fn report_closed(actor: ActorIncarnation) {
         }
     };
     match report {
-        Some(Report::Handler(actor)) => report_handler(actor),
+        Some(Report::Handler(actor)) => super::wake_turn(actor),
         Some(Report::Task(task)) => {
             if let Some(execution) = task.root.get().and_then(TaskRoot::upgrade) {
                 execution.notify();

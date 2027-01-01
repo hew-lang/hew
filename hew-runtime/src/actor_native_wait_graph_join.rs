@@ -102,15 +102,8 @@ impl Call {
             },
         );
         graph.calls.insert(id, pending.clone());
-        let wake = if graph.holds.is_empty() {
-            None
-        } else {
-            graph.claim_cycle(false)
-        };
         drop(graph);
-        if let Some(wake) = wake {
-            wake.wake();
-        }
+        report_cycle(false);
         Self(ManuallyDrop::new(pending))
     }
 
@@ -121,7 +114,7 @@ impl Call {
 
 impl Drop for Call {
     fn drop(&mut self) {
-        let listed = observers().calls.remove(self.0.id);
+        let listed = observers().calls.remove(&self.0.id);
         drop(listed);
         // SAFETY: this is the only take, and the field is not used again.
         let pending = unsafe { ManuallyDrop::take(&mut self.0) };
@@ -277,53 +270,4 @@ pub(crate) fn report_cycle(idle: bool) -> bool {
         return true;
     }
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::program_end::observer::PendingCalls;
-    use crate::wake::blocking::Readiness;
-
-    #[test]
-    fn pending_calls_reports_oldest_waiting_call_first() {
-        let (_ready, waker) = Readiness::new();
-        let make = |id: u64| {
-            Arc::new(Pending {
-                id,
-                owner: Owner::Main,
-                target: ActorIncarnation::NONE,
-                channel: std::ptr::null_mut(),
-                wake: waker.clone(),
-                #[cfg(not(target_arch = "wasm32"))]
-                task: None,
-                failure: OnceLock::new(),
-            })
-        };
-
-        let mut calls = PendingCalls::new();
-        assert_eq!(calls.values().count(), 0);
-
-        calls.insert(30, make(30));
-        assert_eq!(calls.values().map(|p| p.id).collect::<Vec<_>>(), vec![30]);
-
-        calls.insert(10, make(10));
-        calls.insert(20, make(20));
-        calls.insert(5, make(5));
-        assert_eq!(
-            calls.values().map(|p| p.id).collect::<Vec<_>>(),
-            vec![5, 10, 20, 30]
-        );
-
-        assert_eq!(calls.remove(10).unwrap().id, 10);
-        assert_eq!(
-            calls.values().map(|p| p.id).collect::<Vec<_>>(),
-            vec![5, 20, 30]
-        );
-
-        for id in [5, 20, 30] {
-            assert_eq!(calls.remove(id).unwrap().id, id);
-        }
-        assert_eq!(calls.values().count(), 0);
-    }
 }

@@ -37,52 +37,11 @@ impl Owner {
 
 type Notification = Box<dyn Fn() + Send + Sync>;
 
-/// Active waiting root/task calls in the wait graph, kept in ascending
-/// monotonic id order so iteration always reports the oldest waiting call
-/// first without per-wait B-tree node allocations or hashing.
-pub(crate) struct PendingCalls(Vec<(u64, std::sync::Arc<join::Pending>)>);
-
-impl PendingCalls {
-    pub(crate) const fn new() -> Self {
-        Self(Vec::new())
-    }
-
-    #[inline]
-    pub(crate) fn insert(&mut self, id: u64, pending: std::sync::Arc<join::Pending>) {
-        if self.0.last().is_none_or(|(last_id, _)| *last_id < id) {
-            self.0.push((id, pending));
-        } else {
-            match self.0.binary_search_by_key(&id, |(entry_id, _)| *entry_id) {
-                Ok(pos) => self.0[pos].1 = pending,
-                Err(pos) => self.0.insert(pos, (id, pending)),
-            }
-        }
-    }
-
-    #[inline]
-    pub(crate) fn remove(&mut self, id: u64) -> Option<std::sync::Arc<join::Pending>> {
-        if self.0.last().is_some_and(|(last_id, _)| *last_id == id) {
-            return self.0.pop().map(|(_, pending)| pending);
-        }
-        let pos = self.0.iter().position(|(entry_id, _)| *entry_id == id)?;
-        Some(self.0.remove(pos).1)
-    }
-
-    pub(crate) fn values(&self) -> impl Iterator<Item = &std::sync::Arc<join::Pending>> {
-        self.0.iter().map(|(_, pending)| pending)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn take(&mut self) -> Self {
-        Self(std::mem::take(&mut self.0))
-    }
-}
-
 pub(crate) struct Observers {
     closed: bool,
     next: u64,
     pub(crate) joins: BTreeMap<u64, join::Join>,
-    pub(crate) calls: PendingCalls,
+    pub(crate) calls: BTreeMap<u64, std::sync::Arc<join::Pending>>,
     pub(crate) holds: BTreeMap<u64, (ActorIncarnation, Owner, bool)>,
     /// Tasks that wait for a set to take in the member they started.
     #[cfg(not(target_arch = "wasm32"))]
@@ -96,7 +55,7 @@ pub(crate) fn observers() -> MutexGuard<'static, Observers> {
         next: 0,
         waits: BTreeMap::new(),
         joins: BTreeMap::new(),
-        calls: PendingCalls::new(),
+        calls: BTreeMap::new(),
         holds: BTreeMap::new(),
         #[cfg(not(target_arch = "wasm32"))]
         starts: BTreeMap::new(),
@@ -112,7 +71,10 @@ pub(super) fn reset() {
         observers.joins.clear();
         observers.holds.clear();
         observers.starts.clear();
-        (observers.calls.take(), std::mem::take(&mut observers.waits))
+        (
+            std::mem::take(&mut observers.calls),
+            std::mem::take(&mut observers.waits),
+        )
     };
     drop(stale);
 }

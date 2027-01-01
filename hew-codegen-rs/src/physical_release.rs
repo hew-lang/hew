@@ -336,22 +336,23 @@ impl Parts {
         let releases = &values.module.releases;
         if self.left {
             return if releases.is_observable(action) {
-                leave(values, frame, source, &recipe.ty)
+                leave(values, frame, source, &recipe.ty, action)
             } else {
                 slot(values, frame, source, layout, action)
             };
         }
-        if !releases.suspends(action) || matches!(action, DestroyAction::Resource(_)) {
+        if !releases.suspends(action) {
             return slot(values, frame, source, layout, action);
         }
         self.left = true;
         let inline = match action {
-            DestroyAction::Aggregate(_) => true,
+            // A close may leave the owners its body releases last.
+            DestroyAction::Resource(_) | DestroyAction::Aggregate(_) => true,
             DestroyAction::Variant(_) => !values.variant_layout(&recipe.ty)?.is_indirect,
             _ => false,
         };
         if !inline {
-            return leave(values, frame, source, &recipe.ty);
+            return leave(values, frame, source, &recipe.ty, action);
         }
         let callee = callback(
             values.ctx,
@@ -378,14 +379,16 @@ fn leave<'ctx>(
     frame: &coro::Frame<'ctx>,
     source: PointerValue<'ctx>,
     ty: &ResolvedTy,
+    action: DestroyAction,
 ) -> CodegenResult<()> {
     let pointer = values.ctx.ptr_type(AddressSpace::default());
-    let descriptor = managed::ensure_value_layout(
+    let descriptor = managed::ensure_release_layout(
         values.ctx,
         values.target_data,
         values.llvm,
         values.module,
         ty,
+        action,
     )?;
     let take = get_or_declare_external(
         values.llvm,
@@ -419,7 +422,9 @@ fn leave_or_drain<'ctx>(
     let left = suspend::call_value(
         values.builder,
         leave,
-        &[frame.state.into(), cursor.into()],
+        // A close runs in a cleanup invocation of its own, which its callers'
+        // traversal does not reach. It leaves owners through its caller's.
+        &[frame.completion_state.into(), cursor.into()],
         "release.left",
     )?
     .into_int_value();
@@ -450,6 +455,86 @@ fn leave_or_drain<'ctx>(
         .llvm_ctx("finish remaining owners")?;
     values.builder.position_at_end(done);
     Ok(())
+}
+
+/// The operations of an authored close's body that only release what it still
+/// owns before it returns, as the first such operation of each block. Nothing
+/// the body does can tell whether these releases finish before or after it
+/// returns, so they may be left to the traversal that runs the close.
+///
+/// Empty unless one of them can suspend: any other close releases in place.
+pub(super) fn last_releases(
+    module: &PhysicalModule,
+    function: &PhysicalFunction,
+) -> BTreeMap<BlockId, usize> {
+    use hew_mir::physical::ReturnTransfer;
+    let signature = &module.callables[function.callable.0 as usize];
+    if !(signature.is_authored_close && signature.is_resumable) {
+        return BTreeMap::new();
+    }
+    let quiet = |op: &PhysicalOp| {
+        matches!(
+            op,
+            PhysicalOp::StorageLive { .. }
+                | PhysicalOp::StorageDead { .. }
+                | PhysicalOp::Destroy { .. }
+                | PhysicalOp::Transfer { .. }
+                | PhysicalOp::Borrow { .. }
+                | PhysicalOp::EndBorrow { .. }
+        )
+    };
+    // The blocks that may end the body with releases alone, and where their
+    // exits lead. Dropping those with any other exit leaves the last ones.
+    let mut first = function
+        .blocks
+        .iter()
+        .filter_map(|block| {
+            let exits = match &block.terminator {
+                PhysicalTerminator::Return {
+                    value: None | Some(ReturnTransfer::Borrow(_) | ReturnTransfer::Move(_)),
+                }
+                | PhysicalTerminator::PropagateFault { handback: None }
+                | PhysicalTerminator::Unreachable => Vec::new(),
+                PhysicalTerminator::Goto(edge) => vec![edge.target],
+                PhysicalTerminator::CleanupDispatch { normal, fault } => {
+                    vec![normal.target, fault.target]
+                }
+                _ => return None,
+            };
+            let from = block
+                .ops
+                .iter()
+                .rposition(|op| !quiet(op))
+                .map_or(0, |last| last + 1);
+            Some((block.id, (from, exits)))
+        })
+        .collect::<BTreeMap<_, _>>();
+    loop {
+        let whole = first
+            .iter()
+            .filter(|(_, (from, _))| *from == 0)
+            .map(|(id, _)| *id)
+            .collect::<BTreeSet<_>>();
+        let before = first.len();
+        first.retain(|_, (_, exits)| exits.iter().all(|exit| whole.contains(exit)));
+        if first.len() == before {
+            break;
+        }
+    }
+    let suspends = function.blocks.iter().any(|block| {
+        first.get(&block.id).is_some_and(|(from, _)| {
+            block.ops[*from..]
+                .iter()
+                .any(|op| module.operation_suspends(function, op))
+        })
+    });
+    if !suspends {
+        return BTreeMap::new();
+    }
+    first
+        .into_iter()
+        .map(|(block, (from, _))| (block, from))
+        .collect()
 }
 
 pub(super) fn slot<'ctx>(
@@ -846,6 +931,29 @@ fn handle_body<'ctx>(
 }
 
 impl<'ctx> FunctionEmitter<'_, 'ctx> {
+    /// Release the value loaded from `source`, which no longer owns it. One of
+    /// a close's last releases is left to the traversal that runs the close.
+    pub(super) fn release_stored(
+        &self,
+        value: BasicValueEnum<'ctx>,
+        source: StorageId,
+        action: DestroyAction,
+    ) -> CodegenResult<()> {
+        let frame = self
+            .frame
+            .as_ref()
+            .filter(|_| self.releasing_last.get() && self.module.releases.is_observable(action));
+        let Some(frame) = frame else {
+            return self.release_loaded(value, self.slot_layout(source)?, action);
+        };
+        let values = self.value_emitter();
+        let owner = scratch(&values, frame, value.get_type(), "release.owner")?;
+        self.builder
+            .build_store(owner, value)
+            .llvm_ctx("transfer owner to the enclosing release")?;
+        leave(&values, frame, owner, &self.storage(source)?.ty, action)
+    }
+
     pub(super) fn release_loaded(
         &self,
         value: BasicValueEnum<'ctx>,

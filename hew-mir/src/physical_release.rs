@@ -113,7 +113,9 @@ impl ReleaseEffects {
                 })
             })
             .collect::<Result<_, PhysicalError>>()?;
-        let mut table = Tables::compute(module, resources);
+        let mut table = Tables::compute(module, resources, &|ty| {
+            semantic.get(ty).is_some_and(|effects| effects.chains)
+        });
         macro_rules! project {
             ($table:ident, $glue:ident, $disposition:ident, $required:expr) => {
                 for (row, glue) in table.$table.iter_mut().zip(&module.$glue) {
@@ -180,15 +182,33 @@ impl ReleaseEffects {
 }
 
 impl Tables {
-    fn compute(module: &PhysicalModule, resource: Vec<Effects>) -> Self {
+    /// A chain of unbounded length that runs user code takes a continuation,
+    /// so that releasing it needs no native stack for each link.
+    fn compute(
+        module: &PhysicalModule,
+        resource: Vec<Effects>,
+        chains: &dyn Fn(&ResolvedTy) -> bool,
+    ) -> Self {
+        let seed = |ty: &ResolvedTy| Effects {
+            semantic: ReleaseProperties::default(),
+            held: Held {
+                suspends: chains(ty),
+                observable: false,
+            },
+        };
+        macro_rules! seeds {
+            ($glue:ident) => {
+                module.$glue.iter().map(|glue| seed(&glue.ty)).collect()
+            };
+        }
         let mut table = Self {
             resource,
-            aggregate: vec![Effects::default(); module.aggregate_glue.len()],
-            variant: vec![Effects::default(); module.variant_glue.len()],
-            vector: vec![Effects::default(); module.vector_glue.len()],
-            map: vec![Effects::default(); module.map_glue.len()],
-            set: vec![Effects::default(); module.set_glue.len()],
-            shared: vec![Effects::default(); module.shared_glue.len()],
+            aggregate: seeds!(aggregate_glue),
+            variant: seeds!(variant_glue),
+            vector: seeds!(vector_glue),
+            map: seeds!(map_glue),
+            set: seeds!(set_glue),
+            shared: seeds!(shared_glue),
         };
         let mut settled = false;
         while !settled {

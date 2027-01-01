@@ -156,7 +156,7 @@ fn moved_releases<'a>(
     let mut callees = BTreeSet::new();
     for input in inputs {
         if input.decision == hew_sir::BoundaryDecision::Move {
-            let (continuation, dependencies) = hew_sir::semantic_release_dependencies(
+            let (continuation, dependencies) = hew_sir::release_continuation(
                 module,
                 types[&input.operand.value],
                 ReleaseDisposition::Whole,
@@ -227,7 +227,7 @@ pub(super) fn semantic_callables(
                 }
                 lifetimes.visit_released_types(function, &types, operation, |ty, release| {
                     let (intrinsic, dependencies) =
-                        hew_sir::semantic_release_dependencies(module, ty, release);
+                        hew_sir::release_continuation(module, ty, release);
                     if intrinsic {
                         resumable.insert(function.callable);
                     }
@@ -262,7 +262,7 @@ pub(super) fn semantic_callables(
                             .iter()
                             .skip(1)
                         {
-                            let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
+                            let (intrinsic, dependencies) = hew_sir::release_continuation(
                                 module,
                                 &param.ty,
                                 ReleaseDisposition::Whole,
@@ -279,11 +279,8 @@ pub(super) fn semantic_callables(
                     }
                 }
                 for ty in actor_release_types(&module.actors, operation) {
-                    let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
-                        module,
-                        ty,
-                        ReleaseDisposition::Whole,
-                    );
+                    let (intrinsic, dependencies) =
+                        hew_sir::release_continuation(module, ty, ReleaseDisposition::Whole);
                     // Actor payload/state cleanup uses the checked continuation
                     // ABI even for a pure close, so a retained fault cannot
                     // unwind through the scheduler's synchronous drop callback.
@@ -330,7 +327,7 @@ pub(super) fn semantic_callables(
                     // A non-parking send can still yield while invoking an
                     // encoder. Its operation never waits for sink capacity.
                     resumable.insert(function.callable);
-                    let (_, dependencies) = hew_sir::semantic_release_dependencies(
+                    let (_, dependencies) = hew_sir::release_continuation(
                         module,
                         types[&inputs[1].operand.value],
                         ReleaseDisposition::Whole,
@@ -399,11 +396,8 @@ pub(super) fn semantic_callables(
                         (None, _) => None,
                     };
                     element.is_some_and(|ty| {
-                        let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
-                            module,
-                            ty,
-                            ReleaseDisposition::Whole,
-                        );
+                        let (intrinsic, dependencies) =
+                            hew_sir::release_continuation(module, ty, ReleaseDisposition::Whole);
                         !intrinsic && dependencies.is_empty()
                     })
                 } =>
@@ -452,11 +446,8 @@ pub(super) fn semantic_callables(
                 }
                 hew_sir::SemTerminator::WireCodec { codec, plan, .. } if !codec.is_serialize() => {
                     plan.visit_types(&mut |ty| {
-                        let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
-                            module,
-                            ty,
-                            ReleaseDisposition::Whole,
-                        );
+                        let (intrinsic, dependencies) =
+                            hew_sir::release_continuation(module, ty, ReleaseDisposition::Whole);
                         if intrinsic {
                             resumable.insert(function.callable);
                         }
@@ -474,7 +465,7 @@ pub(super) fn semantic_callables(
                 }
                 hew_sir::SemTerminator::RtCall { family, args, .. } => {
                     if family.releases_receiver_contents() {
-                        let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
+                        let (intrinsic, dependencies) = hew_sir::release_continuation(
                             module,
                             types[&args[0].operand.value],
                             ReleaseDisposition::Whole,
@@ -596,6 +587,18 @@ pub(super) struct SemanticCallables {
     /// Ordinary callables whose entry polls: those that may recurse without
     /// bound, where polls park the turn's stack.
     pub(super) polled_entries: BTreeSet<CallableId>,
+}
+
+impl PhysicalModule {
+    /// Whether running `operation` in `function` takes a continuation.
+    #[must_use]
+    pub fn operation_suspends(
+        &self,
+        function: &super::PhysicalFunction,
+        operation: &super::PhysicalOp,
+    ) -> bool {
+        operation_suspends(self, function, operation)
+    }
 }
 
 pub(super) fn operation_suspends(

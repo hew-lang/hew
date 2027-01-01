@@ -993,8 +993,8 @@ pub unsafe extern "C" fn hew_release_value_begin(
 /// What is left is released in the order it was left. A release that leaves
 /// anything must also leave whatever has to follow it.
 /// # Safety
-/// `state` is the live invocation of a consuming release, which owns the fresh
-/// optional `cursor`.
+/// `state` is the live invocation of a consuming release, or the one that
+/// called the `close` running now. The caller owns the fresh optional `cursor`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_release_leave(
     state: *const crate::coro_state::HewCoroState,

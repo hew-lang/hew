@@ -282,17 +282,54 @@ pub(super) fn ensure_value_layout<'ctx>(
         CodegenError::FailClosed(format!("managed value has no owning type row: {ty:?}"))
     })?;
     let name = format!("__hew_budget_value_{}", row.id.0);
-    if let Some(global) = llvm.get_global(&name) {
+    ensure_recipe_layout(ctx, target_data, llvm, module, &name, &row.recipe)
+}
+
+/// The descriptor of a value of `ty` that `action` releases. An authored close
+/// releases its receiver through the members' action, where the type's own
+/// descriptor would run the close.
+pub(super) fn ensure_release_layout<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+    llvm: &Module<'ctx>,
+    module: &PhysicalModule,
+    ty: &ResolvedTy,
+    action: DestroyAction,
+) -> CodegenResult<PointerValue<'ctx>> {
+    let row = module.managed_types.get(ty).ok_or_else(|| {
+        CodegenError::FailClosed(format!("managed value has no owning type row: {ty:?}"))
+    })?;
+    if row.recipe.destroy == Some(action) {
+        return ensure_value_layout(ctx, target_data, llvm, module, ty);
+    }
+    let name = format!("__hew_budget_value_{}.{action:?}", row.id.0);
+    let recipe = PhysicalValueRecipe {
+        clone: None,
+        destroy: Some(action),
+        ..row.recipe.clone()
+    };
+    ensure_recipe_layout(ctx, target_data, llvm, module, &name, &recipe)
+}
+
+fn ensure_recipe_layout<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+    llvm: &Module<'ctx>,
+    module: &PhysicalModule,
+    name: &str,
+    recipe: &PhysicalValueRecipe,
+) -> CodegenResult<PointerValue<'ctx>> {
+    if let Some(global) = llvm.get_global(name) {
         return Ok(global.as_pointer_value());
     }
     // Pre-declare before building the descriptor value so recursive suspending
     // release callbacks can refer back to this layout without recursing or
     // leaving an undefined symbol.
     let descriptor_ty = value_descriptor_type(ctx, target_data);
-    let global = llvm.add_global(descriptor_ty, None, &name);
+    let global = llvm.add_global(descriptor_ty, None, name);
     global.set_linkage(Linkage::Internal);
     global.set_constant(true);
-    let value = value_descriptor_value(ctx, target_data, llvm, module, &row.recipe)?;
+    let value = value_descriptor_value(ctx, target_data, llvm, module, recipe)?;
     global.set_initializer(&value);
     Ok(global.as_pointer_value())
 }

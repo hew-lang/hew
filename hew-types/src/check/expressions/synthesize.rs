@@ -445,7 +445,7 @@ impl Checker {
             }
 
             Expr::Array(elems) => self.synthesize_array_literal(elems, span),
-            Expr::ArrayRepeat { value, count } => self.synthesize_array_repeat(value, count, span),
+            Expr::ArrayRepeat { value, count } => self.check_array_repeat(value, count, None, span),
 
             Expr::MapLiteral { entries } => self.synthesize_map_literal(entries, span),
 
@@ -1060,13 +1060,21 @@ impl Checker {
         target
     }
 
-    pub(in crate::check) fn synthesize_array_repeat(
+    /// Type a repeat that builds a `Vec`, whose element type is `expected`
+    /// where the context writes one.
+    pub(in crate::check) fn check_array_repeat(
         &mut self,
         value: &Spanned<Expr>,
         count: &Spanned<Expr>,
+        expected: Option<&Ty>,
         span: &Span,
     ) -> Ty {
-        let elem_ty = self.synthesize(&value.0, &value.1);
+        let elem_ty = if let Some(expected) = expected {
+            self.check_against(&value.0, &value.1, expected);
+            expected.clone()
+        } else {
+            self.synthesize(&value.0, &value.1)
+        };
         let count_ty = self.check_against(&count.0, &count.1, &Ty::I64);
         let resolved_count = self.subst.resolve(&count_ty);
         if !resolved_count.is_integer() && !matches!(resolved_count, Ty::Var(_)) {

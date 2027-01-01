@@ -1,0 +1,18 @@
+[[case]]
+id = "generator-deferred-read-keeps-deadlines"
+intent = "After a deferred try_recv gave way to other work, a deadline still ends the next computing read."
+source = "cases/generator-deferred-read-keeps-deadlines.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+workers = [1]
+
+[case.expected]
+stdout = """
+body
+other
+deferred: 6
+try: Deadline
+end
+"""
+exit = 0

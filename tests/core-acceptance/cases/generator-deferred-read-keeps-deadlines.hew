@@ -1,0 +1,49 @@
+// A deferred `try_recv` lets other work run while its generator computes. What
+// its reader does afterwards still obeys a deadline.
+import std.stream;
+
+gen fn counts() -> i64 {
+    var n = 0;
+    for i in 0..3000000 {
+        n = (n + i) % 1000;
+    }
+    yield 6 + n - n;
+}
+
+gen fn spins() -> i64 {
+    var n = 0;
+    while n >= 0 {
+        n = (n + 1) % 1000;
+    }
+    yield n;
+}
+
+actor Other {
+    receive fn work() {
+        println("other");
+    }
+}
+
+actor Cleaner {
+    receive fn direct(other: Other) {
+        let items = stream.from_generator(counts());
+        mailbox(other).work().expect("sent");
+        {
+            defer println(f"deferred: {items.try_recv() ?? -1}");
+            println("body");
+        };
+        let tried = stream.from_generator(spins());
+        scope within 50ms {
+            println(tried.try_recv() ?? -1);
+        } handle fault {
+            println(f"try: {fault}");
+        };
+    }
+}
+
+fn main() {
+    let other = spawn Other;
+    let cleaner = spawn Cleaner;
+    cleaner.direct(other).expect("cleaned");
+    println("end");
+}

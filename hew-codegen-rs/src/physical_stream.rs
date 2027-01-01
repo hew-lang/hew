@@ -512,6 +512,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .append_basic_block(self.value, "stream.try_next.resumed");
         self.wait_here(wait, TurnWait::Unchanged, resumed)?;
         self.builder.position_at_end(resumed);
+        self.free_handle("hew_coro_state_go_on", wait.state())?;
         // The body observes a cancellation of its reader, so the next ask
         // reports one.
         wait.end(self)?;

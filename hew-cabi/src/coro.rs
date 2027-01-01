@@ -18,6 +18,8 @@ pub struct HewCoroInvocation {
     pub context: *mut c_void,
     pub status: AtomicI32,
     pub private_status: AtomicI32,
+    /// Zero while polls may act. The runtime owns the count; see `DEFERRED_REGION`
+    /// in `hew-runtime/src/coro_state.rs`.
     pub poll_suppression: u32,
     pub lexical_depth: u32,
     pub flags: u8,

@@ -4,7 +4,7 @@ intent = "A generator moves to another actor while a task it forked waits in an 
 source = "cases/generator-moves-while-task-waits.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = """

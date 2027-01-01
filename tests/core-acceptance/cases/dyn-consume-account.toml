@@ -1,0 +1,14 @@
+[[case]]
+id = "dyn-consume-account"
+intent = "A method that consumes a trait object gives the charge of its box back to a memory-limited actor."
+source = "cases/dyn-consume-account.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+4561500
+end
+"""
+exit = 0

@@ -311,6 +311,43 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
 }
 
 impl<'ctx> ModuleEmitter<'ctx, '_> {
+    /// Describe a value whose slot belongs to another frame: only what the
+    /// value holds counts.
+    pub(super) fn managed_contents(
+        &self,
+        name: &str,
+        ty: &ResolvedTy,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        let row = self.module.managed_types.get(ty).ok_or_else(|| {
+            CodegenError::FailClosed(format!("managed type has no owning descriptor: {ty:?}"))
+        })?;
+        let runtime = runtime_managed_visit(ty, &row.shape).ok_or_else(|| {
+            CodegenError::FailClosed("a trait object has no managed visitor".into())
+        })?;
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let callback = self.ctx.i32_type().fn_type(&[pointer.into(); 2], false);
+        let visit = get_or_declare_external(&self.llvm, runtime, callback)?;
+        let descriptor =
+            runtime_abi::managed_value_descriptor::RECORD.llvm_type(self.ctx, self.target_data);
+        let global = self.llvm.add_global(descriptor, None, name);
+        global.set_linkage(Linkage::Internal);
+        global.set_constant(true);
+        global.set_initializer(&runtime_abi::managed_value_descriptor::RECORD.constant(
+            descriptor,
+            &[
+                (
+                    runtime_abi::managed_value_descriptor::SLOT_BYTES,
+                    self.ctx.i64_type().const_zero().into(),
+                ),
+                (
+                    runtime_abi::managed_value_descriptor::VISIT,
+                    visit.as_global_value().as_pointer_value().into(),
+                ),
+            ],
+        ));
+        Ok(global.as_pointer_value())
+    }
+
     pub(super) fn emit_actor_message_managed(
         &self,
         actor: &hew_mir::physical::SemActor,

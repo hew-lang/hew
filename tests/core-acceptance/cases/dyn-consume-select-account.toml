@@ -1,0 +1,14 @@
+[[case]]
+id = "dyn-consume-select-account"
+intent = "A select arm that consumes a shared or an owned trait object keeps the account of a memory-limited actor right, round after round."
+source = "cases/dyn-consume-select-account.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+41 40 countcountcount 41
+ownown 7
+"""
+exit = 0

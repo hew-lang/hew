@@ -1,12 +1,17 @@
-// A program with a background actor looks for its work actor by actor, and its\n// workers never rest. So the end of the task itself has to end the program.
-fn work(pause: duration) {
-    sleep(pause);
+// A program with a background actor looks for its work actor by actor, and
+// its workers never rest. So the end of the task has to end the program.
+import std.stream;
+
+fn work(consume go: stream.Stream<i64>) {
+    let _ = go.recv();
+    go.close();
+    sleep(20ms);
     println("task done");
 }
 
-gen fn source(pause: duration) -> i64 {
+gen fn source(consume go: stream.Stream<i64>) -> i64 {
     scope {
-        fork work(pause);
+        fork work(go);
         yield 1;
         yield 2;
     }
@@ -14,8 +19,8 @@ gen fn source(pause: duration) -> i64 {
 
 actor Holder {
     let values: Generator<i64, ()>;
-    init(pause: duration) {
-        values = source(pause);
+    init(consume go: stream.Stream<i64>) {
+        values = source(go);
     }
     receive fn first() -> i64 {
         values.next().expect("a value")
@@ -32,6 +37,9 @@ actor Spinner {
 fn main() {
     let spinner = spawn Spinner;
     let _ = mailbox(spinner).spin();
-    let holder = spawn Holder { pause: 50ms };
+    let (start, go): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let holder = spawn Holder { go };
     println(holder.first().expect("first"));
+    start.send(1).expect("start");
+    start.close();
 }

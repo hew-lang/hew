@@ -751,6 +751,66 @@ fn an_unwinding_body_does_not_report_its_child_cancellation_as_a_second_failure(
     check_pending_cancellation(true);
 }
 
+/// The body and both children stop because the scope ended, in any order.
+#[test]
+fn a_scope_reports_its_own_ending_once() {
+    use crate::fault::HEW_FAULT_DEADLINE;
+    for reason in [HEW_FAULT_DEADLINE, HEW_FAULT_CANCELLED] {
+        for body_reports in [false, true] {
+            assert_eq!(endings(reason, reason, body_reports), (reason, false));
+        }
+    }
+    // A child whose own deadline passed in a scope that still had time failed.
+    assert_eq!(
+        endings(0, HEW_FAULT_DEADLINE, false),
+        (HEW_FAULT_DEADLINE, true)
+    );
+}
+
+/// End a scope with `reason`, or not at all for 0, while both of its children
+/// end with `child`. Returns the code it reports and whether more follow.
+fn endings(reason: i32, child: i32, body_reports: bool) -> (i32, bool) {
+    let _runtime = TaskRuntime::new();
+    let (readiness, waker) = Readiness::new();
+    let (started, receive) = mpsc::channel();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // SAFETY: this test owns the scope, handles and wait, and drains before closing.
+    unsafe {
+        let scope = hew_checked_scope_new(ptr::null_mut());
+        for _ in 0..2 {
+            let task = spawn(
+                scope,
+                started.clone(),
+                Arc::clone(&gate),
+                Arc::clone(&drops),
+                ResultValue::Failure(child),
+            );
+            hew_task_free(task);
+        }
+        for _ in 0..2 {
+            receive.recv().unwrap();
+        }
+        if reason != 0 {
+            hew_cancel_token_cancel((*scope).cancel_token, reason);
+        }
+        let wait = hew_checked_scope_wait_new(scope, waker.descriptor(), ptr::null());
+        release(&gate);
+        while hew_checked_scope_wait_status(wait) == PENDING {
+            readiness.wait();
+        }
+        let mut fault = if body_reports {
+            crate::fault::hew_fault_new(reason)
+        } else {
+            ptr::null_mut()
+        };
+        let code = hew_checked_scope_wait_join_fault(wait, &raw mut fault);
+        hew_checked_scope_wait_free(wait);
+        hew_checked_scope_close(scope);
+        (code, Box::from_raw(fault).without_primary().is_some())
+    }
+}
+
 fn check_pending_cancellation(failing_body: bool) {
     use crate::internal::types::HEW_TRAP_USER_PANIC;
     let _runtime = TaskRuntime::new();

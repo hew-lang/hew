@@ -1282,7 +1282,16 @@ unsafe fn collect_scope_fault(
     } else {
         std::mem::swap(&mut primary, &mut body);
     }
-    for (_, owner) in failures {
+    // The body and every child acknowledge the scope's own cancellation or
+    // deadline, each in its own time. The first to do so reports it.
+    // SAFETY: the scope is retained by its drain.
+    let ending = unsafe { crate::cancel_token::cancel_token_ending((*wait.scope).cancel_token) };
+    for (_, mut owner) in failures {
+        // SAFETY: the combined owner is live between two children.
+        if unsafe { primary.as_ref() }.is_some_and(|first| ending == Some(first.code())) {
+            // SAFETY: the child transferred this owner to its drain.
+            owner = unsafe { crate::fault::without_marker(owner, (*primary).code()) };
+        }
         // SAFETY: each child transfers a distinct owned fault at most once.
         primary = unsafe { hew_fault_combine(primary, owner) };
     }

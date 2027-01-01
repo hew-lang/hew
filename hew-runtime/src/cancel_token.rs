@@ -619,3 +619,25 @@ pub(crate) unsafe fn cancel_token_reason(token: *mut HewCancellationToken) -> i3
         reason => reason,
     }
 }
+
+/// What ends the work under `token` as a whole: its deadline once that has
+/// passed, even if a failed child cancelled it since, or a plain cancellation.
+///
+/// # Safety
+/// `token` is null or a live token retained through this call.
+pub(crate) unsafe fn cancel_token_ending(token: *mut HewCancellationToken) -> Option<i32> {
+    if token.is_null() {
+        return None;
+    }
+    // SAFETY: the caller retains the token throughout this call.
+    let (expired, reason) =
+        unsafe { (token_deadline(token).expired(), cancel_token_reason(token)) };
+    if expired {
+        return Some(crate::fault::HEW_FAULT_DEADLINE);
+    }
+    matches!(
+        reason,
+        crate::fault::HEW_FAULT_CANCELLED | crate::fault::HEW_FAULT_DEADLINE
+    )
+    .then_some(reason)
+}

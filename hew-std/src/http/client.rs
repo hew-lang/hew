@@ -2621,7 +2621,7 @@ mod tests {
         let lost = (0..20)
             .filter(|_| match ask("POST") {
                 Ok(body) => {
-                    assert_eq!(body, "ok");
+                    assert_eq!(body, b"ok");
                     false
                 }
                 Err(kind) => {

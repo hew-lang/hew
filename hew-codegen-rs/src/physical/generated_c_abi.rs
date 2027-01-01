@@ -957,6 +957,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_release_next", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_release_poll", Some(Abi::Scalar("pppi", "")), Some(Abi::Scalar("pppi", ""))),
     ("hew_release_sync", Some(Abi::Scalar("pv", "u")), Some(Abi::Scalar("pv", "u"))),
+    ("hew_release_unpublished", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_release_value_begin", Some(Abi::Scalar("ppp", "")), Some(Abi::Scalar("ppp", ""))),
     ("hew_reload_start", Some(Abi::Scalar("pv", "")), None),
     ("hew_remote_call_failure", Some(Abi::Scalar("pp", "")), None),

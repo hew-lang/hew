@@ -1,0 +1,23 @@
+[[case]]
+id = "decode-unpublished-account"
+intent = "A decoder charges its value to the actor once, complete: a repeated element and the parts of a wrong document are released outside the actor's account, in every text and binary format."
+source = "cases/decode-unpublished-account.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+order 2 2 1 3
+Duplicate: .words: "same" repeats
+Duplicate: .tags: map repeats
+Type: .count: expected integer, found string
+Type: .parts[1].names[1]: expected string, found integer
+Syntax: line 1, column 125: duplicate key "k"
+Duplicate: .words: "same" repeats
+Duplicate: .words: "same" repeats
+Duplicate: .words: "same" repeats
+Duplicate: .words: "same" repeats
+end
+"""
+exit = 0

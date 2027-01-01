@@ -84,6 +84,15 @@ pub(crate) struct Cleanup {
 }
 
 impl Cleanup {
+    /// The account of the actor's state: the spawner's until the new actor has
+    /// taken the state over.
+    fn holder(&self) -> Option<crate::owned_value_budget::ValueOwner> {
+        let source = self.state_source_owner.lock();
+        source
+            .as_ref()
+            .map_or_else(|| self.value_owner.clone(), Clone::clone)
+    }
+
     pub(crate) fn set_state_release(&self, callback: Option<HewValueReleaseStart>) {
         self.state_release.store(
             callback.map_or(ptr::null_mut(), |f| f as *mut c_void),
@@ -388,12 +397,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                 if start.is_null() {
                     if let Some(drop) = actor.state_drop_fn {
                         // SAFETY: this cleanup owns the exact initialized state.
-                        let owner = cleanup
-                            .state_source_owner
-                            .lock()
-                            .as_ref()
-                            .cloned()
-                            .unwrap_or_else(|| cleanup.value_owner.clone());
+                        let owner = cleanup.holder();
                         // SAFETY: this cleanup owns the initialized state until drop returns.
                         crate::owned_value_budget::with_value_owner(&owner, || unsafe {
                             drop(actor.state);
@@ -407,12 +411,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                     let cursor = unsafe {
                         HewReleaseCursor::payload(actor.state, actor.state_size, start, false)
                     };
-                    let owner = cleanup
-                        .state_source_owner
-                        .lock()
-                        .as_ref()
-                        .cloned()
-                        .unwrap_or_else(|| cleanup.value_owner.clone());
+                    let owner = cleanup.holder();
                     work.driver = Some(ReleaseDriver::with_value_owner(cursor, owner));
                     continue;
                 }
@@ -432,7 +431,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
         // SAFETY: terminal ownership follows turn and scoped-task quiescence.
         if let Some(cursor) = unsafe { cleanup.rc.sweep() } {
             work.releasing = Releasing::Rc;
-            work.driver = Some(ReleaseDriver::new(cursor));
+            work.driver = Some(ReleaseDriver::with_value_owner(cursor, cleanup.holder()));
             continue;
         }
         break;

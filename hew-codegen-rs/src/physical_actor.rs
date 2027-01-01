@@ -901,7 +901,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .build_store(fault_slot, raised)
             .llvm_ctx("retain the unhandled failure")?;
         if release_text {
-            let release = external_drop(self.ctx, &self.llvm, "hew_string_drop")?;
+            let release = external_drop(self.ctx, &self.llvm, "hew_string_drop_managed")?;
             builder
                 .build_call(release, &[text.into()], "")
                 .llvm_ctx("release the rendered failure")?;

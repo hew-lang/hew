@@ -1311,6 +1311,7 @@ non-declarable = [
   "hew_release_next",
   "hew_release_poll",
   "hew_release_sync",
+  "hew_release_unpublished",
   "hew_release_value_begin",
   "hew_reload_start",
   "hew_remote_call_failure",

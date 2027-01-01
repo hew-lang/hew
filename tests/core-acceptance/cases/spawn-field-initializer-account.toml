@@ -1,0 +1,23 @@
+[[case]]
+id = "spawn-field-initializer-account"
+intent = "Rc cycles that the initializers of an actor's fields leave behind are released in the account that holds them, whether the starter, the new actor or both have a limit."
+source = "cases/spawn-field-initializer-account.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+6
+close a field left this
+close init left this
+close a message left this
+6
+close a field left that
+6
+close a field left this
+close init left this
+close a message left this
+end
+"""
+exit = 0

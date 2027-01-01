@@ -5649,6 +5649,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "\"wasm32-wasip1\": \"fn hew_release_sync( *mut HewReleaseCursor)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_release_unpublished",
+     "{\"native\": \"fn hew_release_unpublished( *mut HewReleaseCursor, ) -> "
+     "*mut HewReleaseCursor\", \"wasm32-wasip1\": \"fn "
+     "hew_release_unpublished( *mut HewReleaseCursor, ) -> *mut "
+     "HewReleaseCursor\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_release_value_begin",
      "{\"native\": \"fn hew_release_value_begin( *const c_void, *const "
      "HewValueLayout, ) -> *mut HewReleaseCursor\", \"wasm32-wasip1\": \"fn "

@@ -16928,6 +16928,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_release_unpublished( *mut HewReleaseCursor, ) -> *mut HewReleaseCursor",
+        "wasm32-wasip1": "fn hew_release_unpublished( *mut HewReleaseCursor, ) -> *mut HewReleaseCursor"
+      },
+      "symbol": "hew_release_unpublished"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_release_value_begin( *const c_void, *const HewValueLayout, ) -> *mut HewReleaseCursor",
         "wasm32-wasip1": "fn hew_release_value_begin( *const c_void, *const HewValueLayout, ) -> *mut HewReleaseCursor"
       },

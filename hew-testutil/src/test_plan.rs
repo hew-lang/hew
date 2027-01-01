@@ -130,7 +130,8 @@ const TOOLS: Group = Group {
 const SERVICES: Group = Group {
     programs: "package(hew-live) | binary(live_reload) | binary(wasi_run_e2e)",
     modules: "distributed_two_process_e2e|cluster_scale_e2e|work_share_e2e|transport_reads\
-     |server_end_e2e|shutdown_drain_e2e|closed_worker|native_tcp_e2e|stdin_wait_e2e|watch_saves",
+     |server_end_e2e|shutdown_drain_e2e|every_wait_e2e|closed_worker|native_tcp_e2e\
+     |stdin_wait_e2e|watch_saves",
 };
 /// Tests of what the compiler accepts, reports and lowers to.
 const COMPILER_STAGES: Group = Group {

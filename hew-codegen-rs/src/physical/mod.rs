@@ -376,6 +376,10 @@ struct FunctionEmitter<'a, 'ctx> {
     /// A loop chunk runs outside its coroutine frame but charges managed
     /// storage to the same invocation, which the caller passes in.
     chunk_invocation: Option<PointerValue<'ctx>>,
+    /// [`release::last_releases`] of this body.
+    last_releases: BTreeMap<BlockId, usize>,
+    /// Whether the operation being emitted is one of them.
+    releasing_last: std::cell::Cell<bool>,
     /// [`value_emitter::has_authored_clone`] of `module`.
     authored_clone: bool,
     task_scopes: BTreeMap<hew_mir::physical::TaskScopeId, PointerValue<'ctx>>,

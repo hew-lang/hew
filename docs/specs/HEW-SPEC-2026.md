@@ -4311,10 +4311,12 @@ order:
 
 The last strong owner of an `Rc` releases its payload in that owner's place in
 this order. Everything a `close` body drops is released before that body
-goes on. Because this order is observable, releasing values nested in one another
-may use stack for each level whose release runs a `close`. Vectors, maps, sets,
-`indirect enum` nodes, `Rc` payloads, `dyn` values and closures that run none
-may nest to any depth.
+goes on. What the body still owns when it ends is released next, in the same
+order. Records, enums, vectors, maps, sets, `Rc` payloads, `dyn` values and
+closures may nest to any depth, whether or not their release runs a `close`:
+releasing them takes no stack for each level. A `close` that drops or closes a
+nested value of its own kind before its body ends recurses like any other
+function, and uses stack for each level.
 
 A temporary that a statement creates without naming it, such as the value
 of `issue(1)` in `let n = issue(1).id;`, ends with that statement in every
@@ -8669,6 +8671,10 @@ returned and no work remains. While work remains, everything keeps running as
 it did before `main` returned: periodic handlers tick, listeners accept and
 supervisors restart children within their budgets. A restart under way when
 `main` returns finishes, and a stop held behind it then applies (§5.3).
+A restart is under way once the supervisor has the end that leads to it. Until
+then an ordinary child that ends is work, and a `#[background]` child is not,
+even if the restart would take other children (§5.3). While it waits out a delay,
+it is work only for the ordinary children that are already down.
 
 - An actor parked in `accept`, `recv`, `io.read_line` or on
   `os.shutdown_signal()` holds the program open with no limit. That is a
@@ -8814,7 +8820,8 @@ A request moves the program through three phases.
 
 When only shutdown observers remain after `main` returns, Close wakes them
 and Finish runs their continuations. A program with no work or observers
-goes straight to Stop.
+goes through Close to Stop, so a stop hook that waits for the shutdown
+returns at once.
 
 **Cut.** When a `within` deadline arrives with work remaining, the remaining
 work is cut. Each busy actor gets `terminate` semantics: its turn is cancelled
@@ -8917,10 +8924,10 @@ work. A `main` parked on this wait is still live: a daemon may wait this way
 until a handler or termination signal requests shutdown. This also applies
 while `main` is joining its own observer tasks before returning.
 
-A request made by `shutdown`, or by a signal with no subscriber, also ends
-every `os.shutdown_signal()` stream: a parked receive returns `None`, and a
-later receive returns `None` at once, because the request it waits for has
-been made. A `main` that ends with `let _ = os.shutdown_signal().recv();`
+Close also ends every `os.shutdown_signal()` stream, whether `shutdown`, a
+signal with no subscriber or the end of all work led to it: a parked receive
+returns `None`, and a later receive returns `None` at once, because the end it
+waits for has come. A `main` that ends with `let _ = os.shutdown_signal().recv();`
 therefore returns when a handler calls `shutdown`.
 
 A plain session read can hold the program open until its peer sends data or

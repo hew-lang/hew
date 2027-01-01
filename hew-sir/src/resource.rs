@@ -4,7 +4,7 @@ use hew_types::ffi_contracts::{
     extern_owned_resource_result, extern_ownership_contract, ExternParamOwnership,
 };
 use hew_types::{CloneKind, ResolvedTy, RuntimeCallFamily, TypeFacts, ValueClass};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One exact release authority transported from the checked source boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,6 +352,10 @@ impl ReleaseProperties {
 pub struct TypeReleaseEffects {
     pub whole: ReleaseProperties,
     pub members: ReleaseProperties,
+    /// Releasing a value runs user code and can reach another value of this
+    /// type, so a chain of them has no bound. It is released through
+    /// continuations, which take the same native stack at any length.
+    pub chains: bool,
 }
 
 impl ResourceRelease {
@@ -474,6 +478,13 @@ impl crate::SemModule {
             whole.insert(ty.clone(), properties);
             properties
         };
+        let cyclic = release_cycles(self.type_facts.keys().map(|key| &key.0), |ty| {
+            let mut children = Vec::new();
+            extend_release_children(ty, &mut children, |ty, children| {
+                children.extend(fields.get(ty).into_iter().flatten().map(|&ty| ty.clone()));
+            });
+            children
+        });
         self.type_facts
             .keys()
             .map(|key| {
@@ -492,10 +503,87 @@ impl crate::SemModule {
                 } else {
                     whole
                 };
-                (ty.clone(), TypeReleaseEffects { whole, members })
+                let chains = whole.runs_user_code && cyclic.contains(ty);
+                (
+                    ty.clone(),
+                    TypeReleaseEffects {
+                        whole,
+                        members,
+                        chains,
+                    },
+                )
             })
             .collect()
     }
+}
+
+/// The types whose release can reach another value of the same type: the
+/// members of every cycle among `roots` and what they own.
+fn release_cycles<'a>(
+    roots: impl Iterator<Item = &'a ResolvedTy>,
+    children: impl Fn(&ResolvedTy) -> Vec<ResolvedTy>,
+) -> BTreeSet<ResolvedTy> {
+    /// A type on the path of the walk.
+    struct Entered {
+        ty: ResolvedTy,
+        children: Vec<ResolvedTy>,
+        /// The earliest entry of `open` a walk from this type reaches.
+        reaches: usize,
+        at: usize,
+    }
+    let mut cyclic = BTreeSet::new();
+    // Each type's position in `open`, or none once its component is complete.
+    let mut seen = BTreeMap::<ResolvedTy, Option<usize>>::new();
+    let mut open = Vec::new();
+    let mut path = Vec::<Entered>::new();
+    for root in roots {
+        let mut next = (!seen.contains_key(root)).then(|| root.clone());
+        loop {
+            if let Some(ty) = next.take() {
+                let at = open.len();
+                seen.insert(ty.clone(), Some(at));
+                open.push(ty.clone());
+                path.push(Entered {
+                    children: children(&ty),
+                    ty,
+                    reaches: at,
+                    at,
+                });
+            }
+            let Some(entered) = path.last_mut() else {
+                break;
+            };
+            if let Some(child) = entered.children.pop() {
+                match seen.get(&child) {
+                    None => next = Some(child),
+                    Some(Some(at)) => {
+                        entered.reaches = entered.reaches.min(*at);
+                        if child == entered.ty {
+                            cyclic.insert(child);
+                        }
+                    }
+                    Some(None) => {}
+                }
+                continue;
+            }
+            let (at, reaches) = (entered.at, entered.reaches);
+            path.pop();
+            if reaches == at {
+                let component = open.split_off(at);
+                let several = component.len() > 1;
+                for ty in component {
+                    if several {
+                        cyclic.insert(ty.clone());
+                    }
+                    seen.insert(ty, None);
+                }
+            }
+            if let Some(parent) = path.last_mut() {
+                parent.reaches = parent.reaches.min(reaches);
+            }
+        }
+    }
+    cyclic
 }
 
 fn extend_release_children(
@@ -794,8 +882,37 @@ pub fn semantic_release_dependencies(
     module: &impl ReleaseGraph,
     ty: &ResolvedTy,
     disposition: crate::ReleaseDisposition,
-) -> (bool, std::collections::BTreeSet<crate::CallableId>) {
-    use std::collections::BTreeSet;
+) -> (bool, BTreeSet<crate::CallableId>) {
+    walk_release(module, ty, disposition, |_| {})
+}
+
+/// Whether releasing this value takes a continuation by itself, and the closes
+/// it calls. Beyond what [`semantic_release_dependencies`] says may wait, this
+/// covers chains of unbounded length, which never wait by themselves.
+#[must_use]
+pub fn release_continuation(
+    module: &crate::SemModule,
+    ty: &ResolvedTy,
+    disposition: crate::ReleaseDisposition,
+) -> (bool, BTreeSet<crate::CallableId>) {
+    let mut chains = false;
+    let (intrinsic, callees) = walk_release(module, ty, disposition, |ty| {
+        chains |= module
+            .release_effects
+            .get(ty)
+            .is_some_and(|effects| effects.chains);
+    });
+    (intrinsic || chains, callees)
+}
+
+/// `visit` sees every type the release takes apart itself. A resource is left
+/// to its close.
+fn walk_release(
+    module: &impl ReleaseGraph,
+    ty: &ResolvedTy,
+    disposition: crate::ReleaseDisposition,
+    mut visit: impl FnMut(&ResolvedTy),
+) -> (bool, BTreeSet<crate::CallableId>) {
     let mut pending = Vec::new();
     match disposition {
         crate::ReleaseDisposition::Whole => pending.push(ty.clone()),
@@ -820,6 +937,7 @@ pub fn semantic_release_dependencies(
             }
             continue;
         }
+        visit(&ty);
         match &ty {
             ResolvedTy::GenericCallable { .. }
             | ResolvedTy::Function { .. }

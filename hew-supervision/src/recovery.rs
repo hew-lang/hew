@@ -787,6 +787,7 @@ impl Forest {
                     role,
                     occupant: None,
                     late,
+                    background: self.is_background(node, role),
                     owner: self.recoveries.contains(id).then_some(id),
                 },
             );

@@ -10,7 +10,7 @@ use std::sync::atomic::{fence, Ordering};
 use std::sync::Arc;
 
 use super::lifecycle;
-use super::tree::{token_of, Report, Tree};
+use super::tree::{token_of, Report, Tree, UnderWay};
 use crate::actor_native::EndCause;
 use crate::exit_status::{FaultRecord, FaultRuling};
 use crate::lifetime::live_actors::{pin_actor, ActorPin};
@@ -22,7 +22,7 @@ enum Step {
     /// Everything an event led to is under way, so whatever waits for the
     /// tree can look again: a start in a cancelled construction then finds
     /// the cancellation, not what the event left it to join.
-    Changed,
+    Changed(UnderWay),
 }
 
 #[derive(Default)]
@@ -45,13 +45,13 @@ impl Drop for Running {
 }
 
 /// Carry out `commands`, after whatever this thread is already carrying out.
-pub(super) fn carry_out(tree: &Arc<Tree>, commands: Vec<Command>) {
+pub(super) fn carry_out(tree: &Arc<Tree>, commands: Vec<Command>, under_way: UnderWay) {
     let running = QUEUE.with_borrow_mut(|queue| {
         queue.steps.extend(
             commands
                 .into_iter()
                 .map(Step::Command)
-                .chain([Step::Changed])
+                .chain([Step::Changed(under_way)])
                 .map(|step| (Arc::clone(tree), step)),
         );
         std::mem::replace(&mut queue.running, true)
@@ -70,7 +70,11 @@ pub(super) fn drain() -> bool {
     while let Some((tree, step)) = QUEUE.with_borrow_mut(|queue| queue.steps.pop_front()) {
         match step {
             Step::Command(command) => execute(&tree, &command),
-            Step::Changed => tree.changed(),
+            Step::Changed(under_way) => {
+                // Whatever looks again must not find these under way.
+                drop(under_way);
+                tree.changed();
+            }
         }
         any = true;
     }
@@ -208,13 +212,18 @@ fn execute(tree: &Arc<Tree>, command: &Command) {
             delay,
         } => {
             tree.write_reports();
+            #[cfg(test)]
+            super::order_hooks::hit(
+                super::order_hooks::Point::DelayArming,
+                token_of(node.0).as_usize(),
+            );
             tree.arm(node, arming, delay);
         }
         Command::Disarm { arming } => tree.disarm(arming),
         Command::Declined { fault } => {
             crate::exit_status::report_declined_fault(FaultRecord::from_raw(fault.0.get()));
         }
-        Command::Settle { fault, outcome } => crate::exit_status::settle_supervised_fault(
+        Command::Settle { fault, outcome, .. } => crate::exit_status::settle_supervised_fault(
             FaultRecord::from_raw(fault.0.get()),
             match outcome {
                 Outcome::Recovered => FaultRuling::Handled,

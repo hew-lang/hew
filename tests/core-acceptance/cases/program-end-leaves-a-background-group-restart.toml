@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-leaves-a-background-group-restart"
+intent = "A group restart that takes background children alone holds no program open."
+source = "cases/program-end-leaves-a-background-group-restart.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "main is done\n"
+exit = 0
+reports = ""

@@ -1,0 +1,17 @@
+[[case]]
+id = "close-chain-cut"
+intent = "An actor stopped or terminated in the middle of releasing a chain closes every link, in order, and a deadline that passes there cuts nothing either."
+source = "cases/close-chain-cut.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads"]
+
+[case.expected]
+stdout = """
+750 500 250 0 released hook | Ok(1), stopped in a turn
+750 500 250 0 released | terminated in a turn
+hook 750 500 250 0 | terminated while releasing its state
+750 500 250 0 | terminated with a chain in its state
+750 500 250 0 | deadline passed
+"""
+exit = 0

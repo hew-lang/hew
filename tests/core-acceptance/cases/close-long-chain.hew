@@ -1,0 +1,180 @@
+// Releasing a chain of values that run a `close` takes no stack for each link,
+// whichever owner leads from one link to the next.
+
+const LENGTH: i64 = 100000;
+
+trait Linked {
+    fn id(self) -> i64;
+}
+
+/// Reports the two ends of the chain it is part of.
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        report(self.id);
+    }
+}
+
+fn report(id: i64) {
+    if id == 0 || id == LENGTH - 1 {
+        print(f"{id} ");
+    }
+}
+
+#[resource]
+type Shared {
+    id: i64;
+    next: Option<Rc<Shared>>;
+}
+
+impl Shared {
+    fn close(consume self) {
+        report(self.id);
+    }
+}
+
+/// Never reads its receiver.
+#[resource]
+type Unread {
+    ticket: Ticket;
+    next: Rc<Option<Unread>>;
+}
+
+impl Unread {
+    fn close(consume self) {}
+}
+
+#[resource]
+type Listed {
+    id: i64;
+    next: Vec<Listed>;
+}
+
+impl Listed {
+    fn close(consume self) {
+        report(self.id);
+    }
+}
+
+#[resource]
+type Erased {
+    id: i64;
+    next: Option<dyn Linked>;
+}
+
+impl Erased {
+    fn close(consume self) {
+        report(self.id);
+    }
+}
+
+impl Linked for Erased {
+    fn id(self) -> i64 {
+        self.id
+    }
+}
+
+// The rest have no `close` of their own and hold a ticket.
+
+type Record {
+    ticket: Ticket;
+    next: Option<Rc<Record>>;
+}
+
+type Row {
+    next: Vec<Row>;
+    ticket: Ticket;
+}
+
+type Entry {
+    ticket: Ticket;
+    next: HashMap<i64, Entry>;
+}
+
+indirect enum Node {
+    End;
+    Link(Ticket, Node);
+}
+
+fn shared() {
+    var next: Option<Rc<Shared>> = .None;
+    for id in 0..LENGTH {
+        next = .Some(Rc.new(Shared { id: id, next: next }));
+    }
+}
+
+fn unread() {
+    let end: Option<Unread> = .None;
+    var next = Rc.new(end);
+    for id in 0..LENGTH {
+        let link: Option<Unread> = .Some(Unread { ticket: Ticket { id: id }, next: next });
+        next = Rc.new(link);
+    }
+}
+
+fn listed() {
+    var next: Vec<Listed> = [];
+    for id in 0..LENGTH {
+        next = [Listed { id: id, next: next }];
+    }
+}
+
+fn erased() {
+    var next: Option<dyn Linked> = .None;
+    for id in 0..LENGTH {
+        next = .Some(Erased { id: id, next: next });
+    }
+}
+
+fn records() {
+    var next: Option<Rc<Record>> = .None;
+    for id in 0..LENGTH {
+        next = .Some(Rc.new(Record { ticket: Ticket { id: id }, next: next }));
+    }
+}
+
+fn rows() {
+    var next: Vec<Row> = [];
+    for id in 0..LENGTH {
+        next = [Row { next: next, ticket: Ticket { id: id } }];
+    }
+}
+
+fn entries() {
+    var next: HashMap<i64, Entry> = HashMap.new();
+    for id in 0..LENGTH {
+        var outer: HashMap<i64, Entry> = HashMap.new();
+        outer.insert(id, Entry { ticket: Ticket { id: id }, next: next });
+        next = outer;
+    }
+}
+
+fn nodes() {
+    var node = Node.End;
+    for id in 0..LENGTH {
+        node = Node.Link(Ticket { id: id }, node);
+    }
+}
+
+fn main() {
+    shared();
+    println("shared");
+    unread();
+    println("unread");
+    listed();
+    println("listed");
+    erased();
+    println("erased");
+    records();
+    println("records");
+    rows();
+    println("rows");
+    entries();
+    println("entries");
+    nodes();
+    println("nodes");
+}

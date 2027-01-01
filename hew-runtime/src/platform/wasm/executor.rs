@@ -261,7 +261,6 @@ pub(crate) fn program_work_remains() -> bool {
         || stopping();
     any && (!crate::actor_names::has_background()
         || stopping()
-        || crate::supervisor::roots::has_pending_guest_transition()
         || crate::program_end::foreground_work_remains())
 }
 

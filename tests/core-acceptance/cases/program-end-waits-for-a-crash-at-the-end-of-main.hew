@@ -1,0 +1,33 @@
+// A child crashes just before `main` returns. The program waits for its restart,
+// also in a program with a `#[background]` actor, which looks for its work actor
+// by actor (HEW-SPEC-2026 §5.9.1).
+import std.restart;
+
+#[background]
+actor Ticker {
+    receive fn tick() {}
+}
+
+actor Idle {
+    receive fn tick() {}
+}
+
+actor Worker {
+    #[on(start)]
+    fn begin() {
+        println("started");
+    }
+    receive fn crash() {
+        panic("worker");
+    }
+}
+
+supervisor App {
+    child worker: Worker backoff: restart.exponential(initial: 50ms);
+}
+
+fn main() {
+    let app = spawn App;
+    let _idle = spawn Idle;
+    let _ = app.worker.crash();
+}

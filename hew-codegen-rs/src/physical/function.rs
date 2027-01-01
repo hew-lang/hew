@@ -311,11 +311,27 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             stack_scopes: std::cell::RefCell::new(BTreeMap::new()),
             fault_drains: std::cell::RefCell::new(BTreeMap::new()),
             chunk_invocation: None,
+            last_releases: release::last_releases(module.module, function),
+            releasing_last: std::cell::Cell::new(false),
             authored_clone: module.authored_clone,
             task_scopes,
             #[cfg(feature = "llvm")]
             debug,
         })
+    }
+
+    fn emit_op_at(
+        &self,
+        block: BlockId,
+        index: usize,
+        operation: &PhysicalOp,
+    ) -> CodegenResult<()> {
+        self.releasing_last.set(
+            self.last_releases
+                .get(&block)
+                .is_some_and(|first| index >= *first),
+        );
+        self.emit_op(operation)
     }
 
     fn emit_coverage(&self, block: &PhysicalBlock) -> CodegenResult<()> {
@@ -1351,7 +1367,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         };
         let value = self.load(source, "destroy.source")?;
         self.clear_owned(source)?;
-        self.release_loaded(value, self.slot_layout(source)?, action)?;
+        self.release_stored(value, source, action)?;
         if let Some(next) = next {
             self.builder
                 .build_unconditional_branch(next)
@@ -1405,8 +1421,9 @@ impl FunctionEmitter<'_, '_> {
         };
         for (index, operation) in block.ops.iter().enumerate() {
             locate(index);
-            self.emit_op(operation)?;
+            self.emit_op_at(block.id, index, operation)?;
         }
+        self.releasing_last.set(false);
         locate(block.ops.len());
         Ok(())
     }
@@ -1432,12 +1449,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.emit_coverage(block)?;
         for (index, operation) in block.ops.iter().enumerate() {
             self.locate(block.id, index);
-            self.emit_op(operation)?;
+            self.emit_op_at(block.id, index, operation)?;
             self.debug_changes(block.id, index);
             if leading_binding == Some(index) {
                 self.open_first_line(block);
             }
         }
+        self.releasing_last.set(false);
         self.locate_terminator(block);
         Ok(())
     }

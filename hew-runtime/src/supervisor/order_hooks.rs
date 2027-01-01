@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use crate::util::MutexExt;
 
 /// Where a thread can be held. `who` is the supervisor's address, the
-/// actor's id at [`Point::ActorEnd`], [`Point::RoleObserved`] and
-/// [`Point::TurnOver`], or the supervisor's token at
+/// actor's id at [`Point::TurnCrashed`], [`Point::ActorEnd`],
+/// [`Point::RoleObserved`] and [`Point::TurnOver`], or the supervisor's token at
 /// [`Point::RestartDecided`], [`Point::DelayArming`],
 /// [`Point::GiveUpDecided`] and [`Point::RoleRead`], or the observer's
 /// reference at [`Point::RemoteObserved`].
@@ -20,6 +20,11 @@ use crate::util::MutexExt;
 pub(crate) enum Point {
     /// A restart of this supervisor is about to build a replacement.
     Constructing,
+    /// A replacement is in its role in this supervisor, which has yet to let it
+    /// run.
+    Replaced,
+    /// This actor's turn crashed, and its worker has yet to tell anyone.
+    TurnCrashed,
     /// This actor's cleanup is over and its end is about to be published.
     ActorEnd,
     /// A set member's `init` returned; its start is about to ask for

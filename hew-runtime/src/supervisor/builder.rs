@@ -332,6 +332,11 @@ fn finish(
                 role,
                 built: Built::Up(occupant),
             });
+            #[cfg(test)]
+            super::order_hooks::hit(
+                super::order_hooks::Point::Replaced,
+                ptr::from_ref(sup) as usize,
+            );
             invocation.release_member();
             orders.carry_out();
         }

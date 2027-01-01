@@ -2284,8 +2284,13 @@ fn foreground_work(exclude_periodic: bool) -> bool {
             .any(|live| {
                 crate::lifetime::live_actors::pin_incarnation(live).is_some_and(|pin| {
                     let actor = pin.actor();
-                    let Some(work) = describe(actor, None) else {
-                        return !actor.is_background() && is_winding_up(actor);
+                    let work = describe(actor, None);
+                    // Read after the turn, which can become the end meanwhile.
+                    if !actor.is_background() && is_winding_up(actor) {
+                        return true;
+                    }
+                    let Some(work) = work else {
+                        return false;
                     };
                     if !exclude_periodic
                         || work.timer_pending
@@ -2316,12 +2321,18 @@ fn foreground_work(exclude_periodic: bool) -> bool {
     held || moves() != opening
 }
 
-/// Whether `actor` crashed or stopped and its end is yet to be published. Its
-/// worker still has the cleanup to run and the observers and the supervisor to
-/// tell, though no turn of its own is left.
+/// Whether `actor` crashed or stopped and its end is yet to be published: from
+/// the moment its turn fails. Its worker still has the cleanup to run and the
+/// observers and the supervisor to tell, though no turn of its own is left.
 fn is_winding_up(actor: &crate::actor::HewActor) -> bool {
     let state = actor.actor_state.load(Ordering::Acquire);
-    (state == HewActorState::Crashed as i32 || state == HewActorState::Stopped as i32)
+    [
+        HewActorState::Crashing,
+        HewActorState::Crashed,
+        HewActorState::Stopped,
+    ]
+    .iter()
+    .any(|ending| state == *ending as i32)
         && actor
             .native_completion()
             .is_some_and(|completion| !completion.is_settled())

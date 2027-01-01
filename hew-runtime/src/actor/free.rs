@@ -2547,6 +2547,12 @@ fn publish_crash_fault_record(actor: &HewActor, terminal: i32, error_code: i32) 
 ///
 /// `actor` is live and owned by the calling crash frame.
 pub(crate) unsafe fn publish_supervised_crash_ruling(actor: *mut HewActor) {
+    #[cfg(test)]
+    crate::supervisor::order_hooks::hit(
+        crate::supervisor::order_hooks::Point::TurnCrashed,
+        // SAFETY: forwarded from this function's contract.
+        usize::try_from(unsafe { (*actor).id }).expect("an actor id fits"),
+    );
     // SAFETY: forwarded from this function's contract.
     if let Some(seat) = unsafe { &*actor }
         .native_completion()

@@ -102,8 +102,15 @@ impl Call {
             },
         );
         graph.calls.insert(id, pending.clone());
+        let wake = if graph.holds.is_empty() {
+            None
+        } else {
+            graph.claim_cycle(false)
+        };
         drop(graph);
-        report_cycle(false);
+        if let Some(wake) = wake {
+            wake.wake();
+        }
         Self(ManuallyDrop::new(pending))
     }
 
@@ -114,7 +121,7 @@ impl Call {
 
 impl Drop for Call {
     fn drop(&mut self) {
-        let listed = observers().calls.remove(&self.0.id);
+        let listed = observers().calls.remove(self.0.id);
         drop(listed);
         // SAFETY: this is the only take, and the field is not used again.
         let pending = unsafe { ManuallyDrop::take(&mut self.0) };

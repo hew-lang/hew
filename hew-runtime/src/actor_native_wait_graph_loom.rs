@@ -681,3 +681,128 @@ fn loom_a_late_wake_of_a_finished_wait_keeps_the_next_wait_counted() {
         );
     });
 }
+
+/// Transitioning a wait slot from an inline single edge to a multi-edge
+/// `select` (overflowing into `extra`) and back to an inline single edge under
+/// concurrent reads never exposes a torn target set.
+#[test]
+fn loom_inline_single_edge_to_multi_edge_select_and_back() {
+    model(|| {
+        let slot = Arc::new(WaitSlot::default());
+        let first = slot.install_prepared(&on(actor(10)));
+        assert!(slot.try_mark_pending(first));
+        let owner = slot.clone();
+        let writer = loom::thread::spawn(move || {
+            let extra = [actor(20), actor(30)];
+            let select = Wait {
+                primary: Some(actor(10)),
+                extra: &extra,
+                ..Wait::default()
+            };
+            let multi = owner.install_prepared(&select);
+            assert!(owner.try_mark_pending(multi));
+            assert!(owner.retire(multi));
+            let single = owner.install_prepared(&on(actor(40)));
+            assert!(owner.try_mark_pending(single));
+            (multi, single)
+        });
+        let read = slot.snapshot_if_pending();
+        let (multi, single) = writer.join().unwrap();
+        if let Some(node) = read {
+            let targets = node.targets();
+            if node.seq == first {
+                assert_eq!(targets, [actor(10)], "torn initial single edge");
+            } else if node.seq == multi {
+                assert_eq!(
+                    targets,
+                    [actor(10), actor(20), actor(30)],
+                    "torn multi-edge select"
+                );
+            } else {
+                assert_eq!(node.seq, single);
+                assert_eq!(targets, [actor(40)], "torn returned single edge");
+            }
+        }
+    });
+}
+
+/// A two-actor cycle stays on the inline single-edge walk, while a multi-edge
+/// `select` overflows to the set and still closes only when every alternative
+/// waits inside the cycle.
+#[test]
+fn loom_inline_single_edge_and_multi_edge_set_overflow_in_cycle_walk() {
+    model(|| {
+        let (a, b, c) = (actor(10), actor(20), actor(30));
+        let graph = Arc::new(Graph::new(&[10, 20, 30]));
+        let extra = [c];
+        let a_waits = Wait {
+            primary: Some(b),
+            extra: &extra,
+            ..Wait::default()
+        };
+        assert!(graph.park_handler(a, &a_waits));
+        let b_closes = {
+            let graph = graph.clone();
+            loom::thread::spawn(move || {
+                graph.park_handler(b, &on(a)) && graph.claims(b, &Continuation::Handler(b))
+            })
+        };
+        let c_closes = {
+            let graph = graph.clone();
+            loom::thread::spawn(move || {
+                graph.park_handler(c, &on(a)) && graph.claims(c, &Continuation::Handler(c))
+            })
+        };
+        let claims = usize::from(b_closes.join().unwrap()) + usize::from(c_closes.join().unwrap());
+        assert_eq!(claims, 1, "multi-edge select cycle must be claimed once");
+    });
+}
+
+/// A handler stackful wait without a per-edge waker in `WaitSlot::extra` is
+/// woken by `TurnRecord::wake_for_cycle_report` whether the report arrives
+/// before or after `mark_waiting(Some(signal))`.
+#[test]
+fn loom_cycle_report_wakes_stackful_handler_before_or_after_park() {
+    struct HandlerWaitRecord {
+        waiting: Mutex<Option<Arc<AtomicBool>>>,
+        cycle_wake_pending: loom::sync::atomic::AtomicBool,
+    }
+    model(|| {
+        let record = Arc::new(HandlerWaitRecord {
+            waiting: Mutex::new(None),
+            cycle_wake_pending: loom::sync::atomic::AtomicBool::new(false),
+        });
+        let signal = Arc::new(AtomicBool::new(false));
+        let reporter = {
+            let record = record.clone();
+            loom::thread::spawn(move || {
+                let target = {
+                    let waiting = record.waiting.lock().unwrap();
+                    if let Some(sig) = waiting.as_ref() {
+                        Some(sig.clone())
+                    } else {
+                        record.cycle_wake_pending.store(true, Ordering::Release);
+                        None
+                    }
+                };
+                if let Some(sig) = target {
+                    sig.store(true, Ordering::Release);
+                }
+            })
+        };
+        let wake_now = {
+            let mut waiting = record.waiting.lock().unwrap();
+            let pending = record.cycle_wake_pending.swap(false, Ordering::AcqRel);
+            *waiting = Some(signal.clone());
+            pending
+        };
+        if wake_now {
+            signal.store(true, Ordering::Release);
+        }
+        reporter.join().unwrap();
+        assert!(
+            signal.load(Ordering::Acquire),
+            "cycle report lost its wake before mark_waiting"
+        );
+    });
+}

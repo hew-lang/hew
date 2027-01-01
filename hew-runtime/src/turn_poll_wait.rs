@@ -212,6 +212,17 @@ impl WaitSignal {
         Some(task)
     }
 
+    /// Clear any leftover wake before reusing an exclusively-owned wait signal
+    /// on the turn's next wait.
+    fn reset_for_reuse(&self) {
+        let mut state = self.state.lock();
+        debug_assert!(
+            state.task.is_none(),
+            "reused wait signal still holds a task record"
+        );
+        state.signal = Signal::Running;
+    }
+
     /// A waker whose holders each keep a reference to `signal`.
     fn descriptor(signal: &Arc<Self>) -> HewWaker {
         HewWaker {
@@ -272,22 +283,104 @@ pub(crate) fn wake_waiting_turn(actor: &crate::actor::HewActor) {
     }
 }
 
+/// Borrow the signal behind a wait state from [`hew_stackful_wait_begin`]
+/// without touching its reference count.
+///
+/// # Safety
+/// `state` is live for the returned borrow.
+unsafe fn signal_ref<'a>(state: *const HewCoroState) -> &'a WaitSignal {
+    // SAFETY: the caller keeps the state, and so its waker, live.
+    let waker = unsafe { &*crate::coro_state::hew_coro_state_waker(state) };
+    if waker.wake as *const () != wake_signal as *const () {
+        std::process::abort();
+    }
+    // SAFETY: the state's waker holds a strong reference to this `WaitSignal`.
+    unsafe { &*waker.context.cast::<WaitSignal>().cast_const() }
+}
+
 /// The signal behind a wait state from [`hew_stackful_wait_begin`].
 ///
 /// # Safety
 /// `state` is live.
 unsafe fn signal_of(state: *const HewCoroState) -> Arc<WaitSignal> {
-    // SAFETY: the caller keeps the state, and so its waker, live.
-    let waker = unsafe { &*crate::coro_state::hew_coro_state_waker(state) };
-    if waker.wake as *const () != wake_signal as *const () {
-        // Generated code passes only wait states it made.
-        std::process::abort();
-    }
-    let signal = waker.context.cast::<WaitSignal>().cast_const();
+    // SAFETY: caller keeps `state` live through this call.
+    let signal = std::ptr::from_ref(unsafe { signal_ref(state) });
     // SAFETY: the state's waker holds a reference; this takes one more.
     unsafe {
         Arc::increment_strong_count(signal);
         Arc::from_raw(signal)
+    }
+}
+
+/// Whether no external operation (such as an orphaned reply channel or timer
+/// from a cancelled wait) still holds a reference to `state`'s [`WaitSignal`].
+///
+/// # Safety
+/// `state` is live and exclusively owned by the current turn.
+#[inline]
+unsafe fn signal_is_exclusive(state: *const HewCoroState) -> bool {
+    // SAFETY: caller retains `state` for this read.
+    let has_observer = unsafe { crate::coro_state::has_cancel_observer(state) };
+    let expected = 1 + usize::from(has_observer);
+    // SAFETY: caller keeps `state` live for this borrow.
+    let signal_ptr = std::ptr::from_ref(unsafe { signal_ref(state) });
+    // SAFETY: `state`'s waker keeps the `Arc<WaitSignal>` live; `ManuallyDrop`
+    // reads its strong count without incrementing or decrementing it.
+    let borrowed = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(signal_ptr) });
+    Arc::strong_count(&borrowed) == expected
+}
+
+/// Free a heap wait state and recycle its [`WaitSignal`] block.
+///
+/// # Safety
+/// `state` came from `wait_child` and is no longer used by any operation.
+unsafe fn free_wait_state(state: *mut HewCoroState) {
+    if state.is_null() {
+        return;
+    }
+    // SAFETY: the caller hands over the live wait state it was given.
+    let signal = unsafe { signal_of(state) };
+    // SAFETY: the caller hands over the heap state it was given.
+    unsafe { crate::coro_state::hew_coro_state_free(state) };
+    // Once its operation and state are gone, nothing else normally holds the
+    // signal, and the next wait on this thread reuses its block.
+    crate::recycle::release_arc(&SIGNALS, signal);
+}
+
+/// One heap-allocated `HewCoroState` retained by a turn across sequential
+/// stackful waits, carried in [`super::TurnHot`] (`needs_drop == false`,
+/// direct static TLS) across parks and freed when the turn settles.
+#[derive(Clone, Copy)]
+pub(super) struct CachedWaitState {
+    state: *mut HewCoroState,
+    parent: *const HewCoroState,
+    token: *mut crate::cancel_token::HewCancellationToken,
+    uncancelled: bool,
+    in_use: bool,
+}
+
+impl CachedWaitState {
+    pub(super) const EMPTY: Self = Self {
+        state: std::ptr::null_mut(),
+        parent: std::ptr::null(),
+        token: std::ptr::null_mut(),
+        uncancelled: false,
+        in_use: false,
+    };
+
+    pub(super) fn discard_if_idle(self) {
+        if !self.state.is_null() && !self.in_use {
+            // SAFETY: an idle cached state belongs exclusively to this turn.
+            unsafe { free_wait_state(self.state) };
+        }
+    }
+}
+
+pub(super) fn clear_cached_wait_state() {
+    let cached = super::get_cached_wait_state();
+    if !cached.state.is_null() && !cached.in_use {
+        super::set_cached_wait_state(CachedWaitState::EMPTY);
+        cached.discard_if_idle();
     }
 }
 
@@ -297,6 +390,52 @@ unsafe fn signal_of(state: *const HewCoroState) -> Arc<WaitSignal> {
 #[no_mangle]
 pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
     let parent = crate::actor_native::ensure_direct_actor_invocation();
+    let uncancelled = super::suppressed();
+    // SAFETY: `parent` is null or the live published invocation for this turn.
+    let token = unsafe { crate::coro_state::wait_child_token(parent, uncancelled) };
+    // SAFETY: `parent` is null or live through this check.
+    let resumed_by_operation =
+        !unsafe { crate::actor_native::wait_graph::can_use_handler_cycle_wake(parent) };
+    let cached = super::get_cached_wait_state();
+    if !cached.state.is_null() {
+        if cached.in_use {
+            let signal = crate::recycle::arc(
+                &SIGNALS,
+                WaitSignal::for_waiter(crate::actor_native::wait_graph::Waiter::current()),
+            );
+            let waker = WaitSignal::descriptor(&signal);
+            // SAFETY: the published invocation is live while code that belongs
+            // to it runs; the state retains the waker, which keeps the signal.
+            return unsafe {
+                crate::coro_state::wait_child(parent, &waker, uncancelled, resumed_by_operation)
+            };
+        }
+        if cached.parent == parent
+            && cached.token == token
+            && cached.uncancelled == uncancelled
+            // SAFETY: `cached.state` is idle and owned by this turn.
+            && unsafe { signal_ref(cached.state).waiter.is_current() }
+        {
+            super::set_cached_wait_state(CachedWaitState {
+                in_use: true,
+                ..cached
+            });
+            // SAFETY: `cached.state` is exclusively owned by this turn and
+            // matches `(parent, token, uncancelled)`.
+            unsafe {
+                signal_ref(cached.state).reset_for_reuse();
+                crate::coro_state::reuse_wait_child(
+                    cached.state,
+                    parent,
+                    uncancelled,
+                    resumed_by_operation,
+                );
+            }
+            return cached.state;
+        }
+        super::set_cached_wait_state(CachedWaitState::EMPTY);
+        cached.discard_if_idle();
+    }
     let signal = crate::recycle::arc(
         &SIGNALS,
         WaitSignal::for_waiter(crate::actor_native::wait_graph::Waiter::current()),
@@ -304,7 +443,16 @@ pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
     let waker = WaitSignal::descriptor(&signal);
     // SAFETY: the published invocation is live while code that belongs to it
     // runs; the state retains the waker, which keeps the signal.
-    unsafe { crate::coro_state::wait_child(parent, &waker, super::suppressed()) }
+    let state =
+        unsafe { crate::coro_state::wait_child(parent, &waker, uncancelled, resumed_by_operation) };
+    super::set_cached_wait_state(CachedWaitState {
+        state,
+        parent,
+        token,
+        uncancelled,
+        in_use: true,
+    });
+    state
 }
 
 /// Whether the invocation ordinary code runs for is cancelled, as a wait
@@ -379,7 +527,9 @@ pub unsafe extern "C" fn hew_stackful_close_leave(outer: *mut HewCoroState) {
     unsafe { crate::coro_state::hew_coro_state_free(cleanup) };
 }
 
-/// Free a wait state from [`hew_stackful_wait_begin`].
+/// Free a wait state from [`hew_stackful_wait_begin`], or return it to the
+/// running turn's cache when it is clean and no late external waker still
+/// references its signal.
 ///
 /// # Safety
 /// `state` came from `hew_stackful_wait_begin`, and no operation still uses
@@ -389,13 +539,22 @@ pub unsafe extern "C" fn hew_stackful_wait_end(state: *mut HewCoroState) {
     if state.is_null() {
         return;
     }
-    // SAFETY: the caller hands over the live wait state it was given.
-    let signal = unsafe { signal_of(state) };
-    // SAFETY: the caller hands over the heap state it was given.
-    unsafe { crate::coro_state::hew_coro_state_free(state) };
-    // Once its operation and state are gone, nothing else normally holds the
-    // signal, and the next wait on this thread reuses its block.
-    crate::recycle::release_arc(&SIGNALS, signal);
+    let cached = super::get_cached_wait_state();
+    if cached.state == state {
+        // SAFETY: `state` is live and exclusively owned by this turn.
+        let reusable =
+            unsafe { crate::coro_state::can_reuse_wait_child(state) && signal_is_exclusive(state) };
+        if reusable {
+            super::set_cached_wait_state(CachedWaitState {
+                in_use: false,
+                ..cached
+            });
+            return;
+        }
+        super::set_cached_wait_state(CachedWaitState::EMPTY);
+    }
+    // SAFETY: the caller hands over the live heap wait state.
+    unsafe { free_wait_state(state) };
 }
 
 thread_local! {
@@ -663,6 +822,48 @@ mod tests {
             assert_eq!(crate::coro_state::hew_coro_state_is_cancelled(state), 0);
             super::hew_stackful_wait_end(state);
         }
+        super::super::settle();
+    }
+
+    #[test]
+    fn turn_reuses_heap_wait_state_across_sequential_waits_and_retires_when_shared() {
+        super::super::settle();
+        let first = super::hew_stackful_wait_begin();
+        // Nested wait while `first` is in use allocates a distinct heap state.
+        let nested = super::hew_stackful_wait_begin();
+        assert_ne!(first, nested);
+        // SAFETY: both states came from `hew_stackful_wait_begin`.
+        unsafe {
+            super::hew_stackful_wait_end(nested);
+            super::hew_stackful_wait_end(first);
+        }
+        // Next sequential wait reuses the exact same heap `HewCoroState` and `WaitSignal`.
+        let second = super::hew_stackful_wait_begin();
+        assert_eq!(first, second);
+        // Retain an external waker (simulating an orphaned cancelled reply
+        // channel) so `hew_stackful_wait_end` must retire `second` instead of
+        // caching it for a future wait.
+        // SAFETY: `second` is live.
+        let second_signal = unsafe { super::signal_of(second) };
+        // SAFETY: `second` is live and its waker obeys `HewWaker`'s contract.
+        let late_waker = unsafe {
+            crate::wake::OwnedWaker::retain(&*crate::coro_state::hew_coro_state_waker(second))
+        };
+        // SAFETY: `second` came from `hew_stackful_wait_begin`.
+        unsafe { super::hew_stackful_wait_end(second) };
+        let third = super::hew_stackful_wait_begin();
+        // SAFETY: `third` is live.
+        let third_signal = unsafe { super::signal_of(third) };
+        assert!(!Arc::ptr_eq(&second_signal, &third_signal));
+        // A late wake on the orphaned waker must not wake `third`.
+        late_waker.wake();
+        assert!(!third_signal.take_wake());
+        drop(third_signal);
+        drop(second_signal);
+        drop(late_waker);
+        // SAFETY: `third` came from `hew_stackful_wait_begin`.
+        unsafe { super::hew_stackful_wait_end(third) };
+        super::super::settle();
     }
 
     #[test]

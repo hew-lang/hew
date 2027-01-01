@@ -74,10 +74,10 @@ impl Turns for LiveTurns {
 /// polls that turn's handler.
 #[inline]
 fn with_turn<R>(actor: ActorIncarnation, f: impl FnOnce(&ActorTurn) -> R) -> Option<R> {
-    if let Current::Handler { actor: own, turn } = Current::get() {
+    if let Current::Handler { actor: own, owner } = Current::get() {
         if own == actor {
             // SAFETY: the active execution context pins its actor.
-            return Some(f(unsafe { turn.as_ref() }));
+            return Some(f(unsafe { owner.as_ref().turn() }));
         }
     }
     LiveTurns.with_turn(actor, f)
@@ -88,7 +88,7 @@ fn with_turn<R>(actor: ActorIncarnation, f: impl FnOnce(&ActorTurn) -> R) -> Opt
 enum Current {
     Handler {
         actor: ActorIncarnation,
-        turn: NonNull<ActorTurn>,
+        owner: NonNull<crate::actor::HewActor>,
     },
     Task(NonNull<TaskWait>),
     /// No actor turn: the process root, or a supervisor starting a child.
@@ -111,10 +111,10 @@ impl Current {
                     Self::Outside
                 };
             }
-            match context.actor.as_ref() {
-                Some(actor) => Self::Handler {
+            match NonNull::new(context.actor) {
+                Some(owner) => Self::Handler {
                     actor: ActorIncarnation::of(context.actor),
-                    turn: NonNull::from(actor.turn()),
+                    owner,
                 },
                 None => Self::Outside,
             }
@@ -161,7 +161,7 @@ impl Current {
         // SAFETY: this thread's context pins both for the poll it runs.
         unsafe {
             match self {
-                Self::Handler { turn, .. } => turn.as_ref().handler.install(wait),
+                Self::Handler { owner, .. } => owner.as_ref().turn().handler.install(wait),
                 Self::Task(task) => task.as_ref().slot.install(wait),
                 Self::Outside => 0,
             }
@@ -173,7 +173,7 @@ impl Current {
         // SAFETY: as for `install`.
         unsafe {
             match self {
-                Self::Handler { turn, .. } => turn.as_ref().handler.prepare(seq),
+                Self::Handler { owner, .. } => owner.as_ref().turn().handler.prepare(seq),
                 Self::Task(task) => task.as_ref().slot.prepare(seq),
                 Self::Outside => {}
             }
@@ -187,13 +187,9 @@ impl Current {
         // SAFETY: as for `install`.
         unsafe {
             match self {
-                Self::Handler { actor, turn } => {
-                    let pending = match crate::turn_wait::turn_actor() {
-                        Some(owner) => {
-                            mark_actor_pending(owner, seq, super::crash_cuts_wait(owner))
-                        }
-                        None => turn.as_ref().handler.try_mark_pending(seq),
-                    };
+                Self::Handler { actor, owner } => {
+                    let owner = owner.as_ref();
+                    let pending = mark_actor_pending(owner, seq, super::crash_cuts_wait(owner));
                     pending.then_some(actor)
                 }
                 Self::Task(task) => task.as_ref().try_mark_pending(seq),
@@ -504,6 +500,20 @@ impl HewActorWaitEdge {
         extra_targets: Box<[ActorIncarnation]>,
         operation: i32,
     ) -> *mut Self {
+        let cached = crate::turn_poll::take_cached_wait_edge();
+        if !cached.is_null() {
+            // SAFETY: the turn's idle cached edge is exclusively owned here and
+            // has `extra_targets` / `task` / `binding` / `diagnostic` cleared.
+            unsafe {
+                (*cached).primary_target = primary_target;
+                (*cached).extra_targets = extra_targets;
+                (*cached).operation = operation;
+                (*cached).handler = ActorIncarnation::NONE;
+                (*cached).seq = 0;
+                (*cached).owns_remote = false;
+            }
+            return cached;
+        }
         crate::recycle::boxed(
             &EDGES,
             Self {
@@ -547,15 +557,20 @@ impl HewActorWaitEdge {
     fn prepare(&mut self, execution: &InvocationContext) {
         let current = Current::get();
         match current {
-            Current::Handler { actor, turn } if current_selection().is_null() => {
+            Current::Handler { actor, owner } if current_selection().is_null() => {
                 // SAFETY: this thread's context pins the actor it polls.
-                let handler = unsafe { &turn.as_ref().handler };
+                let handler = unsafe { &owner.as_ref().turn().handler };
                 if self.handler == actor {
                     handler.prepare(self.seq);
                 } else {
                     self.register(actor, handler, current, execution);
                 }
             }
+            Current::Outside
+                if self.handler.is_none()
+                    && self.task.is_none()
+                    && self.binding.is_none()
+                    && execution.construction().is_none() => {}
             _ => self.bind(current, execution),
         }
     }
@@ -576,9 +591,8 @@ impl HewActorWaitEdge {
             self.bind(current, execution);
             return;
         }
-        self.seq = handler.install(&self.wait(execution));
+        self.seq = handler.install_prepared(&self.wait(execution));
         self.handler = actor;
-        handler.prepare(self.seq);
     }
 
     #[cold]
@@ -749,6 +763,40 @@ impl Waiter {
     }
 }
 
+/// Whether a stackful wait under `parent` runs directly inside a native actor
+/// handler turn whose [`crate::turn_wait::TurnRecord`] wakes it on a cycle
+/// report, so its single-edge wait slot needs no extra waker registration.
+///
+/// # Safety
+/// `parent` is null or live through this call.
+#[inline]
+pub(crate) unsafe fn can_use_handler_cycle_wake(parent: *const HewCoroState) -> bool {
+    let Current::Handler { owner, .. } = Current::get() else {
+        return false;
+    };
+    // SAFETY: `Current::get()` pins `owner` through this turn's context.
+    if unsafe { owner.as_ref() }.native.is_none() {
+        return false;
+    }
+    // SAFETY: `parent` is null or live for this call.
+    unsafe { parent.as_ref() }.is_some_and(|parent| {
+        let exec = parent.execution();
+        !exec.resumed_by_operation && exec.construction().is_none()
+    })
+}
+
+/// Resume a handler turn reported as part of a wait cycle, waking both any
+/// suspended coroutine frame and any stackful wait parked in an ordinary
+/// function on that turn.
+pub(super) fn report_handler(actor: ActorIncarnation) {
+    super::wake_turn(actor);
+    let _ = live_actors::with_live_incarnation(actor, |pin| {
+        if let Some(native) = pin.actor().native.as_ref() {
+            native.turn.wake_for_cycle_report();
+        }
+    });
+}
+
 /// Invalidate before readiness makes the actor runnable. The operation arms
 /// its candidate again before the next poll, then confirms only a pending poll.
 #[inline]
@@ -780,7 +828,7 @@ pub(crate) fn report_closed(actor: ActorIncarnation) {
         }
     };
     match report {
-        Some(Report::Handler(actor)) => super::wake_turn(actor),
+        Some(Report::Handler(actor)) => report_handler(actor),
         Some(Report::Task(task)) => {
             if let Some(execution) = task.root.get().and_then(TaskRoot::upgrade) {
                 execution.notify();
@@ -1031,13 +1079,43 @@ pub unsafe extern "C" fn hew_actor_wait_edge_free(edge: *mut HewActorWaitEdge) {
             remote::unregister((*edge).primary_target.unwrap_or(ActorIncarnation::NONE));
         }
         let handler = (*edge).handler;
-        if handler.is_none() {
-            (*edge).retire();
-        } else {
+        if !handler.is_none() {
             let _ = with_turn(handler, |turn| turn.handler.retire((*edge).seq));
+        } else if (*edge).task.is_some() || (*edge).binding.is_some() {
+            (*edge).retire();
+        }
+        let edge_ref = &*edge;
+        if edge_ref.extra_targets.is_empty()
+            && edge_ref.task.is_none()
+            && edge_ref.binding.is_none()
+            && edge_ref.diagnostic.is_none()
+        {
+            let displaced = crate::turn_poll::put_cached_wait_edge(edge);
+            if !displaced.is_null() {
+                crate::recycle::free_boxed(&EDGES, displaced);
+            }
+            return;
         }
         crate::recycle::free_boxed(&EDGES, edge);
     }
+}
+
+/// Free a turn's idle cached wait edge when the turn settles.
+pub(crate) fn clear_cached_wait_edge() {
+    let edge = crate::turn_poll::take_cached_wait_edge();
+    if !edge.is_null() {
+        // SAFETY: the turn owns this idle cached edge exclusively.
+        unsafe { drop_cached_wait_edge(edge) };
+    }
+}
+
+/// Release an idle cached wait edge held by a dropped parked turn.
+///
+/// # Safety
+/// `edge` is a live idle `HewActorWaitEdge` previously stored in `TurnHot`.
+pub(crate) unsafe fn drop_cached_wait_edge(edge: *mut HewActorWaitEdge) {
+    // SAFETY: `edge` was allocated via `recycle::boxed(&EDGES, ...)` and is idle.
+    unsafe { crate::recycle::free_boxed(&EDGES, edge) };
 }
 
 thread_local! {

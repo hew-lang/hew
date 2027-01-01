@@ -1943,7 +1943,7 @@ struct ParkedTurns {
             reason = "no turn parks without a stack switch, so the map stays empty"
         )
     )]
-    waiting: std::collections::HashMap<u64, crate::fiber::ParkedTurn<'static>>,
+    waiting: rustc_hash::FxHashMap<u64, crate::fiber::ParkedTurn<'static>>,
     /// FIFO of live waiting tickets whose unused stack pages have not yet been
     /// trimmed (at most [`MAX_UNTRIMMED_PARKED_TURNS`] entries).
     untrimmed: std::collections::VecDeque<u64>,
@@ -1971,7 +1971,7 @@ impl ParkedTurns {
         }));
         Self {
             turns: std::collections::VecDeque::new(),
-            waiting: std::collections::HashMap::new(),
+            waiting: rustc_hash::FxHashMap::default(),
             untrimmed: std::collections::VecDeque::new(),
             inbox,
             woken_buf: Vec::new(),

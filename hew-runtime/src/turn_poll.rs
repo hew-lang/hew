@@ -168,6 +168,9 @@ pub(crate) fn enter_root() -> (u32, *mut HewCoroState) {
 
 /// Clear the poll state a turn left behind, between turns.
 pub(crate) fn settle() {
+    wait::clear_cached_wait_state();
+    crate::actor_native::wait_graph::clear_cached_wait_edge();
+    crate::turn_wait::clear_cycle_wake_pending();
     // SAFETY: this thread's own slot; no generated frame is live.
     unsafe { (*slots()).state = std::ptr::null_mut() };
     set_suppressed(0);
@@ -263,6 +266,8 @@ define_turn_hot! {
     release_sink_faults: u32 = 0,
     activations: u64 = 0,
     turn_code: TurnCodeCall = TurnCodeCall::EMPTY,
+    wait_state: wait::CachedWaitState = wait::CachedWaitState::EMPTY,
+    wait_edge: *mut crate::actor_native::wait_graph::HewActorWaitEdge = std::ptr::null_mut(),
 }
 
 const _: () = assert!(!std::mem::needs_drop::<TurnHotCells>());
@@ -480,6 +485,28 @@ fn set_turn_code(call: TurnCodeCall) {
 }
 
 #[inline]
+fn get_cached_wait_state() -> wait::CachedWaitState {
+    HOT.with(|hot| hot.wait_state.get())
+}
+
+#[inline]
+fn set_cached_wait_state(state: wait::CachedWaitState) {
+    HOT.with(|hot| hot.wait_state.set(state));
+}
+
+#[inline]
+pub(crate) fn take_cached_wait_edge() -> *mut crate::actor_native::wait_graph::HewActorWaitEdge {
+    HOT.with(|hot| hot.wait_edge.replace(std::ptr::null_mut()))
+}
+
+#[inline]
+pub(crate) fn put_cached_wait_edge(
+    edge: *mut crate::actor_native::wait_graph::HewActorWaitEdge,
+) -> *mut crate::actor_native::wait_graph::HewActorWaitEdge {
+    HOT.with(|hot| hot.wait_edge.replace(edge))
+}
+
+#[inline]
 fn replace_turn_code(call: TurnCodeCall) -> TurnCodeCall {
     HOT.with(|hot| hot.turn_code.replace(call))
 }
@@ -512,6 +539,18 @@ struct TurnLocals {
     rare: Option<Box<TurnRare>>,
 }
 
+impl Drop for TurnLocals {
+    fn drop(&mut self) {
+        let cached = std::mem::replace(&mut self.hot.wait_state, wait::CachedWaitState::EMPTY);
+        cached.discard_if_idle();
+        let edge = std::mem::replace(&mut self.hot.wait_edge, std::ptr::null_mut());
+        if !edge.is_null() {
+            // SAFETY: a parked turn owns its idle cached wait edge exclusively.
+            unsafe { crate::actor_native::wait_graph::drop_cached_wait_edge(edge) };
+        }
+    }
+}
+
 impl TurnLocals {
     /// Take the turn's state, leaving the thread as it is between turns.
     #[inline(never)]
@@ -535,7 +574,7 @@ impl TurnLocals {
 
     /// Put the turn's state back on the thread that resumed it.
     #[inline(never)]
-    fn restore(self) {
+    fn restore(mut self) {
         // SAFETY: this thread's own slot.
         unsafe {
             let slots = slots();
@@ -543,8 +582,17 @@ impl TurnLocals {
             (*slots).state = self.poll.state;
         }
         set_suppressed(self.poll.suppressed);
+        let displaced_wait = HOT.with(|hot| hot.wait_state.get());
+        let displaced_edge = HOT.with(|hot| hot.wait_edge.get());
         HOT.with(|hot| hot.restore(self.hot));
-        RARE.replace(self.rare);
+        self.hot.wait_state = wait::CachedWaitState::EMPTY;
+        self.hot.wait_edge = std::ptr::null_mut();
+        RARE.replace(self.rare.take());
+        displaced_wait.discard_if_idle();
+        if !displaced_edge.is_null() {
+            // SAFETY: an idle edge left in TLS belongs exclusively to this thread.
+            unsafe { crate::actor_native::wait_graph::drop_cached_wait_edge(displaced_edge) };
+        }
     }
 }
 

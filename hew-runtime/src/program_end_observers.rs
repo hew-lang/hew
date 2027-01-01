@@ -37,11 +37,93 @@ impl Owner {
 
 type Notification = Box<dyn Fn() + Send + Sync>;
 
+/// Active waiting root/task calls in the wait graph.
+///
+/// Most programs have zero or one waiting root call at a time, so a single
+/// wait edge stays inline without hashing or allocating; a hash map is used
+/// only when several edges wait concurrently.
+pub(crate) enum PendingCalls {
+    Empty,
+    One(u64, std::sync::Arc<join::Pending>),
+    Many(rustc_hash::FxHashMap<u64, std::sync::Arc<join::Pending>>),
+}
+
+impl PendingCalls {
+    const fn new() -> Self {
+        Self::Empty
+    }
+
+    #[inline]
+    pub(crate) fn insert(&mut self, id: u64, pending: std::sync::Arc<join::Pending>) {
+        match self {
+            Self::Empty => *self = Self::One(id, pending),
+            Self::One(_, _) => {
+                let Self::One(prev_id, prev) = std::mem::replace(self, Self::Empty) else {
+                    unreachable!()
+                };
+                let mut map = rustc_hash::FxHashMap::default();
+                map.reserve(4);
+                map.insert(prev_id, prev);
+                map.insert(id, pending);
+                *self = Self::Many(map);
+            }
+            Self::Many(map) => {
+                map.insert(id, pending);
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn remove(&mut self, id: u64) -> Option<std::sync::Arc<join::Pending>> {
+        match self {
+            Self::One(cur_id, _) if *cur_id == id => {
+                let Self::One(_, pending) = std::mem::replace(self, Self::Empty) else {
+                    unreachable!()
+                };
+                Some(pending)
+            }
+            Self::Empty | Self::One(_, _) => None,
+            Self::Many(map) => map.remove(&id),
+        }
+    }
+
+    pub(crate) fn values(&self) -> PendingCallsIter<'_> {
+        match self {
+            Self::Empty => PendingCallsIter::Empty,
+            Self::One(_, pending) => PendingCallsIter::One(Some(pending)),
+            Self::Many(map) => PendingCallsIter::Many(map.values()),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn take(&mut self) -> Self {
+        std::mem::replace(self, Self::Empty)
+    }
+}
+
+pub(crate) enum PendingCallsIter<'a> {
+    Empty,
+    One(Option<&'a std::sync::Arc<join::Pending>>),
+    Many(std::collections::hash_map::Values<'a, u64, std::sync::Arc<join::Pending>>),
+}
+
+impl<'a> Iterator for PendingCallsIter<'a> {
+    type Item = &'a std::sync::Arc<join::Pending>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Empty => None,
+            Self::One(slot) => slot.take(),
+            Self::Many(iter) => iter.next(),
+        }
+    }
+}
+
 pub(crate) struct Observers {
     closed: bool,
     next: u64,
     pub(crate) joins: BTreeMap<u64, join::Join>,
-    pub(crate) calls: BTreeMap<u64, std::sync::Arc<join::Pending>>,
+    pub(crate) calls: PendingCalls,
     pub(crate) holds: BTreeMap<u64, (ActorIncarnation, Owner, bool)>,
     /// Tasks that wait for a set to take in the member they started.
     #[cfg(not(target_arch = "wasm32"))]
@@ -55,7 +137,7 @@ pub(crate) fn observers() -> MutexGuard<'static, Observers> {
         next: 0,
         waits: BTreeMap::new(),
         joins: BTreeMap::new(),
-        calls: BTreeMap::new(),
+        calls: PendingCalls::new(),
         holds: BTreeMap::new(),
         #[cfg(not(target_arch = "wasm32"))]
         starts: BTreeMap::new(),
@@ -71,10 +153,7 @@ pub(super) fn reset() {
         observers.joins.clear();
         observers.holds.clear();
         observers.starts.clear();
-        (
-            std::mem::take(&mut observers.calls),
-            std::mem::take(&mut observers.waits),
-        )
+        (observers.calls.take(), std::mem::take(&mut observers.waits))
     };
     drop(stale);
 }

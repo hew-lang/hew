@@ -933,6 +933,166 @@ unsafe fn owned_child_context(
     context
 }
 
+/// Resolve the cancellation token that [`wait_child`] shares for `(parent, uncancelled)`.
+///
+/// # Safety
+/// `parent` is null or live through this call.
+#[inline]
+pub(crate) unsafe fn wait_child_token(
+    parent: *const HewCoroState,
+    uncancelled: bool,
+) -> *mut HewCancellationToken {
+    if uncancelled {
+        std::ptr::null_mut()
+    } else {
+        // SAFETY: caller keeps `parent` live if non-null.
+        if let Some(parent) = unsafe { parent.as_ref() } {
+            parent.execution().token
+        } else {
+            let context = crate::execution_context::current_context();
+            // SAFETY: an installed context and its token are live for the
+            // dispatch that runs this code.
+            unsafe { context.as_ref() }.map_or(std::ptr::null_mut(), |context| context.cancel_token)
+        }
+    }
+}
+
+/// Whether `state` registered a cancellation observer on its token (which holds
+/// one extra strong reference to the wait signal's waker).
+///
+/// # Safety
+/// `state` is a live invocation from [`wait_child`].
+#[inline]
+pub(crate) unsafe fn has_cancel_observer(state: *const HewCoroState) -> bool {
+    // SAFETY: caller retains `state` for this read.
+    !unsafe { &*state }.execution().observer.is_null()
+}
+
+/// Whether `state` is still clean enough to be retained by its turn for the
+/// next stackful wait (no open lexical scopes, streams, adoption holds, or
+/// spawning stage attached).
+///
+/// # Safety
+/// `state` is a live invocation from [`wait_child`] with no concurrent user.
+#[inline]
+pub(crate) unsafe fn can_reuse_wait_child(state: *const HewCoroState) -> bool {
+    // SAFETY: caller exclusively owns `state`.
+    let state = unsafe { &*state };
+    state.invocation.lexical_depth == 0
+        && state.execution().rare.as_ref().is_none_or(|rare| {
+            rare.actor_stream.is_none() && rare.spawning_stage.is_none() && rare.adoption.is_none()
+        })
+}
+
+/// Refresh a turn-cached heap wait state in place for the next wait sharing the
+/// same `(parent, token, uncancelled)` context, avoiding allocation and cancel
+/// observer churn.
+///
+/// # Safety
+/// `state` came from [`wait_child`] with matching `(parent, token, uncancelled)`,
+/// is exclusively owned by the running turn, and has `lexical_depth == 0`.
+pub(crate) unsafe fn reuse_wait_child(
+    state: *mut HewCoroState,
+    parent: *const HewCoroState,
+    uncancelled: bool,
+    resumed_by_operation: bool,
+) {
+    // SAFETY: caller keeps `parent` live through this call.
+    let parent = unsafe { parent.as_ref() };
+    // SAFETY: caller exclusively owns `state`.
+    let state = unsafe { &mut *state };
+    state
+        .invocation
+        .status
+        .store(CoroStatus::Pending as i32, Ordering::Relaxed);
+    state.invocation.private_status.store(1, Ordering::Relaxed);
+    state.invocation.poll_suppression =
+        parent.map_or(0, |parent| parent.invocation.poll_suppression) + u32::from(uncancelled);
+    state
+        .invocation
+        .cleanup_fault
+        .store(CleanupFault::None as u8, Ordering::Relaxed);
+    state
+        .invocation
+        .cleanup_abandon_io
+        .store(CleanupIo::Normal as u8, Ordering::Relaxed);
+    state.invocation.managed_frame = std::ptr::null();
+    let context = state.execution_mut();
+    context.yielded_in_cleanup.set(false);
+    context.release_queue = std::ptr::null_mut();
+    context.resumed_by_operation = resumed_by_operation;
+    if let Some(parent) = parent {
+        let execution = parent.execution();
+        context.actor_turn = execution.actor_turn;
+        context.actor_message_type = execution.actor_message_type;
+        context.actor_caller = execution.actor_caller;
+        context.trace = execution.trace;
+        context.request_deadline = if uncancelled {
+            crate::request_deadline::RequestDeadline::ambient()
+        } else {
+            execution.request_deadline
+        };
+        context.io_deadline.set(execution.io_deadline.get());
+        context.cleanup_level = execution.cleanup_level + u32::from(uncancelled);
+        let same_rc = match (&context.rc_owner, &execution.rc_owner) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if !same_rc {
+            context.rc_owner.clone_from(&execution.rc_owner);
+        }
+        let same_owner = match (&context.value_owner, &execution.value_owner) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.ptr_eq(b),
+            _ => false,
+        };
+        if !same_owner {
+            context.value_owner.clone_from(&execution.value_owner);
+        }
+        if !context.incoming.same_snapshot(&execution.incoming) {
+            context.incoming.clone_from(&execution.incoming);
+        }
+        if execution.rare.is_some() || context.rare.is_some() {
+            if let Some(rare) = context.rare.as_deref_mut() {
+                rare.construction = None;
+                rare.actor_link_target = None;
+            }
+            context.copy_inherited_rare(execution);
+        }
+    } else {
+        context.actor_turn = crate::lifetime::live_actors::ActorIncarnation::NONE;
+        context.actor_message_type = crate::execution_context::NO_MESSAGE;
+        context.request_deadline = if uncancelled {
+            crate::request_deadline::RequestDeadline::ambient()
+        } else {
+            crate::request_deadline::RequestDeadline::current()
+        };
+        context
+            .io_deadline
+            .set(crate::request_deadline::RequestDeadline::default());
+        context.cleanup_level = u32::from(uncancelled);
+        let current_rc = crate::rc::current_allocations();
+        let same_rc = match (&context.rc_owner, &current_rc) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if !same_rc {
+            context.rc_owner = current_rc;
+        }
+        let current_owner = crate::owned_value_budget::current_owner();
+        let same_owner = match (&context.value_owner, &current_owner) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.ptr_eq(b),
+            _ => false,
+        };
+        if !same_owner {
+            context.value_owner = current_owner;
+        }
+    }
+}
+
 /// The state an ordinary function polls one operation with while its turn
 /// waits on it: the context of `parent`, the published invocation the code
 /// belongs to, but woken through `waker`. Cancellation reaches it through the
@@ -949,19 +1109,12 @@ pub(crate) unsafe fn wait_child(
     parent: *const HewCoroState,
     waker: &HewWaker,
     uncancelled: bool,
+    resumed_by_operation: bool,
 ) -> *mut HewCoroState {
     // SAFETY: the caller keeps a non-null parent live through this call.
+    let token = unsafe { wait_child_token(parent, uncancelled) };
+    // SAFETY: the caller keeps a non-null parent live through this call.
     let parent = unsafe { parent.as_ref() };
-    let token = if uncancelled {
-        std::ptr::null_mut()
-    } else if let Some(parent) = parent {
-        parent.execution().token
-    } else {
-        let context = crate::execution_context::current_context();
-        // SAFETY: an installed context and its token are live for the
-        // dispatch that runs this code.
-        unsafe { context.as_ref() }.map_or(std::ptr::null_mut(), |context| context.cancel_token)
-    };
     // SAFETY: the new context owns this reference to a live token or null.
     unsafe { hew_cancel_token_retain(token) };
     let budget = match parent {
@@ -989,9 +1142,7 @@ pub(crate) unsafe fn wait_child(
         // The token it leaves behind also carried the enclosing scopes' deadlines.
         context.request_deadline = crate::request_deadline::RequestDeadline::ambient();
     }
-    // A report that faults this wait, such as a closed wait cycle, must wake
-    // it through `waker`: resuming its actor's turn does not reach the stack.
-    context.resumed_by_operation = true;
+    context.resumed_by_operation = resumed_by_operation;
     allocate_owned(
         context,
         parent.map_or(0, |parent| parent.invocation.poll_suppression) + u32::from(uncancelled),
@@ -1711,7 +1862,7 @@ mod tests {
             let parent = hew_coro_state_new(waker.descriptor(), std::ptr::null_mut());
             // Create children before parent ever touches safepoint budget.
             let cleanup = hew_coro_state_cleanup_child(parent);
-            let waiter = wait_child(parent, waker.descriptor(), false);
+            let waiter = wait_child(parent, waker.descriptor(), false, true);
             let mut op = operation_child(&*parent);
 
             let parent_budget = hew_coro_safepoint_budget(parent, 100);
@@ -1741,7 +1892,7 @@ mod tests {
             hew_cancel_token_release(lex1);
 
             // Null-parent wait_child skips observer allocation when token is null.
-            let standalone = wait_child(std::ptr::null(), waker.descriptor(), false);
+            let standalone = wait_child(std::ptr::null(), waker.descriptor(), false, true);
             assert_eq!(hew_coro_state_is_cancelled(standalone), 0);
             hew_coro_state_free(standalone);
         }

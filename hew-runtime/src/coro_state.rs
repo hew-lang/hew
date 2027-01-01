@@ -1206,6 +1206,20 @@ pub unsafe extern "C" fn hew_coro_state_waker(state: *const HewCoroState) -> *co
     unsafe { &*state }.execution().waker.descriptor()
 }
 
+/// Let other work run before `state` goes on, as at a safepoint: its next wait
+/// ends at once.
+///
+/// # Safety
+/// `state` is the live invocation this thread runs.
+#[no_mangle]
+pub unsafe extern "C" fn hew_coro_state_give_way(state: *const HewCoroState) {
+    // SAFETY: the caller runs this live invocation.
+    unsafe {
+        crate::actor_native::note_yield(state);
+        (*state).execution().waker.wake();
+    }
+}
+
 /// Whether the running body is cancelled. A deferred region runs to
 /// completion, so nothing it does is.
 ///
@@ -1451,7 +1465,10 @@ pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u3
         }
         return 2;
     }
-    let runnable = crate::platform::executor::has_runnable_work();
+    // An arm of a selection gives way each time, for its timer or another arm
+    // may have won. The WASI driver counts a due timer as work itself.
+    let runnable = crate::platform::executor::has_runnable_work()
+        || cfg!(not(target_arch = "wasm32")) && crate::turn_poll::stepping_arm();
     if runnable {
         // SAFETY: as above.
         unsafe { crate::actor_native::note_yield(state) };

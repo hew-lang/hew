@@ -16,11 +16,17 @@ enum Progress {
     Done,
 }
 
+/// What a `try_recv` learns when the body gave way while it computed: there is
+/// an answer to come, so its reader gives way too and asks again.
+pub(super) const COMPUTING: i32 = -1;
+
 #[derive(Debug)]
 pub(super) struct GeneratorStream {
     pub(super) generator: *mut HewCheckedGenerator,
     layout: HewValueLayout,
     polling: *mut HewCoroState,
+    /// Woken by what the body waits for, or at once by a body that gave way.
+    readiness: std::sync::Arc<crate::wake::blocking::Readiness>,
     released: bool,
     progress: Progress,
     owner: Option<crate::owned_value_budget::ValueOwner>,
@@ -57,6 +63,7 @@ impl GeneratorStream {
                     crate::turn_poll::cleanup_level(),
                 );
             };
+            self.readiness.take_ready();
             self.polling
         } else {
             parent
@@ -69,6 +76,7 @@ impl GeneratorStream {
         // SAFETY: the unique Stream loan retains the generator and polling parent.
         let status =
             unsafe { generator_checked::hew_checked_generator_poll(self.generator, parent, false) };
+        let gave_way = tries && status == CoroStatus::Pending as i32 && self.readiness.take_ready();
         if tries {
             // SAFETY: as above; the poll is over, whether or not the body is.
             unsafe { coro_state::leave_reader(self.polling) };
@@ -80,7 +88,11 @@ impl GeneratorStream {
             self.progress = Progress::Done;
             2
         } else if status == CoroStatus::Pending as i32 {
-            0
+            if gave_way {
+                COMPUTING
+            } else {
+                0
+            }
         } else {
             3
         }
@@ -243,7 +255,7 @@ pub unsafe extern "C" fn hew_stream_from_generator(
         unsafe { out_status.write(hew_cabi::managed::HEAP_EXCEEDED) };
         return ptr::null_mut();
     };
-    let (_readiness, waker) = crate::wake::blocking::Readiness::new();
+    let (readiness, waker) = crate::wake::blocking::Readiness::new();
     // SAFETY: this new polling invocation owns a retained readiness target and independent token.
     let polling = unsafe { coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut()) };
     let backing = Box::new(GeneratorStream {
@@ -253,6 +265,7 @@ pub unsafe extern "C" fn hew_stream_from_generator(
         // SAFETY: the compiler provides the exact static generator descriptor.
         layout: unsafe { *layout },
         polling,
+        readiness,
         released: false,
         progress: Progress::Running,
         owner,
@@ -360,7 +373,7 @@ mod tests {
     /// before the reader takes it.
     #[test]
     fn a_read_cancelled_after_its_item_drops_it_and_ends_the_generator() {
-        let (_readiness, waker) = crate::wake::blocking::Readiness::new();
+        let (readiness, waker) = crate::wake::blocking::Readiness::new();
         // SAFETY: the test owns every handle and frees each one once.
         unsafe {
             let mut body = HewCallableValue {
@@ -379,6 +392,7 @@ mod tests {
                 generator,
                 layout: ITEM,
                 polling: coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut()),
+                readiness,
                 released: false,
                 progress: Progress::Running,
                 owner: None,

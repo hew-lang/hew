@@ -9872,6 +9872,11 @@ waits into streams (std spec §4).
 |             | `finish()`                             | publishes end of data and keeps the handle; FIN on a socket        |
 |             | `close(consume)`                       | finishes and releases the half                                     |
 
+A `try_recv` on a stream made from a generator runs the generator to its next
+item. It answers `None` when the generator has to wait for something. While the
+generator only computes, the reader may let other work run, as at any
+safepoint.
+
 `send` and `recv` are ordinary suspending calls (§4.0); they carry no
 `await`. A `send` result is a delivery outcome: a discarded one is
 `E_RESULT_DROPPED`, the same rule as every discarded `Result`.

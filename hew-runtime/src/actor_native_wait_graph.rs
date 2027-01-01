@@ -16,10 +16,10 @@
 use crate::actor_caller::Delivery;
 use crate::coro_state::{HewCoroState, InvocationContext};
 use crate::lifetime::{live_actors, local_handles};
+use crate::turn_poll::{current_selection, set_current_selection};
 use crate::util::MutexExt;
 use crate::wake::{HewWaker, OwnedWaker};
 use live_actors::ActorIncarnation;
-use std::cell::Cell;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -346,19 +346,14 @@ pub struct HewActorWaitEdge {
     owns_remote: bool,
 }
 
-std::thread_local! {
-    /// The innermost selection polling its arms on this thread.
-    static SELECTING: Cell<*mut Arm> = const { Cell::new(ptr::null_mut()) };
-}
-
 /// The waits that operations inside a selection's arm leave pending. They park
 /// the selecting continuation among the selection's alternatives.
 #[derive(Debug)]
 pub(crate) struct Alternatives(NonNull<Arm>);
 
-/// One arm of a selection that this thread polls.
+/// One arm of a selection that the running turn polls.
 #[derive(Debug)]
-struct Arm {
+pub(crate) struct Arm {
     selecting: Current,
     outer: *mut Arm,
     parked: Option<Vec<ActorIncarnation>>,
@@ -366,10 +361,10 @@ struct Arm {
 
 impl Drop for Alternatives {
     fn drop(&mut self) {
-        // SAFETY: `begin` allocated the arm, which only this thread reads
+        // SAFETY: `begin` allocated the arm, which only its turn reads
         // until it is withdrawn here.
         let arm = unsafe { Box::from_raw(self.0.as_ptr()) };
-        SELECTING.set(arm.outer);
+        set_current_selection(arm.outer);
     }
 }
 
@@ -387,10 +382,10 @@ impl Alternatives {
         let selecting = Current::get();
         let arm = NonNull::from(Box::leak(Box::new(Arm {
             selecting,
-            outer: SELECTING.get(),
+            outer: current_selection(),
             parked: None,
         })));
-        SELECTING.set(arm.as_ptr());
+        set_current_selection(arm.as_ptr());
         Some(Self(arm))
     }
 
@@ -409,7 +404,7 @@ impl Alternatives {
     /// Whether `current` is polling an arm of the innermost selection.
     #[inline]
     fn collect(current: Current) -> bool {
-        let selecting = SELECTING.get();
+        let selecting = current_selection();
         // SAFETY: a selection on this thread's stack published itself for the
         // duration of its arm's poll.
         !selecting.is_null() && unsafe { &*selecting }.selecting.same(current)
@@ -420,7 +415,7 @@ impl Alternatives {
         // SAFETY: the collecting arm's poll is on this thread's stack and does
         // not touch its record until that poll returns.
         unsafe {
-            (*SELECTING.get())
+            (*current_selection())
                 .parked
                 .get_or_insert_default()
                 .extend(targets);
@@ -552,7 +547,7 @@ impl HewActorWaitEdge {
     fn prepare(&mut self, execution: &InvocationContext) {
         let current = Current::get();
         match current {
-            Current::Handler { actor, turn } if SELECTING.get().is_null() => {
+            Current::Handler { actor, turn } if current_selection().is_null() => {
                 // SAFETY: this thread's context pins the actor it polls.
                 let handler = unsafe { &turn.as_ref().handler };
                 if self.handler == actor {
@@ -1150,7 +1145,7 @@ mod tests;
 
 /// Whether a selection is polling its arms on this thread.
 pub(crate) fn selecting() -> bool {
-    !SELECTING.get().is_null()
+    !current_selection().is_null()
 }
 
 /// One reader owns the obligation to release a producer's turn. The slot

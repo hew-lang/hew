@@ -348,8 +348,10 @@ pub unsafe extern "C" fn hew_checked_task_select_arm_timer(
 /// concurrent consuming observer; checked source ownership establishes this.
 #[no_mangle]
 pub unsafe extern "C" fn hew_checked_task_select_poll(selection: *mut HewCheckedTaskSelect) -> i64 {
+    // A generator that an arm reads may park the turn through this poll.
+    let through = crate::turn_poll::ParkThrough::open();
     // SAFETY: caller retains the observation throughout this poll.
-    unsafe { poll_selection(selection, false) }
+    through.call(|| unsafe { poll_selection(selection, false) })
 }
 
 /// Select the earliest completion, even when several sources are already ready.
@@ -361,8 +363,10 @@ pub unsafe extern "C" fn hew_checked_task_select_poll(selection: *mut HewChecked
 pub unsafe extern "C" fn hew_checked_task_select_poll_first(
     selection: *mut HewCheckedTaskSelect,
 ) -> i64 {
+    // A generator that an arm reads may park the turn through this poll.
+    let through = crate::turn_poll::ParkThrough::open();
     // SAFETY: caller retains the observation throughout this poll.
-    unsafe { poll_selection(selection, true) }
+    through.call(|| unsafe { poll_selection(selection, true) })
 }
 
 unsafe fn poll_selection(selection: *mut HewCheckedTaskSelect, first_completion: bool) -> i64 {

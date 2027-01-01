@@ -1,0 +1,74 @@
+// A generator that computes in a function it calls still lets other actors run,
+// however it is read, and a termination ends the read.
+import std.fs;
+import std.stream;
+
+fn forever(n: i64) -> i64 {
+    var m = n;
+    while m >= 0 {
+        m = (m * 31 + 7) % 1000003;
+    }
+    m
+}
+
+gen fn spins() -> i64 {
+    yield forever(1);
+}
+
+gen fn parts() -> Result<bytes, fs.IoError> {
+    let n = forever(1);
+    yield .Ok(f"{n}".to_bytes());
+}
+
+actor Other {
+    receive fn ping() -> i64 {
+        3
+    }
+}
+
+actor Reader {
+    var items: Stream<i64> = stream.from_generator(spins());
+    var parts: Stream<Result<bytes, fs.IoError>> = stream.from_generator(parts());
+
+    receive fn read(how: i64) -> i64 {
+        match how {
+            0 => self.items.try_recv() ?? -1,
+            1 => self.items.recv() ?? -1,
+            2 => {
+                for item in spins() {
+                    return item;
+                }
+                -1
+            }
+            3 => {
+                select {
+                    item from self.items.recv() => item ?? -1,
+                    after 1h => -3,
+                }
+            }
+            4 => match self.parts.try_recv() {
+                .Some(_) => 1,
+                .None => 0,
+            }
+            _ => ordinary(self.items),
+        }
+    }
+}
+
+fn ordinary(items: Stream<i64>) -> i64 {
+    items.recv() ?? -1
+}
+
+fn main() {
+    for how in 0..6 {
+        let reader = spawn Reader;
+        let other = spawn Other;
+        let read = fork {
+            reader.read(how) handle _ { -2 }
+        };
+        sleep(20ms);
+        println(f"{how}: {other.ping() handle _ { -1 }}");
+        terminate(reader);
+        println(await read);
+    }
+}

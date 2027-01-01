@@ -1,0 +1,42 @@
+// A select whose arm reads a generator that only computes still sees its timer
+// and its other arms, also when nothing else in the program can run.
+import std.stream;
+
+gen fn spins() -> i64 {
+    var m = 1;
+    while m >= 0 {
+        m = (m * 31 + 7) % 1000003;
+    }
+    yield m;
+}
+
+actor Feeder {
+    receive fn feed(consume tx: Sink<i64>) {
+        sleep(5ms);
+        let _ = tx.send(9);
+    }
+}
+
+actor Reader {
+    receive fn first(consume rx: Stream<i64>) -> i64 {
+        let source = stream.from_generator(spins());
+        select {
+            item from source.recv() => item ?? -1,
+            other from rx.recv() => other ?? -2,
+        }
+    }
+}
+
+fn main() {
+    let source = stream.from_generator(spins());
+    let first = select {
+        item from source.recv() => f"item {item ?? -1}",
+        after 20ms => "timer",
+    };
+    println(f"main: {first}");
+    let feeder = spawn Feeder;
+    let reader = spawn Reader;
+    let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let _ = mailbox(feeder).feed(tx);
+    println(f"other arm: {reader.first(rx) handle _ { -3 }}");
+}

@@ -211,6 +211,62 @@ pub(crate) unsafe fn encode_elem_envelope(
     }
 }
 
+/// Decode an item of a foreign byte queue and charge it to the running actor.
+/// Returns 1 with `out` initialized, 0 without a value, or 3 with a fault when
+/// the actor can't hold the item, which is released.
+///
+/// # Safety
+/// As [`decode_elem_envelope`].
+pub(crate) unsafe fn receive_elem_envelope(
+    item: Option<Vec<u8>>,
+    out: *mut c_void,
+    layout: &HewValueLayout,
+    context: &str,
+    fault: &mut *mut crate::fault::HewFault,
+) -> i32 {
+    // SAFETY: forwarded from the caller.
+    let status = unsafe { decode_elem_envelope(item, out, layout, context) };
+    if status != 1 {
+        return status;
+    }
+    let Some(owner) = crate::owned_value_budget::current_owner() else {
+        return 1;
+    };
+    // SAFETY: decoding initialized `out` with this descriptor.
+    match unsafe { owner.acquire_value(layout, out) } {
+        Ok(charge) => {
+            charge.commit();
+            1
+        }
+        Err(failure) => {
+            // SAFETY: as above, and the refused item was never charged.
+            *fault = unsafe { discard_refused_elem(layout, out, failure) };
+            3
+        }
+    }
+}
+
+/// Release a decoded item that its reader's account refused, and make the
+/// reader's fault.
+///
+/// # Safety
+/// `out` holds one value of `layout` that no account holds.
+pub(crate) unsafe fn discard_refused_elem(
+    layout: &HewValueLayout,
+    out: *mut c_void,
+    failure: i32,
+) -> *mut crate::fault::HewFault {
+    if let Some(drop) = layout.drop_fn {
+        // SAFETY: the caller transfers the value.
+        crate::owned_value_budget::with_value_owner(&None, || unsafe { drop(out) });
+    }
+    crate::fault::hew_fault_new(if failure == hew_cabi::managed::HEAP_EXCEEDED {
+        crate::internal::types::HEW_TRAP_HEAP_EXCEEDED
+    } else {
+        crate::internal::types::HEW_TRAP_USER_PANIC
+    })
+}
+
 /// Decode one queue envelope into the consumer's out slot (the recv side).
 ///
 /// Returns 1 when a value was written to `out`, including empty string or

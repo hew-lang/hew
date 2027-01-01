@@ -1,4 +1,5 @@
 import std.fs;
+import std.net;
 import std.os;
 import std.process;
 
@@ -6,9 +7,8 @@ import std.process;
 // cancelled wait releases its watch and keeps no thread, so after a hundred
 // of them an ordinary blocking-pool call (the file write) still runs, and
 // the child is still there to stop and reap. Where the OS lists this
-// process's threads (Linux), the cancelled waits leave none behind; the
-// blocking pool may have started a thread or two of its own meanwhile. The
-// child is this program run again in another role, so every host has it.
+// process's threads (Linux), the cancelled waits leave none behind. The
+// children are this program run again in another role, so every host has them.
 fn threads() -> i64 {
     match fs.list_dir("/proc/self/task") {
         .Ok(tasks) => tasks.len(),
@@ -16,18 +16,8 @@ fn threads() -> i64 {
     }
 }
 
-fn main() {
-    let args = os.args();
-    if args.len() > 1 {
-        sleep(30s);
-        return;
-    }
-    // The first timer starts the runtime's own I/O thread. A wait starts it only
-    // if the child is still running, so it must exist before the count.
-    sleep(1ms);
-    let child = process.start(process.command(args[0], ["sleep"])).expect("sleeping child starts");
+fn cancelled_waits(child: process.Child) -> i64 {
     var deadlines = 0;
-    let before = threads();
     for _ in 0..100 {
         let outcome = scope within 2ms {
             match child.wait() {
@@ -44,9 +34,33 @@ fn main() {
             deadlines = deadlines + 1;
         }
     }
+    deadlines
+}
+
+// The runtime starts its own I/O thread once, at the first wait for a socket or
+// a child. Start it with a listener, so that the count is the waits' alone.
+fn start_io_thread() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let _ = scope within 1ms {
+        listener.accept().is_ok()
+    } handle failure { false };
+}
+
+fn main() {
+    let args = os.args();
+    if args.len() > 1 {
+        if args[1] == "sleep" {
+            sleep(30s);
+        }
+        return;
+    }
+    let child = process.start(process.command(args[0], ["sleep"])).expect("sleeping child starts");
+    start_io_thread();
+    let before = threads();
+    let deadlines = cancelled_waits(child);
     let kept = threads() - before;
     println(f"deadlines: {deadlines}");
-    println(f"waits kept threads: {kept >= 10}");
+    println(f"threads kept: {kept}");
     let path = f"{os.temp_dir()}/hew-wait-cancel-{os.pid()}.txt";
     fs.write(path, "written").expect("write");
     println(f"write after cancelled waits: {fs.read(path).expect("read")}");

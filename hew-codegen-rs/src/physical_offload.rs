@@ -163,8 +163,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok(())
     }
 
-    /// `release(env, result_live)`: destroy the arguments, then the result
-    /// when the job produced one nobody took.
+    /// `release(env, result)`: destroy the arguments, or the result when the
+    /// job produced one nobody took. They belong to different accounts, so the
+    /// runtime asks for each.
     fn emit_offload_release(
         &self,
         offload: &PhysicalOffload,
@@ -185,7 +186,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 CodegenError::FailClosed("offload release lacks its environment".into())
             })?
             .into_pointer_value();
-        let result_live = function
+        let result = function
             .get_nth_param(1)
             .ok_or_else(|| {
                 CodegenError::FailClosed("offload release lacks its result flag".into())
@@ -205,36 +206,37 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .llvm_ctx("load offload owner")?;
             values.destroy_loaded_value(value, layout, action)
         };
+        let inputs = self.ctx.append_basic_block(function, "offload.inputs");
+        let output = self.ctx.append_basic_block(function, "offload.result");
+        let done = self.ctx.append_basic_block(function, "offload.released");
+        let of_result = builder
+            .build_int_compare(
+                IntPredicate::NE,
+                result,
+                self.ctx.i32_type().const_zero(),
+                "offload.releases.result",
+            )
+            .llvm_ctx("test which offload owner to release")?;
+        builder
+            .build_conditional_branch(of_result, output, inputs)
+            .llvm_ctx("select offload release")?;
+        builder.position_at_end(inputs);
         for (index, slot) in offload.params.iter().enumerate() {
             if !offload.kind.borrows(index) {
                 destroy(index, slot)?;
             }
         }
-        if let Some(slot) = offload
-            .result
-            .as_ref()
-            .filter(|slot| slot.recipe.destroy.is_some())
-        {
-            let live = self.ctx.append_basic_block(function, "offload.result.live");
-            let done = self.ctx.append_basic_block(function, "offload.released");
-            let owned = builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    result_live,
-                    self.ctx.i32_type().const_zero(),
-                    "offload.result.owned",
-                )
-                .llvm_ctx("test offload result ownership")?;
-            builder
-                .build_conditional_branch(owned, live, done)
-                .llvm_ctx("select offload result release")?;
-            builder.position_at_end(live);
+        builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish offload input release")?;
+        builder.position_at_end(output);
+        if let Some(slot) = &offload.result {
             destroy(offload.params.len(), slot)?;
-            builder
-                .build_unconditional_branch(done)
-                .llvm_ctx("finish offload result release")?;
-            builder.position_at_end(done);
         }
+        builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish offload result release")?;
+        builder.position_at_end(done);
         builder
             .build_return(None)
             .llvm_ctx("finish offload release")?;

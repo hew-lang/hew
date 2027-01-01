@@ -901,7 +901,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .build_store(fault_slot, raised)
             .llvm_ctx("retain the unhandled failure")?;
         if release_text {
-            let release = external_drop(self.ctx, &self.llvm, "hew_string_drop")?;
+            let release = external_drop(self.ctx, &self.llvm, "hew_string_drop_managed")?;
             builder
                 .build_call(release, &[text.into()], "")
                 .llvm_ctx("release the rendered failure")?;
@@ -2924,6 +2924,54 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .into_int_value())
     }
 
+    /// Those of `sources` that own something, each with its release.
+    pub(super) fn owned_arguments(
+        &self,
+        sources: &[StorageId],
+    ) -> CodegenResult<Vec<(StorageId, DestroyAction)>> {
+        let mut owned = Vec::new();
+        for source in sources {
+            let recipe = self.module.actor_recipes.get(&self.storage(*source)?.ty);
+            if let Some(action) = recipe.and_then(|recipe| recipe.destroy) {
+                owned.push((*source, action));
+            }
+        }
+        Ok(owned)
+    }
+
+    /// Name the arguments in `owned` in a table that a runtime transfer walks.
+    pub(super) fn argument_table(
+        &self,
+        frame: &coro::Frame<'ctx>,
+        owned: &[(StorageId, DestroyAction)],
+        name: &str,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        let mut rows = Vec::with_capacity(owned.len());
+        for (source, _) in owned {
+            let layout = managed::ensure_value_layout(
+                self.ctx,
+                self.target_data,
+                self.llvm,
+                self.module,
+                &self.storage(*source)?.ty,
+            )?;
+            rows.push((layout, self.slots[source.0 as usize]));
+        }
+        frame.value_table(self.ctx, &self.builder, &rows, name)
+    }
+
+    /// Release the arguments of an `init` that never ran.
+    fn release_init_arguments(&self, owned: &[(StorageId, DestroyAction)]) -> CodegenResult<()> {
+        for (source, action) in owned.iter().rev() {
+            self.release_loaded(
+                self.load(*source, "spawn.unused.init.argument")?,
+                self.layout(&self.storage(*source)?.ty)?,
+                *action,
+            )?;
+        }
+        Ok(())
+    }
+
     fn emit_actor_spawn(
         &self,
         actor: &SemActor,
@@ -2997,7 +3045,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 "spawn operands do not cover the spawn-supplied fields".into(),
             ));
         }
-        for ((index, _), source) in spawn_fields.iter().zip(sources) {
+        let (fields, init_arguments) = sources.split_at(spawn_fields.len());
+        let handed = self.owned_arguments(init_arguments)?;
+        for ((index, _), source) in spawn_fields.iter().zip(fields) {
             let field = self
                 .builder
                 .build_struct_gep(state_repr, state, *index, "spawn.field")
@@ -3190,32 +3240,28 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("enter actor construction")?;
         self.builder.position_at_end(unavailable);
         // Reservation consumed state, but init has not consumed its parameters.
-        for source in sources.iter().skip(spawn_fields.len()).rev() {
-            let storage = self.storage(*source)?;
-            if let Some(action) = self
-                .module
-                .actor_recipes
-                .get(&storage.ty)
-                .and_then(|recipe| recipe.destroy)
-            {
-                self.release_loaded(
-                    self.load(*source, "spawn.unused.init.argument")?,
-                    self.layout(&storage.ty)?,
-                    action,
-                )?;
-            }
-        }
+        self.release_init_arguments(&handed)?;
         self.builder
             .build_unconditional_branch(complete)
             .llvm_ctx("finish refused actor construction")?;
         let unavailable_end = self.builder.get_insert_block().unwrap();
         self.builder.position_at_end(initialize);
+        // `init` consumes its arguments as the new actor, so they change owner
+        // together with the state.
+        let arguments = self.argument_table(frame, &handed, "spawn.init.arguments")?;
         let prepare = get_or_declare_external(
             self.llvm,
             "hew_actor_prepare_managed_state",
-            self.ctx
-                .i32_type()
-                .fn_type(&[size_ty.into(), ptr.into(), ptr.into()], false),
+            self.ctx.i32_type().fn_type(
+                &[
+                    size_ty.into(),
+                    ptr.into(),
+                    ptr.into(),
+                    size_ty.into(),
+                    ptr.into(),
+                ],
+                false,
+            ),
         )?;
         let poll = self
             .ctx
@@ -3233,20 +3279,34 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let status = call_value(
             &self.builder,
             prepare,
-            &[token.into(), construction.into(), self.active_fault.into()],
+            &[
+                token.into(),
+                construction.into(),
+                arguments.into(),
+                size_ty.const_int(handed.len() as u64, false).into(),
+                self.active_fault.into(),
+            ],
             "spawn.managed.status",
         )?
         .into_int_value();
+        let refused = self
+            .ctx
+            .append_basic_block(self.value, "spawn.managed.refused");
         self.builder
             .build_switch(
                 status,
-                rollback,
+                refused,
                 &[
                     (self.ctx.i32_type().const_zero(), pending),
                     (self.ctx.i32_type().const_int(1, false), ready),
                 ],
             )
             .llvm_ctx("route initial managed adoption")?;
+        self.builder.position_at_end(refused);
+        self.release_init_arguments(&handed)?;
+        self.builder
+            .build_unconditional_branch(rollback)
+            .llvm_ctx("roll back a refused adoption")?;
         self.builder.position_at_end(pending);
         frame.suspend(
             self.ctx,
@@ -3259,10 +3319,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             let callable = callable(self.module, body)?;
             let mut arguments: Vec<BasicMetadataValueEnum<'ctx>> = vec![state.into()];
             if Some(body) == actor.init {
-                for (source, parameter) in sources
-                    .iter()
-                    .skip(spawn_fields.len())
-                    .zip(callable.params.iter().skip(1))
+                for (source, parameter) in init_arguments.iter().zip(callable.params.iter().skip(1))
                 {
                     arguments.push(match parameter.carrier {
                         ParamCarrier::Direct => self.load(*source, "init.argument")?.into(),

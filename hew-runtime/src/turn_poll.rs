@@ -1034,8 +1034,9 @@ pub(crate) struct Span {
 }
 
 /// Lets a poll in the generated code a runtime call runs park the turn
-/// through that call. The caller opens it in its outermost frame and makes
-/// each call into generated code through [`ParkThrough::call`].
+/// through that call. The function that generated code calls opens it, and a
+/// helper that makes the call into generated code borrows it: opened in a
+/// helper, it vouches only where the helper happens to be inlined.
 pub(crate) struct ParkThrough {
     entry: usize,
     _thread_bound: std::marker::PhantomData<*mut ()>,

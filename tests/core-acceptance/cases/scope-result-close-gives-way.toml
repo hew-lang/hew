@@ -1,0 +1,16 @@
+[[case]]
+id = "scope-result-close-gives-way"
+intent = "A close that a scope runs for an untaken result lets other work run while it computes."
+source = "cases/scope-result-close-gives-way.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+workers = [1, 2]
+
+[case.expected]
+stdout = """
+3
+closed true
+1
+"""
+exit = 0

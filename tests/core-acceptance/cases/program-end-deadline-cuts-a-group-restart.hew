@@ -1,0 +1,28 @@
+// A group restart waits for the stop hook of a background child. The shutdown
+// deadline cuts it, and the report names the child that is still to come back.
+#[background]
+actor Ticker {
+    #[on(stop)]
+    fn closing() {
+        sleep(1h);
+    }
+}
+
+actor Worker {
+    init() {
+        println("started");
+    }
+}
+
+supervisor App {
+    strategy: one_for_all;
+    intensity: 3 within 60s;
+    child ticker: Ticker;
+    child worker: Worker;
+}
+
+fn main() {
+    let app = spawn App;
+    terminate(app.worker);
+    shutdown(within: 300ms);
+}

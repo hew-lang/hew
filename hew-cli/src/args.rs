@@ -595,7 +595,7 @@ pub struct RunArgs {
     pub timeout: Option<String>,
     /// Run on the single-thread driver with a virtual clock. Without the flag,
     /// a `HEW_DETERMINISTIC` environment variable selects the same driver and
-    /// passes its configuration through unchanged.
+    /// passes its configuration through.
     #[arg(long)]
     pub deterministic: bool,
     /// Choose how the deterministic driver picks ready work.
@@ -643,14 +643,15 @@ impl RunArgs {
     /// `HEW_DETERMINISTIC` value (empty selects the driver's defaults).
     pub fn deterministic_env(&self) -> Option<String> {
         if !self.deterministic {
-            return std::env::var("HEW_DETERMINISTIC").ok();
+            let inherited = std::env::var("HEW_DETERMINISTIC").ok()?;
+            return Some(format!("{inherited},host=refuse"));
         }
         let schedule = match self.schedule.unwrap_or(TestSchedule::Fifo) {
             TestSchedule::Fifo => "fifo",
             TestSchedule::Random => "random",
         };
         Some(format!(
-            "schedule={schedule},seed={:#x}",
+            "schedule={schedule},seed={:#x},host=refuse",
             self.seed.unwrap_or(0)
         ))
     }

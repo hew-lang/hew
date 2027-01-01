@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::lifetime::live_actors::ActorPin;
@@ -52,6 +52,8 @@ pub(crate) struct Tree {
     ending: AtomicBool,
     /// The restart delays on the process wheel. Taken before the state.
     delays: Mutex<HashMap<ArmingId, Armed>>,
+    /// The `restarted` waits on roles of the tree.
+    awaited: Mutex<Vec<AwaitedRole>>,
     /// What was decided and has yet to be reported, in that order. Filled
     /// under the state's lock.
     reports: Mutex<VecDeque<Report>>,
@@ -119,7 +121,11 @@ impl Tree {
     /// Apply `event`. The caller may hold a roster and a book; it carries out
     /// the orders once it holds neither.
     pub(super) fn apply(self: &Arc<Self>, event: Event) -> Orders {
-        self.change(|forest, now| ((), forest.apply(event, now))).1
+        self.change(|forest, now| {
+            let background = forest.is_background_event(&event);
+            ((), forest.apply(event, now), background)
+        })
+        .1
     }
 
     /// Admit a set member the program started (see [`Forest::admit`]).
@@ -131,17 +137,20 @@ impl Tree {
         actor: u64,
     ) -> (Admission, Orders) {
         self.change(|forest, now| {
+            let background = declared.background;
             let admission = forest.admit(node, role, declared, actor, now);
-            (admission, Vec::new())
+            (admission, Vec::new(), background)
         })
     }
 
+    /// Make a `change`, which answers what it decided and whether it is about
+    /// `#[background]` children alone.
     fn change<T>(
         self: &Arc<Self>,
-        change: impl FnOnce(&mut Forest, u64) -> (T, Vec<Command>),
+        change: impl FnOnce(&mut Forest, u64) -> (T, Vec<Command>, bool),
     ) -> (T, Orders) {
         let mut forest = self.forest.lock_or_recover();
-        let (answer, commands) = change(&mut forest, crate::clock::runtime_now_ns());
+        let (answer, commands, background) = change(&mut forest, crate::clock::runtime_now_ns());
         let mut closed = Vec::new();
         for command in &commands {
             match command {
@@ -160,11 +169,18 @@ impl Tree {
         if !reports.is_empty() {
             self.reports.lock_or_recover().extend(reports);
         }
+        // Counted before a reader can see the new state.
+        let background = background
+            && commands
+                .iter()
+                .all(|command| forest.is_background_command(command));
+        let under_way = UnderWay::begin(!background);
         drop(forest);
         let orders = Orders {
             tree: Arc::clone(self),
             commands,
             closed,
+            under_way,
         };
         (answer, orders)
     }
@@ -273,9 +289,20 @@ impl Tree {
     }
 
     /// Whether a restart delay is on the wheel.
-    #[cfg(test)]
     pub(super) fn has_armed(&self) -> bool {
         !self.delays.lock_or_recover().is_empty()
+    }
+
+    /// Whether a restart delay can end a `restarted` wait.
+    fn awaits_delay(&self) -> bool {
+        if !self.has_armed() {
+            return false;
+        }
+        let roles = self.awaited.lock_or_recover().clone();
+        roles.into_iter().any(|(owner, slot)| {
+            super::role::role_view(owner, slot, None)
+                .is_some_and(|view| self.read(|forest| forest.waits_on_delay(&view.address)))
+        })
     }
 
     /// End every restart delay on the wheel now, as if its time had come.
@@ -355,6 +382,81 @@ fn report_of(command: &Command) -> Option<Report> {
     })
 }
 
+/// How many orders are yet to be carried out, and how many there ever were.
+#[derive(Debug)]
+struct Count {
+    under_way: AtomicUsize,
+    issued: AtomicUsize,
+}
+
+impl Count {
+    const fn new() -> Self {
+        Self {
+            under_way: AtomicUsize::new(0),
+            issued: AtomicUsize::new(0),
+        }
+    }
+}
+
+static ALL: Count = Count::new();
+/// Those about more than `#[background]` children, whose restarts hold no
+/// program open.
+static FOREGROUND: Count = Count::new();
+
+fn count(foreground_only: bool) -> &'static Count {
+    if foreground_only {
+        &FOREGROUND
+    } else {
+        &ALL
+    }
+}
+
+/// Orders that are yet to be carried out. Until then a tree's state can name a
+/// step that no turn, timer or message stands for, so they are work of their
+/// own: a delay that is over and whose build nobody was asked for, or a
+/// supervisor that gave up and whose stop has yet to begin.
+#[derive(Debug)]
+pub(super) struct UnderWay {
+    foreground: bool,
+}
+
+impl UnderWay {
+    fn begin(foreground: bool) -> Self {
+        let ticket = Self { foreground };
+        for count in ticket.counts() {
+            count.under_way.fetch_add(1, Ordering::SeqCst);
+            count.issued.fetch_add(1, Ordering::SeqCst);
+        }
+        ticket
+    }
+
+    fn counts(&self) -> impl Iterator<Item = &'static Count> {
+        [&ALL]
+            .into_iter()
+            .chain(self.foreground.then_some(&FOREGROUND))
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        for count in self.counts() {
+            count.under_way.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Whether what some tree decided is yet to be carried out: anything, or what
+/// is about more than `#[background]` children.
+pub(crate) fn orders_under_way(foreground_only: bool) -> bool {
+    count(foreground_only).under_way.load(Ordering::SeqCst) != 0
+}
+
+/// Grows with every change of a tree, or with those about more than
+/// `#[background]` children.
+pub(crate) fn orders_issued(foreground_only: bool) -> usize {
+    count(foreground_only).issued.load(Ordering::SeqCst)
+}
+
 /// What an event leaves to do once every supervision lock is released.
 #[must_use = "a report's commands are carried out after its locks are dropped"]
 pub(crate) struct Orders {
@@ -362,6 +464,7 @@ pub(crate) struct Orders {
     commands: Vec<Command>,
     /// Each actor whose admission closed stays until its end is requested.
     closed: Vec<ActorPin>,
+    under_way: UnderWay,
 }
 
 impl Orders {
@@ -381,10 +484,13 @@ impl Orders {
     pub(super) fn append(&mut self, later: Self) {
         self.commands.extend(later.commands);
         self.closed.extend(later.closed);
+        if later.under_way.foreground {
+            self.under_way = later.under_way;
+        }
     }
 
     pub(crate) fn carry_out(self) {
-        super::executor::carry_out(&self.tree, self.commands);
+        super::executor::carry_out(&self.tree, self.commands, self.under_way);
     }
 }
 
@@ -426,6 +532,45 @@ fn trees() -> Vec<Arc<Tree>> {
         .values()
         .filter_map(Weak::upgrade)
         .collect()
+}
+
+/// A role as an actor handle names it: its supervisor and the slot there.
+type AwaitedRole = (crate::lifetime::local_handles::HewLocalPidId, super::Slot);
+
+/// A `restarted` wait on a role of the tree, which a restart delay can end.
+#[derive(Debug)]
+pub(super) struct Awaited {
+    tree: Arc<Tree>,
+    role: AwaitedRole,
+}
+
+impl Awaited {
+    pub(super) fn new(tree: &Arc<Tree>, role: AwaitedRole) -> Self {
+        tree.awaited.lock_or_recover().push(role);
+        let tree = Arc::clone(tree);
+        Self { tree, role }
+    }
+}
+
+impl Drop for Awaited {
+    fn drop(&mut self) {
+        let mut roles = self.tree.awaited.lock_or_recover();
+        if let Some(at) = roles.iter().position(|role| *role == self.role) {
+            roles.swap_remove(at);
+        }
+    }
+}
+
+/// Whether the restart delays wake nothing by themselves. After a shutdown
+/// request one is there only for other work, and of that it can end only a
+/// `restarted` wait (HEW-SPEC-2026 §5.9.3).
+pub(crate) fn delays_yield() -> bool {
+    crate::program_end::is_requested() && !trees().iter().any(|tree| tree.awaits_delay())
+}
+
+/// Whether `callback` ends a restart delay.
+pub(crate) fn ends_a_delay(callback: crate::timer_wheel::HewTimerCb) -> bool {
+    std::ptr::fn_addr_eq(callback, delay_elapsed as crate::timer_wheel::HewTimerCb)
 }
 
 /// Write what every supervisor has decided so far, for an ending of the process
@@ -496,11 +641,13 @@ pub(crate) fn restarting_faults() -> Vec<(FaultId, bool)> {
         .collect()
 }
 
-/// The roles that wait out a delay after an end that was no crash.
-pub(crate) fn delayed_returns() -> Vec<crate::exit_status::RoleLabel> {
+/// The roles that a restart has yet to bring back, except `#[background]` ones
+/// and those an ordinary crash stands for. One that waits out its delay counts
+/// if `delays` do.
+pub(crate) fn foreground_returns(delays: bool) -> Vec<crate::exit_status::RoleLabel> {
     trees()
         .iter()
-        .flat_map(|tree| tree.read(|forest| forest.delayed_returns().collect::<Vec<_>>()))
+        .flat_map(|tree| tree.read(|forest| forest.foreground_returns(delays)))
         .filter_map(|(node, role)| {
             let pin = pin_current_supervisor(token_of(node.0))?;
             super::lifecycle::label_of(pin.supervisor(), role)
@@ -508,11 +655,21 @@ pub(crate) fn delayed_returns() -> Vec<crate::exit_status::RoleLabel> {
         .collect()
 }
 
-/// Whether a restart is under way in any tree: any, or one that is not
-/// waiting out a delay.
-#[cfg(target_arch = "wasm32")]
-pub(super) fn is_restarting(delayed: bool) -> bool {
+/// Whether work of the program waits for the end of a supervised `actor`.
+pub(crate) fn work_awaits_end(actor: &crate::actor::HewActor) -> bool {
+    let completion = actor.native_completion();
+    let seat = completion.and_then(|completion| completion.seat.get());
+    seat.is_some_and(|seat| {
+        let (node, role) = (seat.node(), seat.role);
+        seat.tree()
+            .read(|forest| forest.work_awaits_end(node, role))
+    })
+}
+
+/// Whether a restart is under way in any tree that is `wanted`, by whether it
+/// waits out a delay.
+pub(crate) fn any_restart(wanted: impl Fn(bool) -> bool) -> bool {
     trees()
         .iter()
-        .any(|tree| tree.read(|forest| forest.is_restarting(delayed)))
+        .any(|tree| tree.read(|forest| forest.restarts().any(&wanted)))
 }

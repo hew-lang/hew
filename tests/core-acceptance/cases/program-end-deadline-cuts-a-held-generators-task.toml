@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-deadline-cuts-a-held-generators-task"
+intent = "A shutdown deadline ends the actor whose generator still has a task at work, and names it."
+source = "cases/program-end-deadline-cuts-a-held-generators-task.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "1\n"
+exit = 1
+reports = "hew: shutdown deadline (50ms) reached; cancelled 1 actor\nhew:   Holder#1: waiting for a task\n"

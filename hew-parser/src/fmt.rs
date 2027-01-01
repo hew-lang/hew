@@ -509,6 +509,17 @@ impl<'a> Formatter<'a> {
             return false;
         };
         let after_dot = open >= 2 && matches!(self.tokens[open - 2].0, hew_lexer::Token::Dot);
+        // `name from (source)` in a `select` arm: nothing else puts `from`
+        // straight after a pattern.
+        if matches!(previous, hew_lexer::Token::Identifier("from"))
+            && open >= 2
+            && matches!(
+                self.tokens[open - 2].0,
+                hew_lexer::Token::Identifier(_) | hew_lexer::Token::RightParen
+            )
+        {
+            return false;
+        }
         // `when` can be a contextual name, but also introduces a machine
         // guard. Calls mark their own parentheses before formatting arguments;
         // treating a guard's first group as a call would discard it.

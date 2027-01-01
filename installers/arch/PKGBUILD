@@ -82,4 +82,5 @@ package() {
   install -Dm644 "${_srcdir}/LICENSE-MIT"    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE-MIT"
   install -Dm644 "${_srcdir}/LICENSE-APACHE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE-APACHE"
   install -Dm644 "${_srcdir}/NOTICE"         "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+  install -Dm644 "${_srcdir}/THIRD-PARTY-LICENSES" "${pkgdir}/usr/share/licenses/${pkgname}/THIRD-PARTY-LICENSES"
 }

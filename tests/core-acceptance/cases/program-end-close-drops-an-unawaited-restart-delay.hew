@@ -1,0 +1,64 @@
+// A shutdown request ends a restart delay that no other work waits for
+// (HEW-SPEC-2026 §5.9.3). One child's delay is armed before the request. The
+// other child's replacement fails once all other work is done, which arms a
+// new delay.
+import std.restart;
+
+actor Gate {
+    var starts: i64 = 0;
+    receive fn next() -> i64 {
+        starts += 1;
+        starts
+    }
+}
+
+actor Broken {
+    init(gate: Gate) {
+        let start = gate.next().expect("gate");
+        println(f"start {start}");
+        if start > 1 {
+            sleep(200ms);
+            panic("the replacement fails");
+        }
+    }
+    receive fn crash() {
+        panic("broken");
+    }
+}
+
+actor Worker {
+    receive fn crash() {
+        panic("worker");
+    }
+    #[on(stop)]
+    fn finish() {
+        println("worker stops");
+    }
+}
+
+actor Steady {
+    receive fn work() {
+        sleep(150ms);
+        println("accepted work finishes");
+    }
+    #[on(stop)]
+    fn finish() {
+        println("steady stops");
+    }
+}
+
+supervisor Tree(gate: Gate) {
+    intensity: 9 within 60s;
+    child steady: Steady;
+    child worker: Worker backoff: restart.exponential(initial: 1h, maximum: 2h);
+    child broken: Broken { gate: gate } backoff: restart.exponential(initial: 100ms, maximum: 2h);
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let tree = spawn Tree { gate: gate };
+    let _ = tree.worker.crash();
+    let _ = tree.broken.crash();
+    let _ = mailbox(tree.steady).work();
+    shutdown();
+}

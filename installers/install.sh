@@ -436,7 +436,7 @@ main() {
             >"${INSTALL_PREFIX}/completions/hew.${shell}" 2>/dev/null || true
     done
 
-    for f in LICENSE-MIT LICENSE-APACHE NOTICE README.md; do
+    for f in LICENSE-MIT LICENSE-APACHE NOTICE THIRD-PARTY-LICENSES README.md; do
         [ -f "${extracted_dir}/${f}" ] && cp -f "${extracted_dir}/${f}" "${INSTALL_PREFIX}/${f}"
     done
 

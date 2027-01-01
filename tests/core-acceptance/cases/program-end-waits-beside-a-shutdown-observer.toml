@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-waits-beside-a-shutdown-observer"
+intent = "A held generator's task is work while the actor's own turn only waits for the shutdown, and its own wait for the shutdown lets the program end."
+source = "cases/program-end-waits-beside-a-shutdown-observer.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "1\ntask done\nclosing\n"
+exit = 0
+reports = ""

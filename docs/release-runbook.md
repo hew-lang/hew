@@ -459,7 +459,8 @@ git commit -m "chore(release): prepare ${release_tag}"
 `scripts/release-identity.sh` prints the tag only when Cargo.toml,
 `hew-wasm-host/package.json`,
 `hew-browser-compiler/package.json`, `docs/syntax-data.json` and
-`docs/releases/<tag>.md` agree, and, for a final release, `BREAKING.md` has
+`docs/releases/<tag>.md` agree, `hew-pkg/src/trust.rs` lists the official
+registry's proof key and its spare, and, for a final release, `BREAKING.md` has
 its `## Hew X.Y.Z` section and no `## Unreleased` section.
 
 The release workflow publishes the notes through

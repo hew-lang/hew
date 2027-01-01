@@ -71,7 +71,8 @@ the race is intermittent.
   nothing is ready. Set it empty on the command of any test whose program has
   short deadlines or uses `sleep` to order work: `after 10ms` then never races a
   busy host. A program that talks to a real peer, signal or descriptor needs the
-  host clock.
+  host clock. `host=refuse`, which `hew test` and `hew run --deterministic` add,
+  ends a program that reaches for one; `HEW_DETERMINISTIC` alone allows it.
 - **Seeded repeats** — `make test-schedules FILTER='test(name)'` for hew-cli's
   tests and `cargo xtask core-acceptance --repeat N` for the acceptance cases run
   the same program under many seeds. For a program that runs on worker threads

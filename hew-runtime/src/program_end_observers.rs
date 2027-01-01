@@ -1,9 +1,7 @@
 //! Sticky Close readiness, shared by Hew waits and protocol admission.
 
 use super::queued_messages;
-use crate::actor_native::wait_graph::join;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::actor_native::wait_graph::TaskRoot;
+use crate::actor_native::wait_graph::{join, TaskWait};
 use crate::lifetime::live_actors::ActorIncarnation;
 use crate::util::MutexExt;
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,9 +41,6 @@ pub(crate) struct Observers {
     pub(crate) joins: BTreeMap<u64, join::Join>,
     pub(crate) calls: BTreeMap<u64, std::sync::Arc<join::Pending>>,
     pub(crate) holds: BTreeMap<u64, (ActorIncarnation, Owner, bool)>,
-    /// Tasks that wait for a set to take in the member they started.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) starts: BTreeMap<u64, (Owner, TaskRoot)>,
     waits: BTreeMap<u64, (Owner, Notification)>,
 }
 
@@ -57,8 +52,6 @@ pub(crate) fn observers() -> MutexGuard<'static, Observers> {
         joins: BTreeMap::new(),
         calls: BTreeMap::new(),
         holds: BTreeMap::new(),
-        #[cfg(not(target_arch = "wasm32"))]
-        starts: BTreeMap::new(),
     });
     OBSERVERS.lock_or_recover()
 }
@@ -70,7 +63,6 @@ pub(super) fn reset() {
         observers.closed = false;
         observers.joins.clear();
         observers.holds.clear();
-        observers.starts.clear();
         (
             std::mem::take(&mut observers.calls),
             std::mem::take(&mut observers.waits),
@@ -175,21 +167,17 @@ pub(crate) fn observer_only_turn(actor: &crate::actor::HewActor) -> bool {
     queued_messages(actor) == 0 && observers().passive().contains(&Owner::Actor(actor.id))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn passive_tasks() -> usize {
-    let stdin_readers = if super::signal_releases_stdin() {
-        crate::reactor::tasks_waiting_for_stdin()
-    } else {
-        Vec::new()
-    };
-    let graph = observers();
-    let mut passive = graph.passive();
-    graph.add_parked_tasks(&mut passive);
-    passive.extend(stdin_readers);
-    passive
+/// Whether one of `tasks` does more than wait for Close.
+pub(super) fn any_works(tasks: &[std::sync::Arc<TaskWait>]) -> bool {
+    // A task dropped here may take the observers' lock.
+    let running: Vec<_> = tasks
         .iter()
-        .filter(|owner| matches!(owner, Owner::Task(_)))
-        .count()
+        .filter_map(|task| task.root.get()?.upgrade())
+        .collect();
+    let passive = observers().passive();
+    running
+        .iter()
+        .any(|task| !passive.contains(&Owner::Task(task.identity())))
 }
 
 pub(crate) fn observing_tasks() -> usize {
@@ -247,8 +235,6 @@ impl TaskJoin {
                 owner,
                 children: tasks,
                 all,
-                #[cfg(not(target_arch = "wasm32"))]
-                task: join::current_task(),
             },
         );
         drop(observers);

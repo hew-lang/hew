@@ -672,6 +672,73 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ok_or_else(|| CodegenError::FailClosed("missing native supervisor descriptor".into()))
     }
 
+    /// Take the arguments that a supervisor will keep out of the account of the
+    /// code that starts it, before they move into the config. A busy value
+    /// suspends this body, also while it is cancelled, until it can move.
+    fn hand_off_arguments(&self, sources: &[StorageId]) -> CodegenResult<()> {
+        let owned = self.owned_arguments(sources)?;
+        if owned.is_empty() {
+            return Ok(());
+        }
+        let frame = self.frame.as_ref().ok_or_else(|| {
+            CodegenError::FailClosed("supervisor construction requires a resumable body".into())
+        })?;
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let word = self.ctx.ptr_sized_int_type(self.target_data, None);
+        let table = self.argument_table(frame, &owned, "supervisor.handoff")?;
+        let operation = frame.storage(self.ctx, ptr.into(), "supervisor.handoff.pending")?;
+        self.builder
+            .build_store(operation, ptr.const_null())
+            .llvm_ctx("start the argument handoff")?;
+        let function = runtime_abi::declare(self.ctx, self.llvm, "hew_supervisor_handoff_poll")?;
+        let poll = self
+            .ctx
+            .append_basic_block(self.value, "supervisor.handoff.poll");
+        let busy = self
+            .ctx
+            .append_basic_block(self.value, "supervisor.handoff.busy");
+        let left = self
+            .ctx
+            .append_basic_block(self.value, "supervisor.handoff.left");
+        self.builder
+            .build_unconditional_branch(poll)
+            .llvm_ctx("poll the argument handoff")?;
+        self.builder.position_at_end(poll);
+        let status = call_value(
+            &self.builder,
+            function,
+            &[
+                frame.state.into(),
+                table.into(),
+                word.const_int(owned.len() as u64, false).into(),
+                operation.into(),
+            ],
+            "supervisor.handoff.status",
+        )?
+        .into_int_value();
+        let done = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                status,
+                self.ctx.i32_type().const_zero(),
+                "supervisor.handoff.done",
+            )
+            .llvm_ctx("inspect the argument handoff")?;
+        self.builder
+            .build_conditional_branch(done, left, busy)
+            .llvm_ctx("route the argument handoff")?;
+        self.builder.position_at_end(busy);
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Named(HewTurnWait::Unnamed),
+            poll,
+        )?;
+        self.builder.position_at_end(left);
+        Ok(())
+    }
+
     /// Build the config from the construction arguments and hand the runtime
     /// the declared children in order. A child that cannot be spawned fails
     /// the construction, so a supervisor handle always names a complete tree.
@@ -716,6 +783,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let stop_bounds =
             &sources[supervisor.config.len() + backoffs.len()..][..stop_children.len()];
         let sources = &sources[..supervisor.config.len()];
+        self.hand_off_arguments(sources)?;
         let child_count = u32::try_from(supervisor.children.len())
             .map_err(|_| CodegenError::FailClosed("supervisor child count exceeds u32".into()))?;
         let ptr = self.ctx.ptr_type(AddressSpace::default());
@@ -1119,6 +1187,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let waker = call_value(&self.builder, wake, &[frame.state.into()], "start.waker")?;
         let first = self.load(sources[0], "start.owner")?;
         let op = if let Some((child, spawn, keys, temporary)) = start {
+            self.hand_off_arguments(&sources[1..])?;
             let [adapter, data, drop, code] = self.member_pack(spawn, keys, temporary, sources)?;
             let new = get_or_declare_external(
                 self.llvm,

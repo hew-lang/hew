@@ -123,6 +123,10 @@ pub struct Declared {
     /// The role's place in start order.
     pub start: u32,
     pub backoff: Option<Backoff>,
+    /// Its actor is `#[background]`, or every child of its supervisor is:
+    /// nothing that it alone does holds the program (spec 5.9.1). The book
+    /// learns it of a supervisor once that has started.
+    pub background: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -283,6 +287,8 @@ pub enum Event {
     /// Every child of `node` started once.
     Started {
         node: NodeId,
+        /// Each set it declares, empty or not, is of `#[background]` actors.
+        background_sets: bool,
     },
     /// A supervised actor crashed. Published before its caller is answered. A
     /// fault in a stop hook is not one: it counts on its own (spec 5.10.3 rule 4).
@@ -400,6 +406,8 @@ pub enum Command {
     Settle {
         fault: FaultId,
         outcome: Outcome,
+        /// A `#[background]` child raised it.
+        background: bool,
     },
     /// `role` will not hold an incarnation again.
     Spent {
@@ -519,12 +527,10 @@ impl Forest {
                 role,
                 occupant,
             } => self.install(node, role, occupant, now),
-            Event::Started { node } => {
-                if let Some(state) = self.nodes.get_mut(&node) {
-                    state.starting = false;
-                    self.resume_waiting(node, now);
-                }
-            }
+            Event::Started {
+                node,
+                background_sets,
+            } => self.started(node, background_sets, now),
             Event::Crashed {
                 node,
                 role,
@@ -570,6 +576,14 @@ impl Forest {
         }
         self.follow_up(member, now);
         std::mem::take(&mut self.commands)
+    }
+
+    fn started(&mut self, node: NodeId, background_sets: bool, now: u64) {
+        if let Some(state) = self.nodes.get_mut(&node) {
+            state.starting = false;
+            self.mark_background(node, background_sets);
+            self.resume_waiting(node, now);
+        }
     }
 
     fn cut_all(&mut self) {
@@ -782,6 +796,7 @@ impl Forest {
                     role,
                     occupant: Some(occupant),
                     late,
+                    background: self.is_background(node, role),
                     owner: None,
                 },
             );
@@ -867,11 +882,8 @@ impl Forest {
         }
         let was = state.state;
         let returns = state.declared.returns;
-        let late = match (fault, self.nodes[&node].failing.get(&role)) {
-            (Some(fault), _) => self.faults[&fault].late,
-            (None, Some(failing)) => failing.late,
-            (None, None) => was == State::Up && self.holds_stop(node),
-        };
+        let late = self.ends_late(node, role, fault, was);
+        let ruled_out = self.is_ruled_out(node, role);
         if let Some(state) = self.nodes.get_mut(&node) {
             state.roles.vacate(role);
         }
@@ -890,7 +902,7 @@ impl Forest {
         match was {
             State::Up | State::Requested(_) | State::Crashing | State::Taken if late => {
                 let declared = fault.is_some() && answer == Answer::GiveUp;
-                if returns_after && !declared {
+                if returns_after && !declared && !ruled_out {
                     self.fail_late(node, role, fault.map(|fault| (fault, answer)));
                 } else {
                     self.spend(node, role);
@@ -954,6 +966,23 @@ impl Forest {
         }
     }
 
+    /// Whether `role` began to fail with no restart left for it: it stays gone,
+    /// also when its occupant crashes before its end is over.
+    pub(crate) fn is_ruled_out(&self, node: NodeId, role: RoleIx) -> bool {
+        let failing = &self.nodes[&node].failing;
+        failing.get(&role).is_some_and(|failing| failing.beyond)
+    }
+
+    /// Whether what ends in `role`, which `was` in this state, failed while a
+    /// stop waited.
+    fn ends_late(&self, node: NodeId, role: RoleIx, fault: Option<FaultId>, was: State) -> bool {
+        match (fault, self.nodes[&node].failing.get(&role)) {
+            (Some(fault), _) => self.faults[&fault].late,
+            (None, Some(failing)) => failing.late,
+            (None, None) => was == State::Up && self.holds_stop(node),
+        }
+    }
+
     /// Settle a crash its own supervisor will not restart.
     fn dispose(&mut self, fault: FaultId, answer: Answer) {
         let Fault { node, role, .. } = self.faults[&fault];
@@ -1009,7 +1038,11 @@ impl Forest {
             if crash.late && crash.owner.is_none() && outcome == Outcome::Unrecovered {
                 self.commands.push(Command::Declined { fault });
             }
-            self.commands.push(Command::Settle { fault, outcome });
+            self.commands.push(Command::Settle {
+                fault,
+                outcome,
+                background: crash.background,
+            });
         }
     }
 

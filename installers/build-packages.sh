@@ -227,7 +227,7 @@ build_tarball() {
     done
 
     cp "${REPO_DIR}/LICENSE-MIT" "${REPO_DIR}/LICENSE-APACHE" \
-        "${REPO_DIR}/NOTICE" "${REPO_DIR}/README.md" "${staging}/"
+        "${REPO_DIR}/NOTICE" "${REPO_DIR}/THIRD-PARTY-LICENSES" "${REPO_DIR}/README.md" "${staging}/"
 
     sh "${REPO_DIR}/scripts/split-debug-symbols.sh" --triple "${TARGET_ARCH}-unknown-linux-gnu" \
         --built-dir "${release_dir}" --binary "${staging}/bin/hew" \
@@ -528,7 +528,7 @@ build_alpine() {
         done
 
         cp "${REPO_DIR}/LICENSE-MIT" "${REPO_DIR}/LICENSE-APACHE" \
-            "${REPO_DIR}/NOTICE" "${REPO_DIR}/README.md" "${staging}/"
+            "${REPO_DIR}/NOTICE" "${REPO_DIR}/THIRD-PARTY-LICENSES" "${REPO_DIR}/README.md" "${staging}/"
 
         tar -czf "${alpine_tarball}" -C "${staging_root}" "hew-v${VERSION}-${alpine_platform}"
         rm -rf "${staging_root}"

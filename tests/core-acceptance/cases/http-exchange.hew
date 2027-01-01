@@ -25,12 +25,15 @@ fn status_of(path: string) -> i64 {
 }
 
 fn serve(consume server: http.Server) fails net.NetError {
-    for _ in 0..6 {
+    loop {
         let req = server.accept()?;
         let path = req.path();
         if path == "/slow" {
             sleep(300ms);
             let _ = req.respond(200, "late");
+        } else if path == "/end" {
+            req.respond(200, "")?;
+            break;
         } else if path == "/bad" {
             match req.respond(status_of(req.path()), "x") {
                 .Ok(_) => println("bad status accepted"),
@@ -52,7 +55,8 @@ fn main() fails net.NetError {
     let port = server.port();
     match http.listen(f"127.0.0.1:{port}") {
         .Ok(_) => println("second listener bound"),
-        .Err(error) => println(f"second listener: {f"{error}".contains("in use")}"),
+        .Err(.AddressInUse(_)) => println("second listener: true"),
+        .Err(error) => println(f"second listener: {error}"),
     }
     match http.listen("nonsense") {
         .Ok(_) => println("nonsense bound"),
@@ -67,6 +71,8 @@ fn main() fails net.NetError {
         show("moved", client.get(f"{base}/moved"));
         show("bad", client.get(f"{base}/bad"));
         show("slow", client.get(f"{base}/slow", timeout: 50ms));
+        // The request above may have timed out before it reached the server.
+        let _ = client.get(f"{base}/end");
         let _ = await served;
     };
     show("method", client.request("BREW", f"{base}/"));

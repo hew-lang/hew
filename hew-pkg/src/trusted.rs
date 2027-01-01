@@ -101,7 +101,7 @@ impl GithubActions {
 
 impl Auth for GithubActions {
     fn authenticate(&mut self) -> Result<Signer, PublishError> {
-        let keypair = KeyPair::generate();
+        let keypair = KeyPair::generate().map_err(|error| PublishError::Auth(error.to_string()))?;
         let token = self.exchange(&keypair)?;
         Ok(Signer { keypair, token })
     }

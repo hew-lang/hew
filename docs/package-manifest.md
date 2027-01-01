@@ -197,16 +197,17 @@ strings and vectors differently in memory.
 Published Rust `staticlib` packages may provide native prebuilts beside their
 source archives. `hew pkg native build` packs the static library Cargo reports
 and names that file in the archive's descriptor; a crate that builds no
-`staticlib` has no prebuilt. `hew pkg install` selects the host artifact and
+`staticlib` has no prebuilt. A prebuilt may have 32 MiB, and 256 MiB unpacked;
+a source archive 10 MiB and 64 MiB. `hew pkg install` selects the host artifact and
 `hew build` selects the requested native target. Compatibility requires the exact compiler
 build version and runtime rustc release/host stamp. The Rust compiler host stamp
 is independent of the selected native target, including for cross-built SDKs.
 The package name, version,
 source archive checksum and compatibility identity are inside the archive
-covered by the ordinary publisher checksum signature. The registry countersigns
-the source checksum, compatibility identity, archive checksum, publisher
-signature and publication time using its existing signing key. Missing or
-invalid countersignatures refuse installation. `hew.lock` records the
+covered by the publisher's signature. The registry's proof names the source
+checksum, compatibility identity, archive checksum, publisher key and signature,
+and publication time. A missing or invalid signature refuses installation.
+`hew.lock` records the
 selected qualified archive checksum alongside the source package. Offline
 linking verifies the cached archive against this pin.
 
@@ -498,9 +499,8 @@ Both run the same phases:
    nothing uploads.
 4. **Authenticate**, only when something will upload.
 5. **Upload and read back**, one member at a time in order. The stored record
-   must carry the uploaded checksum, key fingerprint and signature, and both
-   the publisher signature and the registry counter-signature must verify.
-   The served archive must hash to the checksum. A mismatch is
+   must carry the uploaded checksum, and the registry must have a valid
+   [proof](#registry-proofs) that holds this upload's signature. The served archive must hash to the checksum. A mismatch is
    `E_PUBLISH_READBACK`, and publishing stops there. A 409 from the upload
    goes back through the query, so a rerun after a partial failure converges.
 
@@ -511,7 +511,9 @@ package cache instead of a registry.
 ### Credentials
 
 `--auth credentials`, the default, uses the token `hew pkg login` stored and the
-key `hew pkg key generate` wrote.
+key `hew pkg key generate` wrote to `~/.hew/keys/id_mldsa65_ed25519`. The key
+signs with ML-DSA-65 and Ed25519 together. `hew pkg key register` registers it
+with the registry, which refuses uploads signed with a key it doesn't know.
 
 `--auth github-actions` is trusted publishing from a GitHub Actions workflow
 with `permissions: id-token: write`. The publish process generates a signing
@@ -529,6 +531,41 @@ permissions:
 steps:
   - run: hew pkg publish --workspace --auth github-actions
 ```
+
+### Registry proofs
+
+For each version it accepts, a registry signs a proof that names the version,
+its archive checksum, the publisher's key and signature, and the date. When Hew
+knows the registry's signing keys, `hew pkg install` refuses a version unless
+one of those keys signed its proof, whether it came from the registry or a
+mirror. Hew never takes the key to trust from the proof or from the server.
+
+To name the keys of a registry, give their fingerprints in
+`~/.hew/config.toml`:
+
+```toml
+[registries.internal]
+index = "https://git.example.com/hew-index"
+api = "https://packages.example.com/api/v1"
+signing-keys = ["SHA256:Z8Yf9b1mM0w0xkq0m5cX3m9mQ2VtW3E8n1r5a7c4d6U"]
+```
+
+List the key in use and any spare. For the default registry, `signing-keys` goes
+under `[registry]` and replaces the list that Hew carries. `hew pkg key registry`
+shows the key the default registry uses and whether this `hew` trusts it.
+
+The keys belong to the registry, not to its name in the file. When several entries
+lead to one registry and more than one lists `signing-keys`, Hew trusts only the
+keys that all of those lists have.
+
+A package that was downloaded before Hew knew the registry's keys has no checked
+proof, so Hew downloads it again. `--offline` cannot, and asks you to run
+`hew pkg install` online first.
+
+For a registry whose keys Hew does not know, a proof or an older Ed25519
+signature must be valid. A version with neither, or with an older signature that
+the registry did not counter-sign, is refused unless you pass `--allow-unsigned`
+to `hew pkg install`.
 
 ## Migrating a Makefile that compiles bridges by hand
 

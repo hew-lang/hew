@@ -4,7 +4,7 @@ use hew_mir::physical::c_records;
 
 #[rustfmt::skip]
 pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
-    ("hew_actor_abort_construction", Some(Abi::Scalar("wpv", "")), Some(Abi::Scalar("wpv", ""))),
+    ("hew_actor_abort_construction", Some(Abi::Scalar("wppv", "")), Some(Abi::Scalar("wppv", ""))),
     ("hew_actor_ask_wait_take_request", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_actor_call_cleanup_fault", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_actor_call_cleanup_poll", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
@@ -33,7 +33,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_actor_payload_alloc", Some(Abi::Scalar("wp", "a")), Some(Abi::Scalar("wp", "a"))),
     ("hew_actor_payload_free", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_actor_payload_try_alloc", Some(Abi::Scalar("wp", "a")), Some(Abi::Scalar("wp", "a"))),
-    ("hew_actor_prepare_managed_state", Some(Abi::Scalar("wppi", "")), Some(Abi::Scalar("wppi", ""))),
+    ("hew_actor_prepare_managed_state", Some(Abi::Scalar("wppwpi", "")), Some(Abi::Scalar("wppwpi", ""))),
     ("hew_actor_publish_native", Some(Abi::Scalar("wpwppi", "")), Some(Abi::Scalar("wpwppi", ""))),
     ("hew_actor_register_background", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_actor_register_type", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
@@ -784,7 +784,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_native_actor_observe_new", Some(Abi::Scalar("wCpp", "")), Some(Abi::Scalar("wCpp", ""))),
     ("hew_native_actor_observe_poll", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_native_actor_observe_take", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
-    ("hew_native_actor_unlink", Some(Abi::Scalar("wv", "")), Some(Abi::Scalar("wv", ""))),
+    ("hew_native_actor_unlink", Some(Abi::Scalar("pwv", "")), Some(Abi::Scalar("pwv", ""))),
     ("hew_native_runtime_finish", Some(Abi::Scalar("ii", "")), Some(Abi::Scalar("ii", ""))),
     ("hew_node_api_connect", Some(Abi::Scalar("pi", "")), None),
     ("hew_node_api_connect_string", Some(Abi::Scalar("pi", "")), None),
@@ -957,6 +957,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_release_next", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_release_poll", Some(Abi::Scalar("pppi", "")), Some(Abi::Scalar("pppi", ""))),
     ("hew_release_sync", Some(Abi::Scalar("pv", "u")), Some(Abi::Scalar("pv", "u"))),
+    ("hew_release_unpublished", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_release_value_begin", Some(Abi::Scalar("ppp", "")), Some(Abi::Scalar("ppp", ""))),
     ("hew_reload_start", Some(Abi::Scalar("pv", "")), None),
     ("hew_remote_call_failure", Some(Abi::Scalar("pp", "")), None),
@@ -1165,6 +1166,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_supervisor_child_get", Some(Abi::RecordResult("pi", "", &c_records::child_lookup_result::RECORD)), Some(Abi::RecordResult("pi", "", &c_records::child_lookup_result::RECORD))),
     ("hew_supervisor_children_len", Some(Abi::Scalar("wil", "")), Some(Abi::Scalar("wil", ""))),
     ("hew_supervisor_direct_id", Some(Abi::Scalar("pw", "")), Some(Abi::Scalar("pw", ""))),
+    ("hew_supervisor_handoff_poll", Some(Abi::Scalar("ppwpi", "")), Some(Abi::Scalar("ppwpi", ""))),
     ("hew_supervisor_member_free", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_supervisor_member_new", Some(Abi::Scalar("wipppppp", "")), Some(Abi::Scalar("wipppppp", ""))),
     ("hew_supervisor_member_poll", Some(Abi::Scalar("pii", "")), Some(Abi::Scalar("pii", ""))),

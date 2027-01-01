@@ -1,0 +1,11 @@
+[[case]]
+id = "driver-clock-waits-for-a-nested-background-stop"
+intent = "The virtual clock waits for the stop of a background child below a supervisor that a restart or a stop takes."
+source = "cases/driver-clock-waits-for-a-nested-background-stop.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "worker starts\nhelper stops\nworker starts\nworker is back\nhelper stops\napp has stopped\nthe sleep ends\n"
+exit = 0

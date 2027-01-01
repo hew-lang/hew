@@ -1,0 +1,37 @@
+// An actor with a heap limit releases a long chain of values that run a
+// `close` without stack for each link, and gets all of its memory back.
+
+const LENGTH: i64 = 100000;
+
+#[resource]
+type Link {
+    id: i64;
+    next: Option<Rc<Link>>;
+}
+
+impl Link {
+    fn close(consume self) {
+        if self.id == 0 {
+            print("closed ");
+        }
+    }
+}
+
+#[max_heap(4000000)]
+actor Limited {
+    receive fn run(length: i64) -> i64 {
+        var link = Rc.new(Link { id: 0, next: .None });
+        for id in 1..length {
+            link = Rc.new(Link { id: id, next: .Some(link) });
+        }
+        link.strong_count()
+    }
+}
+
+fn main() {
+    let limited = spawn Limited;
+    // Each round fits only once the one before it was given back.
+    for _ in 0..3 {
+        println(limited.run(LENGTH).expect("the chain fits"));
+    }
+}

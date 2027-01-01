@@ -63,6 +63,7 @@ impl Program {
                     set,
                     start: u32::from(set),
                     backoff: (set && delays).then(|| Backoff::new(1, 1)),
+                    background: false,
                 },
             });
             let occupant = Occupant::Actor(program.id());
@@ -72,7 +73,10 @@ impl Program {
                 occupant,
             });
         }
-        program.event(Event::Started { node: ROOT });
+        program.event(Event::Started {
+            node: ROOT,
+            background_sets: false,
+        });
         program
     }
 
@@ -192,6 +196,7 @@ const SCENARIOS: &[Scenario] = &[
                 set: true,
                 start: 1,
                 backoff: None,
+                background: false,
             };
             let actor = program.id();
             let joined = program.forest.admit(ROOT, role, declared, actor, 0);
@@ -348,6 +353,7 @@ fn a_role_in_two_restarts_returns_with_the_last() {
             set: false,
             start: place,
             backoff: None,
+            background: false,
         };
         program.event(Event::Declared {
             node: ROOT,

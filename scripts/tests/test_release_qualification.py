@@ -43,6 +43,10 @@ def run_bash(
     )
 
 
+def registry_keys(*keys: str) -> str:
+    return "".join(f'    "SHA256:{key * 43}",\n' for key in keys)
+
+
 class QualificationInputs(unittest.TestCase):
     def test_linux_qualification_requires_the_complete_matrix(self) -> None:
         guard = step_script("Require every Linux aarch64 partition")
@@ -140,6 +144,10 @@ class PublishedEvidence(unittest.TestCase):
                 "Build & test (Linux)",
             )
         ] + [self.shard]
+        for number, job in enumerate(self.ci_jobs):
+            job["html_url"] = (
+                f"https://github.com/hew-lang/hew/actions/runs/103/job/{number}"
+            )
         self.version = "1.2.3"
         self.ledger = "# suite\tplatforms\tid\texpect\tissue\treason\n"
         self.jobs = [
@@ -242,6 +250,23 @@ class PublishedEvidence(unittest.TestCase):
                 self.shard.update(conclusion=state, status="in_progress")
                 self.check()
 
+    def test_linux_ignores_the_report_of_another_run(self):
+        report = {
+            "name": "Compiled Hew Test Results",
+            "conclusion": "failure",
+            "html_url": "https://github.com/hew-lang/hew/runs/7",
+        }
+        self.ci_jobs.append(report)
+        self.check().assert_called_with("qualified")
+        # The job that writes this run's own report still decides.
+        self.ci_jobs[3]["conclusion"] = "failure"
+        with self.assertRaisesRegex(SystemExit, "Build & test"):
+            self.check()
+        self.ci_jobs[3]["conclusion"] = "success"
+        report["html_url"] = "https://github.com/hew-lang/hew/actions/runs/103/job/7"
+        with self.assertRaisesRegex(SystemExit, "Compiled Hew Test Results"):
+            self.check()
+
     def test_linux_needs_a_push_of_the_candidate(self):
         for key, value in (
             ("event", "pull_request"),
@@ -323,6 +348,7 @@ class CandidateGuards(unittest.TestCase):
             "docs/releases/v1.2.3.md": "Release notes\n",
             "changes/README.md": "# Change entries\n",
             "BREAKING.md": "# Breaking changes\n\n## Hew 1.2.3\n\nNo breaking changes.\n",
+            "hew-pkg/src/trust.rs": registry_keys("a", "b"),
         }
         for name, content in files.items():
             path = self.repo / name
@@ -428,6 +454,21 @@ class CandidateGuards(unittest.TestCase):
         result = self.release_identity(released)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("changes/format.md", result.stderr)
+        result = self.release_identity(released, RELEASE_NOTES_OPTIONAL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_identity_requires_the_registry_key_and_its_spare(self) -> None:
+        keys = self.repo / "hew-pkg/src/trust.rs"
+        released = "## Hew 1.2.3\n"
+        for text in (
+            registry_keys("a"),
+            registry_keys("a", "a"),
+            registry_keys("a") + '    "SHA256:spare",\n',
+        ):
+            keys.write_text(text)
+            result = self.release_identity(released)
+            self.assertNotEqual(result.returncode, 0, text)
+            self.assertIn("lists 1 different official registry keys", result.stderr)
         result = self.release_identity(released, RELEASE_NOTES_OPTIONAL="1")
         self.assertEqual(result.returncode, 0, result.stderr)
 

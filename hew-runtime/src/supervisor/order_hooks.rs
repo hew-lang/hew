@@ -11,15 +11,29 @@ use std::time::{Duration, Instant};
 use crate::util::MutexExt;
 
 /// Where a thread can be held. `who` is the supervisor's address, the
-/// actor's id at [`Point::ActorEnd`], [`Point::RoleObserved`] and
-/// [`Point::TurnOver`], or the supervisor's token at
-/// [`Point::RestartDecided`], [`Point::GiveUpDecided`] and
-/// [`Point::RoleRead`], or the observer's reference at
-/// [`Point::RemoteObserved`].
+/// actor's id at [`Point::TurnCrashed`], [`Point::CleanupQueueing`],
+/// [`Point::TurnSettled`], [`Point::TurnSought`], [`Point::ActorEnd`],
+/// [`Point::RoleObserved`] and [`Point::TurnOver`], or the supervisor's token at
+/// [`Point::RestartDecided`], [`Point::DelayArming`],
+/// [`Point::GiveUpDecided`] and [`Point::RoleRead`], or the observer's
+/// reference at [`Point::RemoteObserved`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Point {
     /// A restart of this supervisor is about to build a replacement.
     Constructing,
+    /// A replacement is in its role in this supervisor, which has yet to let it
+    /// run.
+    Replaced,
+    /// This actor's turn crashed, and its worker has yet to tell anyone.
+    TurnCrashed,
+    /// This actor's end has cleanup to run, which is about to be queued.
+    CleanupQueueing,
+    /// This actor's turn found no more messages, and whatever came meanwhile,
+    /// such as its stop, is yet to be looked at.
+    TurnSettled,
+    /// A look for ordinary work read this actor's turn, and has yet to read
+    /// whether the actor ends.
+    TurnSought,
     /// This actor's cleanup is over and its end is about to be published.
     ActorEnd,
     /// A set member's `init` returned; its start is about to ask for
@@ -38,6 +52,9 @@ pub(crate) enum Point {
     TeardownQueueing,
     /// This supervisor restarts a role, which is about to be reported.
     RestartDecided,
+    /// This supervisor's restart waits out a delay, which has yet to be put on
+    /// the wheel.
+    DelayArming,
     /// This supervisor's budget is spent, which is about to be reported.
     GiveUpDecided,
     /// A restart wait read a role of this supervisor as live and is about to ask
@@ -48,6 +65,14 @@ pub(crate) enum Point {
     /// An observation from another node found what it answers for and is about
     /// to answer.
     RemoteObserved,
+    /// A look for the program's work found no turn, and has yet to look at the
+    /// timers and trees. `who` is zero.
+    WorkSought,
+    /// A look for ordinary work found nothing in the trees, and has yet to look
+    /// at the actors. `who` is zero.
+    TurnsSought,
+    /// A shutdown request is about to close admission. `who` is zero.
+    AdmissionClosing,
     /// This actor's turn is over and its worker is about to release it.
     TurnOver,
     /// Runtime cleanup listed the live actors, for `who` 0, and is about to
@@ -167,6 +192,15 @@ pub(crate) fn wait_held(point: Point) {
     drop(wait_for(guard, point, who, |hooks| {
         hooks.holds.get(&point).is_none_or(|hold| hold.held == 0)
     }));
+}
+
+/// How often `who` has reached `point`, held there or not.
+pub(crate) fn arrivals(point: Point, who: usize) -> usize {
+    let guard = HOOKS.lock_or_recover();
+    guard
+        .as_ref()
+        .and_then(|hooks| hooks.hits.get(&(point, who)).copied())
+        .unwrap_or_default()
 }
 
 /// Disarm the hold at `point` and let every thread held there go on.

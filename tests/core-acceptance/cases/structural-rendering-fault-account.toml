@@ -1,0 +1,21 @@
+[[case]]
+id = "structural-rendering-fault-account"
+intent = "A Display that panics inside a formatted value, option, list or map crashes its actor: the text rendered so far was never charged to it."
+source = "cases/structural-rendering-fault-account.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = """
+0 66
+0 fault
+1 66
+1 fault
+2 124
+2 fault
+3 70
+3 fault
+end
+"""
+exit = 1

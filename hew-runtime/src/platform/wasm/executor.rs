@@ -257,11 +257,10 @@ pub(crate) fn program_work_remains() -> bool {
         || crate::task_scope::checked::TaskExecution::has_live_tasks()
         || crate::lifetime::live_actors::has_active_guest_actor()
         || crate::timer_periodic::has_pending_one_shots()
-        || crate::supervisor::roots::has_pending_guest_work()
+        || crate::supervisor::roots::has_pending_guest_work(crate::exit_status::delays_hold())
         || stopping();
     any && (!crate::actor_names::has_background()
         || stopping()
-        || crate::supervisor::roots::has_pending_guest_transition()
         || crate::program_end::foreground_work_remains())
 }
 

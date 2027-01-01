@@ -1852,8 +1852,10 @@ fn lower_initial_value_transfer(
     }
     let value = transfer_initial_value(builder, expr, context, binding_use)
         .map_err(|error| error.at_transfer(&expr.span))?;
-    if matches!(binding_use, OwnedBindingUse::Return | OwnedBindingUse::Move)
-        && builder.value_own_kind(value) == Some(OwnKind::Guaranteed)
+    if matches!(
+        binding_use,
+        OwnedBindingUse::Return | OwnedBindingUse::ScopeResult | OwnedBindingUse::Move
+    ) && builder.value_own_kind(value) == Some(OwnKind::Guaranteed)
     {
         return Err(SirLoweringError::Ownership {
             kind: crate::SirOwnershipError::ConsumeBorrowed,
@@ -1951,6 +1953,9 @@ enum OwnedBindingUse {
     Move,
     /// A final value may move only when cleanup does not still need its binding.
     Return,
+    /// The value of a `scope` or `handle` block. Only the block's own locals end
+    /// with it; the code after it may still use any other.
+    ScopeResult,
 }
 
 /// The evaluated receiver is retained separately from the ordinary arguments.

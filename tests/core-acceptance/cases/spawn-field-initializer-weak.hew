@@ -1,0 +1,109 @@
+// The initializer of a field leaves an `Rc` cell that the actor reaches only
+// through a `Weak`. The cell moves to the new actor with its state, so the
+// actor can replace the value in it, whichever of the two has a limit. An actor
+// that can't hold the cell is refused, and its starter keeps its own limit.
+
+#[resource]
+type Link {
+    label: string;
+    edge: Rc<Option<Link>>;
+}
+
+impl Link {
+    fn close(consume self) {
+        println(f"close {self.label.len()}");
+    }
+}
+
+fn left() -> Weak<Option<Link>> {
+    let none: Option<Link> = .None;
+    let cell = Rc.new(none);
+    let weak = cell.downgrade();
+    let linked: Option<Link> = .Some(Link { label: "i".repeat(700), edge: cell.clone() });
+    cell.set(linked);
+    weak
+}
+
+fn replace(weak: Weak<Option<Link>>, n: i64) {
+    let cell = weak.upgrade().expect("cell");
+    let linked: Option<Link> = .Some(Link { label: "x".repeat(n), edge: cell.clone() });
+    cell.set(linked);
+}
+
+#[max_heap(6000)]
+actor Small {
+    let cell: Weak<Option<Link>> = left();
+    receive fn store(n: i64) {
+        replace(cell, n);
+    }
+}
+
+actor Plain {
+    let cell: Weak<Option<Link>> = left();
+    receive fn store(n: i64) {
+        replace(cell, n);
+    }
+}
+
+#[max_heap(300)]
+actor Tight {
+    let cell: Weak<Option<Link>> = left();
+    receive fn store(n: i64) {
+        replace(cell, n);
+    }
+}
+
+#[max_heap(6000)]
+actor SmallStarter {
+    receive fn go() -> i64 {
+        start();
+        "a".repeat(5500).len()
+    }
+}
+
+actor PlainStarter {
+    receive fn go() -> i64 {
+        start();
+        "a".repeat(5500).len()
+    }
+}
+
+fn start() {
+    let small = spawn Small;
+    small.store(5000).expect("small");
+    small.store(10).expect("small again");
+    stop(small);
+    stopped(small);
+    let plain = spawn Plain;
+    plain.store(8000).expect("plain");
+    plain.store(20).expect("plain again");
+    stop(plain);
+    stopped(plain);
+}
+
+actor Refused {
+    receive fn go() {
+        let tight = spawn Tight;
+        tight.store(1).expect("tight");
+    }
+}
+
+fn main() {
+    let small = spawn SmallStarter;
+    for _ in 0..3 {
+        println(small.go().expect("small starter"));
+    }
+    stop(small);
+    stopped(small);
+    let plain = spawn PlainStarter;
+    println(plain.go().expect("plain starter"));
+    stop(plain);
+    stopped(plain);
+    let refused = spawn Refused;
+    match refused.go() {
+        .Ok(_) => println("held"),
+        .Err(.Trapped(info)) => println(f"refused {info.kind:?}"),
+        .Err(_) => println("failed"),
+    }
+    println("end");
+}

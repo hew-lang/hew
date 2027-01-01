@@ -1,0 +1,48 @@
+// An error that a one-way message leaves to its actor is rendered for the
+// fault, and the text leaves the actor's account with it.
+enum Problem {
+    Long(string);
+}
+
+impl Display for Problem {
+    fn fmt(self) -> string {
+        match self {
+            .Long(text) => f"problem {text.len()}",
+        }
+    }
+}
+
+#[max_heap(6000)]
+actor Worker {
+    receive fn work(text: string) fails Problem {
+        return error Problem.Long(text + text);
+    }
+
+    #[on(crash)]
+    fn failed(info: CrashInfo) -> CrashAction {
+        println(info.message);
+        CrashAction.Restart
+    }
+
+    receive fn size() -> i64 {
+        "a".repeat(3000).len()
+    }
+}
+
+supervisor Tree {
+    intensity: 10 within 60s;
+    child worker: Worker;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    for _ in 0..4 {
+        mailbox(tree.worker).work("t".repeat(1000)).expect("queued");
+        let _ = tree.worker.size();
+        restarted(tree.worker);
+        println(tree.worker.size().expect("size"));
+    }
+    stop(tree);
+    stopped(tree);
+    println("end");
+}

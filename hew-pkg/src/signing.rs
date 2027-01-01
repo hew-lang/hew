@@ -1,13 +1,14 @@
-//! Ed25519 signing key management for package publishing.
+//! Signing keys for package publishing.
 //!
-//! Supports generating hew-managed keypairs and computing fingerprints.
-//! Keys are stored in `~/.hew/keys/`.
+//! Hew signs with ML-DSA-65 and Ed25519 together; [`crate::trust`] says what
+//! it signs. Keys are stored in `~/.hew/keys/`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
-use rand::RngExt as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
+use hew_signature::{PublicKey, SigningKey, SECRET_KEY_LEN};
 use sha2::{Digest, Sha256};
 
 /// Errors from key management and signing operations.
@@ -21,6 +22,10 @@ pub enum SignError {
     BadSignature,
     /// No signing key is configured.
     NoKey,
+    /// The only key is an Ed25519 one, made before Hew 0.16.
+    Ed25519Only(PathBuf),
+    /// The system could not supply randomness.
+    Random(hew_signature::SignError),
 }
 
 impl fmt::Display for SignError {
@@ -30,6 +35,13 @@ impl fmt::Display for SignError {
             Self::InvalidKey(msg) => write!(f, "invalid key: {msg}"),
             Self::BadSignature => write!(f, "signature verification failed"),
             Self::NoKey => write!(f, "no signing key found; run `hew pkg key generate`"),
+            Self::Ed25519Only(path) => write!(
+                f,
+                "{} is an Ed25519 key, and Hew now signs with ML-DSA-65 and Ed25519 together; \
+                 run `hew pkg key generate` to make a new key",
+                path.display()
+            ),
+            Self::Random(e) => write!(f, "cannot sign: {e}"),
         }
     }
 }
@@ -38,7 +50,8 @@ impl std::error::Error for SignError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
-            Self::InvalidKey(_) | Self::BadSignature | Self::NoKey => None,
+            Self::Random(e) => Some(e),
+            Self::InvalidKey(_) | Self::BadSignature | Self::NoKey | Self::Ed25519Only(_) => None,
         }
     }
 }
@@ -49,54 +62,60 @@ impl From<std::io::Error> for SignError {
     }
 }
 
-/// An Ed25519 keypair for signing packages.
+/// The `key_type` of the keys Hew signs with, and the prefix of their signatures.
+pub const KEY_TYPE: &str = "mldsa65-ed25519";
+
+/// An ML-DSA-65 and Ed25519 keypair for signing packages.
 #[derive(Debug)]
 pub struct KeyPair {
     signing: SigningKey,
 }
 
 impl KeyPair {
-    /// Generate a new random Ed25519 keypair.
-    #[must_use]
-    pub fn generate() -> Self {
-        let mut secret = [0u8; 32];
-        rand::rng().fill(&mut secret);
-        let signing = SigningKey::from_bytes(&secret);
-        zeroize_bytes(&mut secret);
-        Self { signing }
-    }
-
-    /// Load a keypair from raw 32-byte secret key material.
+    /// Generate a new random keypair.
     ///
     /// # Errors
     ///
-    /// Returns [`SignError::InvalidKey`] if the bytes are not 32 bytes long.
-    pub fn from_secret_bytes(bytes: &[u8]) -> Result<Self, SignError> {
-        let mut arr: [u8; 32] = bytes.try_into().map_err(|_| {
-            SignError::InvalidKey(format!("expected 32 bytes, got {}", bytes.len()))
-        })?;
-        let signing = SigningKey::from_bytes(&arr);
-        zeroize_bytes(&mut arr);
-        Ok(Self { signing })
+    /// Returns [`SignError::Random`] if the system cannot supply randomness.
+    pub fn generate() -> Result<Self, SignError> {
+        SigningKey::generate()
+            .map(|signing| Self { signing })
+            .map_err(SignError::Random)
     }
 
-    /// Return the public key bytes (32 bytes).
+    /// Load a keypair from [`Self::secret_key_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SignError::InvalidKey`] if the length is wrong.
+    pub fn from_secret_bytes(bytes: &[u8]) -> Result<Self, SignError> {
+        let secret: &[u8; SECRET_KEY_LEN] = bytes.try_into().map_err(|_| {
+            SignError::InvalidKey(format!(
+                "expected {SECRET_KEY_LEN} bytes, got {}",
+                bytes.len()
+            ))
+        })?;
+        Ok(Self {
+            signing: SigningKey::from_secret(secret),
+        })
+    }
+
+    /// Return the public key bytes: ML-DSA-65, then Ed25519.
     #[must_use]
-    pub fn public_key_bytes(&self) -> [u8; 32] {
-        self.signing.verifying_key().to_bytes()
+    pub fn public_key_bytes(&self) -> &[u8] {
+        self.signing.public().as_bytes()
     }
 
     /// Return the public key as a base64 string.
     #[must_use]
     pub fn public_key_base64(&self) -> String {
-        use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD.encode(self.public_key_bytes())
+        BASE64.encode(self.public_key_bytes())
     }
 
-    /// Return the secret key bytes (32 bytes).
+    /// Return the secret key bytes.
     #[must_use]
-    pub fn secret_key_bytes(&self) -> &[u8; 32] {
-        self.signing.as_bytes()
+    pub fn secret_key_bytes(&self) -> &[u8; SECRET_KEY_LEN] {
+        self.signing.secret()
     }
 
     /// Compute the SHA-256 fingerprint of the public key.
@@ -104,15 +123,20 @@ impl KeyPair {
     /// Returns a string like `"SHA256:xYzAbCdEf..."`.
     #[must_use]
     pub fn fingerprint(&self) -> String {
-        compute_fingerprint(&self.public_key_bytes())
+        compute_fingerprint(self.public_key_bytes())
     }
 
-    /// Sign a message, returning the signature as a hex string prefixed with
-    /// `"ed25519:"`.
-    #[must_use]
-    pub fn sign(&self, message: &[u8]) -> String {
-        let sig = self.signing.sign(message);
-        format!("ed25519:{}", hex::encode(sig.to_bytes()))
+    /// Sign a message for `context`, returning `"mldsa65-ed25519:{base64}"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SignError::Random`] if the system cannot supply randomness.
+    pub fn sign(&self, context: &str, message: &str) -> Result<String, SignError> {
+        let signature = self
+            .signing
+            .sign(context.as_bytes(), message.as_bytes())
+            .map_err(SignError::Random)?;
+        Ok(format!("{KEY_TYPE}:{}", BASE64.encode(signature)))
     }
 }
 
@@ -121,41 +145,75 @@ impl KeyPair {
 /// Returns `"SHA256:{base64}"`.
 #[must_use]
 pub fn compute_fingerprint(public_key_bytes: &[u8]) -> String {
-    use base64::Engine as _;
     let hash = Sha256::digest(public_key_bytes);
     let b64 = base64::engine::general_purpose::STANDARD_NO_PAD.encode(hash);
     format!("SHA256:{b64}")
 }
 
-/// Verify an Ed25519 signature.
+/// Verify a signature from [`KeyPair::sign`].
 ///
-/// - `message`: the original message bytes
+/// # Errors
+///
+/// Returns [`SignError::InvalidKey`] if the public key or the spelling of the
+/// signature is invalid, [`SignError::BadSignature`] if it doesn't match.
+pub fn verify(
+    context: &str,
+    message: &str,
+    signature: &str,
+    public_key_bytes: &[u8],
+) -> Result<(), SignError> {
+    let key =
+        PublicKey::try_from(public_key_bytes).map_err(|e| SignError::InvalidKey(e.to_string()))?;
+    let signature = signature
+        .strip_prefix(KEY_TYPE)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .ok_or_else(|| SignError::InvalidKey(format!("expected a {KEY_TYPE} signature")))?;
+    let signature = BASE64
+        .decode(signature)
+        .map_err(|e| SignError::InvalidKey(format!("bad signature base64: {e}")))?;
+    if key.verify(context.as_bytes(), message.as_bytes(), &signature) {
+        Ok(())
+    } else {
+        Err(SignError::BadSignature)
+    }
+}
+
+/// Verify an Ed25519 signature, which publishers made before Hew 0.16.
+///
 /// - `signature`: hex-encoded signature (with or without `"ed25519:"` prefix)
-/// - `public_key_bytes`: 32-byte public key
 ///
 /// # Errors
 ///
 /// Returns [`SignError::InvalidKey`] if the public key is invalid,
 /// [`SignError::BadSignature`] if the signature is invalid or doesn't match.
-pub fn verify(
+pub fn verify_ed25519(
     message: &[u8],
     signature: &str,
     public_key_bytes: &[u8; 32],
 ) -> Result<(), SignError> {
     let sig_hex = signature.strip_prefix("ed25519:").unwrap_or(signature);
-    let sig_bytes = hex::decode(sig_hex)
-        .map_err(|e| SignError::InvalidKey(format!("bad signature hex: {e}")))?;
-    let sig_arr: [u8; 64] = sig_bytes
-        .try_into()
-        .map_err(|_| SignError::InvalidKey("signature must be 64 bytes".to_string()))?;
+    let sig_arr = decode_hex(sig_hex)
+        .ok_or_else(|| SignError::InvalidKey("signature must be 64 bytes of hex".to_string()))?;
     let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
-    let vk = VerifyingKey::from_bytes(public_key_bytes)
+    let vk = ed25519_dalek::VerifyingKey::from_bytes(public_key_bytes)
         .map_err(|e| SignError::InvalidKey(format!("bad public key: {e}")))?;
     if vk.is_weak() {
         return Err(SignError::InvalidKey("weak public key".to_string()));
     }
     vk.verify_strict(message, &sig)
         .map_err(|_| SignError::BadSignature)
+}
+
+fn decode_hex(text: &str) -> Option<[u8; 64]> {
+    let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
+        return None;
+    };
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    let bytes: Option<Vec<u8>> = pairs
+        .iter()
+        .map(|&[high, low]| u8::try_from(digit(high)? * 16 + digit(low)?).ok())
+        .collect();
+    bytes?.try_into().ok()
 }
 
 /// Overwrite sensitive bytes in place so the compiler does not elide the wipe.
@@ -239,6 +297,13 @@ pub(crate) fn read_secret_file(path: &Path, strict_mode: bool) -> std::io::Resul
 
 // ── Key storage ─────────────────────────────────────────────────────────────
 
+/// The secret key's file name in the key directory.
+pub const KEY_FILE: &str = "id_mldsa65_ed25519";
+/// The public key's file name in the key directory.
+pub const PUBLIC_KEY_FILE: &str = "id_mldsa65_ed25519.pub";
+/// The secret key file that Hew used before 0.16.
+const ED25519_KEY_FILE: &str = "id_ed25519";
+
 /// Return the default key directory (`~/.hew/keys/`).
 #[must_use]
 pub fn default_key_dir() -> PathBuf {
@@ -247,25 +312,21 @@ pub fn default_key_dir() -> PathBuf {
 
 /// Save a keypair to the key directory.
 ///
-/// Creates `{dir}/id_ed25519` (secret, mode 0600) and `{dir}/id_ed25519.pub`
-/// (public, base64-encoded).
+/// Creates [`KEY_FILE`] (secret, mode 0600) and [`PUBLIC_KEY_FILE`], both base64.
 ///
 /// # Errors
 ///
 /// Returns [`SignError::Io`] if the files cannot be written.
 pub fn save_keypair(dir: &Path, keypair: &KeyPair) -> Result<(), SignError> {
-    use base64::Engine as _;
-
     std::fs::create_dir_all(dir)?;
 
-    let secret_path = dir.join("id_ed25519");
-    let mut secret_b64 =
-        base64::engine::general_purpose::STANDARD.encode(keypair.secret_key_bytes());
-    let write_result = crate::atomic_fs::write_atomic(&secret_path, secret_b64.as_bytes(), 0o600);
+    let secret_path = dir.join(KEY_FILE);
+    let mut secret_b64 = BASE64.encode(keypair.secret_key_bytes());
+    let written = crate::atomic_fs::write_atomic(&secret_path, secret_b64.as_bytes(), 0o600);
     zeroize_string(&mut secret_b64);
-    write_result?;
+    written?;
 
-    let pub_path = dir.join("id_ed25519.pub");
+    let pub_path = dir.join(PUBLIC_KEY_FILE);
     let public_key = keypair.public_key_base64();
     crate::atomic_fs::write_atomic(&pub_path, public_key.as_bytes(), 0o644)?;
 
@@ -276,207 +337,131 @@ pub fn save_keypair(dir: &Path, keypair: &KeyPair) -> Result<(), SignError> {
 ///
 /// # Errors
 ///
-/// Returns [`SignError::NoKey`] if no key exists, [`SignError::InvalidKey`] if
-/// the key file is malformed.
+/// Returns [`SignError::NoKey`] if no key exists, [`SignError::Ed25519Only`]
+/// if only an older key does, and [`SignError::InvalidKey`] if the key file is
+/// malformed or does not match its public key.
 pub fn load_keypair(dir: &Path) -> Result<KeyPair, SignError> {
-    use base64::Engine as _;
-
-    let secret_path = dir.join("id_ed25519");
+    let secret_path = dir.join(KEY_FILE);
     if !secret_path.exists() {
-        return Err(SignError::NoKey);
+        let old = dir.join(ED25519_KEY_FILE);
+        return Err(if old.exists() {
+            SignError::Ed25519Only(old)
+        } else {
+            SignError::NoKey
+        });
     }
-    let mut b64 = read_secret_file(&secret_path, true)?;
-    let decoded = base64::engine::general_purpose::STANDARD.decode(b64.trim());
-    zeroize_string(&mut b64);
-    let mut bytes = decoded.map_err(|e| SignError::InvalidKey(format!("bad base64: {e}")))?;
-    let pair = KeyPair::from_secret_bytes(&bytes);
-    zeroize_bytes(&mut bytes);
-    pair
-}
-
-// We need hex encoding for signatures. Inline a minimal implementation to
-// avoid pulling in another crate.
-mod hex {
-    /// Encode bytes as lowercase hex.
-    pub fn encode(bytes: impl AsRef<[u8]>) -> String {
-        bytes.as_ref().iter().fold(String::new(), |mut acc, b| {
-            use std::fmt::Write as _;
-            let _ = write!(acc, "{b:02x}");
-            acc
-        })
-    }
-
-    /// Decode a hex string into bytes.
-    pub fn decode(s: &str) -> Result<Vec<u8>, String> {
-        if !s.len().is_multiple_of(2) {
-            return Err("odd-length hex string".to_string());
+    let mut secret_b64 = read_secret_file(&secret_path, true)?;
+    let decoded = BASE64.decode(secret_b64.trim());
+    zeroize_string(&mut secret_b64);
+    let mut secret =
+        decoded.map_err(|e| SignError::InvalidKey(format!("{}: {e}", secret_path.display())))?;
+    let keypair = KeyPair::from_secret_bytes(&secret);
+    zeroize_bytes(&mut secret);
+    let keypair = keypair?;
+    // Every 64 bytes are a key, so only the public key shows a damaged file.
+    match std::fs::read_to_string(dir.join(PUBLIC_KEY_FILE)) {
+        Ok(public) if public.trim() != keypair.public_key_base64() => {
+            Err(SignError::InvalidKey(format!(
+                "{} does not match {PUBLIC_KEY_FILE} beside it",
+                secret_path.display()
+            )))
         }
-        (0..s.len())
-            .step_by(2)
-            .map(|i| {
-                u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| format!("bad hex at {i}: {e}"))
-            })
-            .collect()
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(keypair),
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/ed25519_key.rs"]
+pub(crate) mod ed25519_key;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn generate_and_sign_verify() {
-        let kp = KeyPair::generate();
-        let msg = b"hello world";
-        let sig = kp.sign(msg);
+    const CONTEXT: &str = "hew.test";
 
-        assert!(sig.starts_with("ed25519:"));
-        verify(msg, &sig, &kp.public_key_bytes()).unwrap();
+    #[test]
+    fn a_signature_holds_for_its_key_context_and_message_only() {
+        let key = KeyPair::generate().unwrap();
+        let signature = key.sign(CONTEXT, "hello").unwrap();
+        verify(CONTEXT, "hello", &signature, key.public_key_bytes()).unwrap();
+
+        let other = KeyPair::generate().unwrap();
+        for (context, message, public) in [
+            ("hew.other", "hello", &key),
+            (CONTEXT, "goodbye", &key),
+            (CONTEXT, "hello", &other),
+        ] {
+            let result = verify(context, message, &signature, public.public_key_bytes());
+            assert!(matches!(result, Err(SignError::BadSignature)));
+        }
     }
 
     #[test]
-    fn verify_rejects_wrong_message() {
-        let kp = KeyPair::generate();
-        let sig = kp.sign(b"hello");
-        let result = verify(b"wrong", &sig, &kp.public_key_bytes());
-        assert!(matches!(result, Err(SignError::BadSignature)));
+    fn a_signature_must_name_the_algorithm_of_the_key() {
+        let key = KeyPair::generate().unwrap();
+        let signature = key.sign(CONTEXT, "hello").unwrap();
+        let (_, encoded) = signature.split_once(':').unwrap();
+        for spelling in [
+            String::new(),
+            encoded.to_string(),
+            format!("ed25519:{encoded}"),
+            format!("{KEY_TYPE}:{}", &encoded[..encoded.len() - 4]),
+        ] {
+            assert!(verify(CONTEXT, "hello", &spelling, key.public_key_bytes()).is_err());
+        }
+        assert!(verify(CONTEXT, "hello", &signature, &key.public_key_bytes()[..32]).is_err());
     }
 
     #[test]
-    fn verify_rejects_wrong_key() {
-        let kp1 = KeyPair::generate();
-        let kp2 = KeyPair::generate();
-        let sig = kp1.sign(b"hello");
-        let result = verify(b"hello", &sig, &kp2.public_key_bytes());
-        assert!(matches!(result, Err(SignError::BadSignature)));
+    fn ed25519_signatures_still_verify() {
+        // RFC 8032, section 7.1, test 2.
+        let public = [
+            0x3d, 0x40, 0x17, 0xc3, 0xe8, 0x43, 0x89, 0x5a, 0x92, 0xb7, 0x0a, 0xa7, 0x4d, 0x1b,
+            0x7e, 0xbc, 0x9c, 0x98, 0x2c, 0xcf, 0x2e, 0xc4, 0x96, 0x8c, 0xc0, 0xcd, 0x55, 0xf1,
+            0x2a, 0xf4, 0x66, 0x0c,
+        ];
+        let signature = "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da\
+                         085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00";
+        verify_ed25519(b"\x72", signature, &public).unwrap();
+        verify_ed25519(b"\x72", &format!("ed25519:{signature}"), &public).unwrap();
+        assert!(matches!(
+            verify_ed25519(b"\x73", signature, &public),
+            Err(SignError::BadSignature)
+        ));
+        for malformed in ["", "é", &signature[1..], &signature[2..]] {
+            assert!(verify_ed25519(b"\x72", malformed, &public).is_err());
+        }
     }
 
     #[test]
-    fn fingerprint_is_deterministic() {
-        let kp = KeyPair::generate();
-        assert_eq!(kp.fingerprint(), kp.fingerprint());
-        assert!(kp.fingerprint().starts_with("SHA256:"));
-    }
-
-    #[test]
-    fn save_and_load_keypair() {
+    fn a_saved_key_loads_and_a_damaged_one_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let kp = KeyPair::generate();
-        let fp = kp.fingerprint();
-
-        save_keypair(dir.path(), &kp).unwrap();
+        let key = KeyPair::generate().unwrap();
+        save_keypair(dir.path(), &key).unwrap();
         let loaded = load_keypair(dir.path()).unwrap();
+        assert_eq!(loaded.fingerprint(), key.fingerprint());
 
-        assert_eq!(loaded.fingerprint(), fp);
-        assert_eq!(loaded.public_key_bytes(), kp.public_key_bytes());
+        let mut secret = *key.secret_key_bytes();
+        secret[0] ^= 1;
+        std::fs::write(dir.path().join(KEY_FILE), BASE64.encode(secret)).unwrap();
+        let error = load_keypair(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("does not match"), "{error}");
 
-        // Verify signature made with original key using loaded key.
-        let sig = kp.sign(b"test");
-        verify(b"test", &sig, &loaded.public_key_bytes()).unwrap();
+        std::fs::write(dir.path().join(KEY_FILE), BASE64.encode(&secret[..32])).unwrap();
+        assert!(load_keypair(dir.path()).is_err());
     }
 
     #[test]
-    fn load_from_empty_dir_returns_no_key() {
+    fn a_missing_key_and_an_old_one_say_what_to_run() {
         let dir = tempfile::tempdir().unwrap();
-        let result = load_keypair(dir.path());
-        assert!(matches!(result, Err(SignError::NoKey)));
-    }
+        assert!(matches!(load_keypair(dir.path()), Err(SignError::NoKey)));
 
-    #[test]
-    fn from_secret_bytes_rejects_wrong_length() {
-        let result = KeyPair::from_secret_bytes(&[0u8; 16]);
-        assert!(matches!(result, Err(SignError::InvalidKey(_))));
-    }
-
-    #[test]
-    fn hex_roundtrip() {
-        let data = b"\x00\x01\x0f\x10\xff";
-        let encoded = hex::encode(data);
-        assert_eq!(encoded, "00010f10ff");
-        let decoded = hex::decode(&encoded).unwrap();
-        assert_eq!(decoded, data);
-    }
-
-    #[test]
-    fn verify_without_prefix() {
-        let kp = KeyPair::generate();
-        let sig = kp.sign(b"msg");
-        let hex_only = sig.strip_prefix("ed25519:").unwrap();
-        verify(b"msg", hex_only, &kp.public_key_bytes()).unwrap();
-    }
-
-    // ── Checksum signing flow (mirrors publish/install pipeline) ────────
-
-    #[test]
-    fn sign_and_verify_checksum_string() {
-        // This mirrors the exact flow: publisher signs a checksum string,
-        // consumer verifies it using the public key from the registry.
-        let kp = KeyPair::generate();
-        let checksum = "sha256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
-
-        // Publisher signs the checksum.
-        let sig = kp.sign(checksum.as_bytes());
-        assert!(sig.starts_with("ed25519:"));
-
-        // Consumer verifies using public key bytes.
-        verify(checksum.as_bytes(), &sig, &kp.public_key_bytes()).unwrap();
-    }
-
-    #[test]
-    fn verify_rejects_tampered_checksum() {
-        let kp = KeyPair::generate();
-        let real_checksum = "sha256:abc123";
-        let sig = kp.sign(real_checksum.as_bytes());
-
-        // Attacker modifies the checksum (e.g., swapped tarball).
-        let fake_checksum = "sha256:def456";
-        let result = verify(fake_checksum.as_bytes(), &sig, &kp.public_key_bytes());
-        assert!(matches!(result, Err(SignError::BadSignature)));
-    }
-
-    #[test]
-    fn verify_rejects_forged_signature() {
-        let real_publisher = KeyPair::generate();
-        let attacker = KeyPair::generate();
-        let checksum = "sha256:abc123";
-
-        // Attacker signs with their own key.
-        let forged_sig = attacker.sign(checksum.as_bytes());
-
-        // Verification against the real publisher's key must fail.
-        let result = verify(
-            checksum.as_bytes(),
-            &forged_sig,
-            &real_publisher.public_key_bytes(),
-        );
-        assert!(matches!(result, Err(SignError::BadSignature)));
-    }
-
-    #[test]
-    fn fingerprint_matches_public_key() {
-        let kp = KeyPair::generate();
-        let fp = kp.fingerprint();
-        let fp2 = compute_fingerprint(&kp.public_key_bytes());
-        assert_eq!(fp, fp2);
-        assert!(fp.starts_with("SHA256:"));
-        // SHA-256 produces 32 bytes → 43 base64 chars (no pad).
-        assert!(fp.len() > 10);
-    }
-
-    #[test]
-    fn verify_rejects_empty_signature() {
-        let kp = KeyPair::generate();
-        let result = verify(b"msg", "", &kp.public_key_bytes());
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn verify_rejects_truncated_signature() {
-        let kp = KeyPair::generate();
-        let sig = kp.sign(b"msg");
-        let truncated = &sig[..20];
-        let result = verify(b"msg", truncated, &kp.public_key_bytes());
-        assert!(result.is_err());
+        std::fs::write(dir.path().join(ED25519_KEY_FILE), "old").unwrap();
+        let error = load_keypair(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("is an Ed25519 key"), "{error}");
+        assert!(error.contains("hew pkg key generate"), "{error}");
     }
 
     #[test]
@@ -485,7 +470,7 @@ mod tests {
         let mut identity = [0u8; 32];
         identity[0] = 1;
         let fake_sig = format!("ed25519:{}", "00".repeat(64));
-        let err = verify(b"msg", &fake_sig, &identity).unwrap_err();
+        let err = verify_ed25519(b"msg", &fake_sig, &identity).unwrap_err();
         assert!(matches!(err, SignError::InvalidKey(msg) if msg.contains("weak")));
     }
 
@@ -493,11 +478,11 @@ mod tests {
     #[test]
     fn a_key_with_its_directorys_permissions_is_restricted_and_used() {
         let dir = tempfile::tempdir().unwrap();
-        let keypair = KeyPair::generate();
+        let keypair = KeyPair::generate().unwrap();
         save_keypair(dir.path(), &keypair).unwrap();
-        let secret_path = dir.path().join("id_ed25519");
+        let secret_path = dir.path().join(KEY_FILE);
         let secret = std::fs::read(&secret_path).unwrap();
-        // Earlier versions of Hew created the file this way.
+        // A copied file gets its permissions this way.
         std::fs::remove_file(&secret_path).unwrap();
         std::fs::write(&secret_path, &secret).unwrap();
 
@@ -513,10 +498,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = tempfile::tempdir().unwrap();
-        let kp = KeyPair::generate();
+        let kp = KeyPair::generate().unwrap();
         save_keypair(dir.path(), &kp).unwrap();
 
-        let secret_path = dir.path().join("id_ed25519");
+        let secret_path = dir.path().join(KEY_FILE);
         std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let err = load_keypair(dir.path()).unwrap_err();
         assert!(
@@ -524,7 +509,7 @@ mod tests {
         );
 
         let link_dir = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(&secret_path, link_dir.path().join("id_ed25519")).unwrap();
+        std::os::unix::fs::symlink(&secret_path, link_dir.path().join(KEY_FILE)).unwrap();
         let err = load_keypair(link_dir.path()).unwrap_err();
         assert!(matches!(err, SignError::Io(_)));
     }

@@ -401,7 +401,7 @@ function Install-ReleasePayload {
         & $CopyPath $powerShellCompletion (Join-Path $InstallDir "completions/hew.ps1") $false
     }
 
-    foreach ($file in @("LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "README.md")) {
+    foreach ($file in @("LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "THIRD-PARTY-LICENSES", "README.md")) {
         $source = Join-Path $InnerDir $file
         if (Test-Path -LiteralPath $source) {
             & $CopyPath $source (Join-Path $InstallDir $file) $false
@@ -554,7 +554,7 @@ function Install-ReleaseToolchain {
         Remove-Item -LiteralPath $payloadStage -Recurse -Force -ErrorAction Stop
     }
     New-Item -ItemType Directory -Path $payloadStage -Force | Out-Null
-    foreach ($name in @("completions", "include", "share", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "README.md")) {
+    foreach ($name in @("completions", "include", "share", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "THIRD-PARTY-LICENSES", "README.md")) {
         $existing = Join-Path $InstallDir $name
         if (Test-Path -LiteralPath $existing) {
             Copy-Item -LiteralPath $existing -Destination $payloadStage -Recurse -Force -ErrorAction Stop

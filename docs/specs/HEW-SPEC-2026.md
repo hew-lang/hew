@@ -4311,10 +4311,12 @@ order:
 
 The last strong owner of an `Rc` releases its payload in that owner's place in
 this order. Everything a `close` body drops is released before that body
-goes on. Because this order is observable, releasing values nested in one another
-may use stack for each level whose release runs a `close`. Vectors, maps, sets,
-`indirect enum` nodes, `Rc` payloads, `dyn` values and closures that run none
-may nest to any depth.
+goes on. What the body still owns when it ends is released next, in the same
+order. Records, enums, vectors, maps, sets, `Rc` payloads, `dyn` values and
+closures may nest to any depth, whether or not their release runs a `close`:
+releasing them takes no stack for each level. A `close` that drops or closes a
+nested value of its own kind before its body ends recurses like any other
+function, and uses stack for each level.
 
 A temporary that a statement creates without naming it, such as the value
 of `issue(1)` in `let n = issue(1).id;`, ends with that statement in every
@@ -6696,8 +6698,11 @@ when no text was supplied. Additional cleanup failures follow in order, without
 CLI report framing or an added trailing newline. When the active heap budget
 cannot retain this diagnostic text, the message is empty so recovery can still
 proceed. The handler runs after the scope's children and cleanup have settled
-and must produce the scope's value type or diverge. Cancellation inherited
-from a parent continues outward; an inner handler cannot clear it. It does not intercept an ordinary `Err` returned by the scope body.
+and must produce the scope's value type or diverge. A scope or a handler whose
+value is a local of the enclosing code leaves that local usable afterwards, as
+any other block does; a value that cannot be copied moves out. Cancellation
+inherited from a parent continues outward; an inner handler cannot clear it. It
+does not intercept an ordinary `Err` returned by the scope body.
 To handle that Result, first bind the scope's result and apply ordinary
 Result `handle` to the binding (§2.2.1).
 
@@ -7650,6 +7655,11 @@ fn main() {
     let sources: Vec<Stream<Page>> = [pages(primary()), pages(replica())];
 }
 ```
+
+**Whose cancellation (normative).** A generator, with the scopes and forks in
+its body, follows the cancellation of whoever reads it. An earlier reader's
+cancellation or time limit doesn't reach a later read: after a reader fails,
+the next read in a scope that isn't cancelled gets the next item.
 
 **Leaving early (normative).** Dropping or closing a generator or a stream
 before its end cancels the producer at its current wait and drains it: its
@@ -8652,10 +8662,12 @@ default time limit.
 
 1. a handler turn that is queued, running or suspended, whether it waits on a
    sleep, an I/O operation, a call to another actor, a stream or a channel;
-2. a pending one-shot timer, `mailbox(self, after: d)`, and an armed restart
-   backoff (§5.4);
-3. a live task. Tasks belong to a turn or to `main`, so this follows from the
-   first rule and from `main` itself;
+2. a pending one-shot timer, `mailbox(self, after: d)`, and, until Close
+   (§5.9.3), an armed restart backoff (§5.4);
+3. a live task. Most tasks belong to a turn or to `main`, so this follows from
+   the first rule and from `main` itself. A generator that an actor keeps in its
+   state can hold a task after the turn that started it ended; the actor then
+   has work although none of its turns is running;
 4. a supervisor stop already requested and not yet finished, such as one
    `main` made before it returned: its children's `#[on(stop)]` hooks are
    turns still to run.
@@ -8669,10 +8681,18 @@ returned and no work remains. While work remains, everything keeps running as
 it did before `main` returned: periodic handlers tick, listeners accept and
 supervisors restart children within their budgets. A restart under way when
 `main` returns finishes, and a stop held behind it then applies (§5.3).
+A restart is under way once the supervisor has the end that leads to it. Until
+then an ordinary child that ends is work, and a `#[background]` child is not,
+even if the restart would take other children (§5.3). While it waits out a delay,
+it is work only for the ordinary children that are already down.
 
 - An actor parked in `accept`, `recv`, `io.read_line` or on
   `os.shutdown_signal()` holds the program open with no limit. That is a
   server.
+- A restart backoff holds the program after `main` returned. A server whose only
+  work is a supervised child parked in `accept` therefore survives that child's
+  crash: nothing else holds the program until the child is back. Close ends
+  this (§5.9.3).
 - A batch program ends when its actors have emptied their queues. It does not
   stop its actors by hand.
 - A program whose actors are all idle ends when `main` returns.
@@ -8686,8 +8706,8 @@ holds the program open. When the program is done it is cancelled with
 `terminate` semantics before the other actors stop (§5.9.4): its `#[resource]` fields are
 closed, its `#[on(stop)]` hooks do not run, nothing is reported and the exit
 status is unaffected. Its restart backoffs are not work either, and its turns
-do not hold a virtual clock (§5.9.5). Use it for helpers that wait by design, such
-as watchers and cache refreshers. An
+do not hold a virtual clock, except for an end that work waits for (§5.9.5). Use
+it for helpers that wait by design, such as watchers and cache refreshers. An
 unmarked actor parked inside a handler holds the program open unless the
 turn only observes Close (§5.9.3). The report in §5.9.5 names each holder.
 
@@ -8801,20 +8821,27 @@ A request moves the program through three phases.
 1. **Close.** Listeners end admission, shutdown observers wake, and a `main`
    that has no part in the stop ends: at once when a signal made the request,
    and otherwise at the next new work it starts. Periodic ticks and one-shot
-   timers that are not yet due are cancelled. Armed restart backoffs run under their existing
-   policy, budget and deadline.
+   timers that are not yet due are cancelled. Armed restart backoffs are no
+   longer work.
 2. **Finish.** Accepted turns run to completion, including the calls, sleeps
    and connections they start. Supervisors keep restarting children within
    their budgets, so a call queued behind a crash still reports `Restarting`
-   and can be retried. A restart whose replacement is still in its `init`
-   when the request arrives is cancelled, and a stop held behind it applies
-   (§5.3). Nothing bounds this phase unless a `within` was given;
-   the operator's kill timer and a second signal remain the outer bound.
+   and can be retried. A restart backoff, whether it was armed before the
+   request or after it, runs on while other work remains, such as a turn that
+   waits with `restarted(child)`. Once backoffs are all that is left, they end
+   and the program goes on to Stop: a crash that waited for one is unrecovered,
+   so the run exits 1 (§5.8). A turn that waits for anything else a restart
+   might bring, such as `stopped(sup)`, does not keep a backoff running: it is
+   stalled (§5.9.5), as it is when no child has crashed. A restart whose replacement is still in
+   its `init` when the request arrives is cancelled, and a stop held behind it
+   applies (§5.3). Nothing bounds this phase unless a `within` was given; the
+   operator's kill timer and a second signal remain the outer bound.
 3. **Stop.** The sequence in §5.9.4.
 
 When only shutdown observers remain after `main` returns, Close wakes them
 and Finish runs their continuations. A program with no work or observers
-goes straight to Stop.
+goes through Close to Stop, so a stop hook that waits for the shutdown
+returns at once.
 
 **Cut.** When a `within` deadline arrives with work remaining, the remaining
 work is cut. Each busy actor gets `terminate` semantics: its turn is cancelled
@@ -8917,10 +8944,10 @@ work. A `main` parked on this wait is still live: a daemon may wait this way
 until a handler or termination signal requests shutdown. This also applies
 while `main` is joining its own observer tasks before returning.
 
-A request made by `shutdown`, or by a signal with no subscriber, also ends
-every `os.shutdown_signal()` stream: a parked receive returns `None`, and a
-later receive returns `None` at once, because the request it waits for has
-been made. A `main` that ends with `let _ = os.shutdown_signal().recv();`
+Close also ends every `os.shutdown_signal()` stream, whether `shutdown`, a
+signal with no subscriber or the end of all work led to it: a parked receive
+returns `None`, and a later receive returns `None` at once, because the end it
+waits for has come. A `main` that ends with `let _ = os.shutdown_signal().recv();`
 therefore returns when a handler calls `shutdown`.
 
 A plain session read can hold the program open until its peer sends data or
@@ -8980,7 +9007,7 @@ failure: a server waiting on a socket is running, not stuck.
 
 | Condition | Detection | Outcome |
 | --- | --- | --- |
-| **Stalled**: work remains but nothing can ever wake it | no ready turn, no timer of any kind armed, no I/O wait, no host or blocking-pool operation and no signal that can wake the waiting work | the program reports it at once, recovers it as below, runs Stop and exits 1 |
+| **Stalled**: work remains but nothing can ever wake it | no ready turn, no timer of any kind armed except a restart backoff that no `restarted` waits for after a shutdown request, no I/O wait, no host or blocking-pool operation and no signal that can wake the waiting work | the program reports it at once, recovers it as below, runs Stop and exits 1 |
 | **Cut**: a `within` deadline arrived with work remaining | the deadline is an ordinary runtime-clock timer | the cut report (§5.9.3), exit 1 |
 | **Unresponsive**: a cancelled turn never reaches a suspension or safepoint, which happens only inside foreign code | a fixed acknowledgement period of one second of wall-clock time after cancellation; it bounds noticing a cancellation, not doing work, and time inside a deferred action does not count | the program reports it and exits 1 without freeing that actor |
 
@@ -9007,7 +9034,10 @@ never starves a sleeper. Where time is virtual, as under the deterministic
 driver, it moves on to the next timer only when no
 foreground turn is ready, so ready `#[background]` turns (§5.9.1) do not hold
 it; apart from that, only the tick for a spent scheduling budget (§9.0)
-advances it. A foreground actor that never
+advances it. The end of a `#[background]` actor does hold it while the stop of a
+supervisor above the actor, or the restart of an ordinary child, waits for that
+end. The turn the actor was in when its stop was asked for does not, unless
+that turn was cut. A foreground actor that never
 stops being ready therefore holds a virtual clock: the program ends when the
 step budget is spent, with the held-open report and exit 1. On a real clock the same program runs its timers and
 finishes.
@@ -9065,7 +9095,7 @@ something says what it waits on:
 | `waiting for a reply` | the reply to a call |
 | `waiting on a stream` | a stream read or write |
 | `waiting on I/O` | a file, network or other I/O operation, or an `#[offload]` or `#[blocking_on]` call |
-| `waiting for a task` | an `await` or a scope's join |
+| `waiting for a task` | an `await` or a scope's join, or a task in a generator the actor keeps |
 | `suspended` | anything else: a `select`, a permit, a generator, a full mailbox, another actor's start or stop |
 
 A turn's wait is what the turn itself parked on; a task it started or a
@@ -9084,6 +9114,7 @@ hew: stopping; finishing main (no deadline). Signal again to end now.
 hew: program cannot finish: 2 actors wait on work that cannot arrive
 hew: program cannot finish: 1 actor waits on work that cannot arrive
 hew: program cannot finish: main waits on work that cannot arrive
+hew: program cannot finish: main waits on work that cannot arrive; time does not pass in a generator
 hew: shutdown deadline (25s) reached; cancelled 2 actors
 hew: Indexer#7 did not yield after cancellation (handler rebuild); exiting without its cleanup
 hew: main did not yield after cancellation; exiting without its cleanup
@@ -11946,7 +11977,9 @@ environment access. Runtime filesystem checks allow declared input reads and
 reads of the generator's package, with writes confined to its output directory.
 They resolve symlinks and map output paths to staging. Refused filesystem access
 returns `IoError.PermissionDenied`. Clocks return the Unix epoch, randomness is
-seeded, and actor work uses the deterministic driver. This is not an OS sandbox.
+seeded, and actor work uses the deterministic driver. Time does not pass, so no
+`sleep` ends and no timer fires: a generator left waiting for one fails with the
+stall report (§5.9.5). This is not an OS sandbox.
 
 Output files must be `.hew` source, parse successfully and start with
 `// @generated by hew generate (<step>) from <inputs>; do not edit`. The driver

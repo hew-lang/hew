@@ -1,0 +1,12 @@
+[[case]]
+id = "observe-barrier-gives-way"
+intent = "The worker that a barrier is called on keeps running the handler the barrier waits for."
+source = "cases/observe-barrier-gives-way.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+workers = [1, 2]
+
+[case.expected]
+stdout = "1\n2\nbarrier true\n"
+exit = 0

@@ -14094,6 +14094,26 @@
         "wasm32-wasip1"
       ],
       "classification": "stable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_observe_in_actor_turn() -> i32",
+        "wasm32-wasip1": "fn hew_observe_in_actor_turn() -> i32"
+      },
+      "symbol": "hew_observe_in_actor_turn"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": {

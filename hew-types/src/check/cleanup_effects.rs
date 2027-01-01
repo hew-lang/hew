@@ -963,6 +963,10 @@ trait CleanupModel {
     fn definition(&self, id: crate::NominalId) -> Option<&super::TypeDef>;
     /// The type of a member of `definition` at the instance `args` select.
     fn member(&self, ty: &Ty, definition: &super::TypeDef, args: &[Ty]) -> Ty;
+    /// Whether the walk reports an associated type that it can't resolve.
+    fn reports_projections(&self) -> bool {
+        false
+    }
 }
 
 impl CleanupModel for Checker {
@@ -1043,6 +1047,9 @@ impl CleanupModel for OutputCleanup<'_> {
         })
         .and_then(|id| self.type_fact_context.declarations().get(&id))
         .is_some_and(|decl| decl.marker == crate::DeclarationMarker::Resource)
+    }
+    fn reports_projections(&self) -> bool {
+        true
     }
     fn close(&self, ty: &Ty) -> Option<(crate::DefId, Vec<Ty>)> {
         let receiver = crate::ResolvedTy::from_ty(ty).ok()?;
@@ -1171,8 +1178,14 @@ fn cleanup_targets(
     unknown: bool,
 ) -> Vec<CleanupTarget> {
     let mut effects = Vec::new();
+    // `close` is selected by a resolved type, and the value of a literal may
+    // still have an open one here.
+    let ty = value
+        .ty
+        .substitute_type_params_parallel(substitutions)
+        .materialize_literal_defaults();
     let mut pending = vec![CleanupPlace {
-        ty: value.ty.substitute_type_params_parallel(substitutions),
+        ty,
         path: Vec::new(),
         own_close: value.own_close,
         inline_ancestors: 0..0,
@@ -1288,6 +1301,9 @@ fn cleanup_targets(
                 });
             }
             Ty::Var(_) if whole && unknown => effects.push(CleanupTarget::Unknown(ty.clone())),
+            Ty::AssocType { .. } if whole && unknown && model.reports_projections() => {
+                effects.push(CleanupTarget::Unknown(ty.clone()));
+            }
             Ty::Tuple(fields) => {
                 for (index, ty) in fields.iter().enumerate() {
                     child(

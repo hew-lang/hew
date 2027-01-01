@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use hew_parser::ast::Program;
+use hew_types::check::cleanup_effects::CleanupTarget;
 use hew_types::check::dispatch::CallTarget;
 use hew_types::check::SpanKey;
 use hew_types::env::TypeBindingId;
@@ -840,6 +841,22 @@ fn unbound_parameter(ty: &Ty, substitutions: &HashMap<hew_types::ParamHead, Ty>)
         Ty::AssocType { base, .. } => unbound_parameter(base, substitutions),
         _ => false,
     }
+}
+
+fn is_parameter(ty: &Ty) -> bool {
+    matches!(ty, Ty::Named { head, .. } if head.is_param())
+}
+
+fn is_projection(ty: &Ty) -> bool {
+    matches!(ty, Ty::AssocType { .. })
+}
+
+/// The `close` of a resource, whatever its type arguments are.
+fn declared_close(output: &TypeCheckOutput, ty: &Ty) -> Option<DefId> {
+    let Ty::Named { head, .. } = ty else {
+        return None;
+    };
+    output.resource_close.get(&head.nominal()?).copied()
 }
 
 /// Instantiate the ordinary loop protocol selected by the checker.
@@ -1891,6 +1908,33 @@ fn endless_type_diagnostic(
     )
 }
 
+/// A release whose code the check can't name may reach anything.
+fn unknown_release_diagnostic(
+    output: &TypeCheckOutput,
+    root: DefId,
+    ty: &Ty,
+    site: SourceSite,
+    source: &std::sync::Arc<str>,
+    filename: &str,
+    generating: bool,
+) -> FrontendDiagnostic {
+    FrontendDiagnostic::coded_message_at(
+        if generating {
+            "E_GENERATE_INDIRECT_CALL"
+        } else {
+            "E_DETERMINISTIC_INDIRECT_CALL"
+        },
+        format!(
+            "`{}` releases a value of type `{}`, and the code that releases it isn't known here",
+            output.defs.name(root),
+            ty.user_facing()
+        ),
+        site.span,
+        source.clone(),
+        filename,
+    )
+}
+
 /// Whether `body` belongs to an actor.
 fn in_actor(output: &TypeCheckOutput, body: &CallableNode) -> bool {
     let mut body = body;
@@ -2175,6 +2219,38 @@ impl MadeFunctions {
     }
 }
 
+/// The resources that the reached bodies handle. A generic body can release a
+/// value whose type isn't known there, and that may close any of them.
+#[derive(Default)]
+struct HandledResources {
+    closes: Vec<Visit>,
+    seen: HashSet<(DefId, Vec<Ty>, Option<DefId>)>,
+    /// The boundaries that release a value of an unknown type.
+    released: HashSet<Option<DefId>>,
+}
+
+impl HandledResources {
+    fn add(&mut self, close: Visit, queue: &mut VecDeque<Visit>) {
+        let (CallableNode::Declaration(id), _, args, _, _, boundary) = &close else {
+            return;
+        };
+        if !self.seen.insert((*id, args.clone(), *boundary)) {
+            return;
+        }
+        if self.released.contains(boundary) {
+            queue.push_back(close);
+        } else {
+            self.closes.push(close);
+        }
+    }
+
+    fn release_any(&mut self, boundary: Option<DefId>, queue: &mut VecDeque<Visit>) {
+        if self.released.insert(boundary) {
+            queue.extend(self.closes.extract_if(.., |close| close.5 == boundary));
+        }
+    }
+}
+
 impl UnknownCall {
     fn reaching(&self, output: &TypeCheckOutput, value: &ResolvedValue) -> Option<Visit> {
         if self.returns_another_type(output, value) {
@@ -2352,6 +2428,7 @@ fn check_profile(
     let mut reported = HashSet::new();
     let mut reported_confined = HashSet::new();
     let mut reported_indirect = HashSet::new();
+    let mut reported_releases = HashSet::new();
     let mut reported_endless = HashSet::new();
     let mut reported_extern = HashSet::new();
     let mut value_facts = hew_types::TypeFactService::new(
@@ -2458,6 +2535,7 @@ fn check_profile(
         let mut entered = HashSet::new();
         let mut context_cost = 0;
         let mut grown = GrownInstances::default();
+        let mut resources = HandledResources::default();
         let mut handled_types: HashMap<Option<DefId>, HashSet<ResolvedTy>> = HashMap::new();
         while let Some((
             caller,
@@ -2842,6 +2920,32 @@ fn check_profile(
                     let ty = ty
                         .substitute_type_params_parallel(&substitutions)
                         .materialize_literal_defaults();
+                    if let Some(close) = declared_close(output, &ty) {
+                        let args = output
+                            .owned_release_targets(
+                                &value_facts,
+                                &ty,
+                                &HashMap::new(),
+                                &IndirectCallCandidates::unknown(),
+                            )
+                            .into_iter()
+                            .find_map(|target| match target {
+                                CleanupTarget::Body { type_args, .. } => Some(type_args),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        resources.add(
+                            (
+                                CallableNode::Declaration(close),
+                                user_site.clone(),
+                                args,
+                                CandidateEnv::new(),
+                                ancestors.clone(),
+                                boundary,
+                            ),
+                            &mut queue,
+                        );
+                    }
                     let bodies = type_bodies.handle(
                         ResolvedTy::from_ty(&ty).ok(),
                         handled_types.entry(boundary).or_default(),
@@ -2929,7 +3033,6 @@ fn check_profile(
                 let mut released_callables = HashSet::new();
                 let mut released_erased_targets = HashSet::new();
                 while let Some((release, release_env)) = releases.pop_front() {
-                    use hew_types::check::cleanup_effects::CleanupTarget;
                     match release {
                         CleanupTarget::Body {
                             body,
@@ -3118,8 +3221,30 @@ fn check_profile(
                             }
                         }
                         CleanupTarget::Unknown(ty) => {
-                            if !confined || unbound_parameter(&ty, &substitutions) {
+                            if is_projection(&ty) || (!confined && is_parameter(&ty)) {
+                                resources.release_any(boundary, &mut queue);
                                 continue;
+                            }
+                            if confined && unbound_parameter(&ty, &substitutions) {
+                                continue;
+                            }
+                            if !confined {
+                                if let Some(close) = declared_close(output, &ty) {
+                                    queue.push_back((
+                                        CallableNode::Declaration(close),
+                                        user_site.clone(),
+                                        Vec::new(),
+                                        CandidateEnv::new(),
+                                        ancestors.clone(),
+                                        boundary,
+                                    ));
+                                    continue;
+                                }
+                                if !reported_releases
+                                    .insert((diagnostic_root, ty.user_facing().to_string()))
+                                {
+                                    continue;
+                                }
                             }
                             if let Some((site, source, filename)) =
                                 user_site.clone().or_else(|| {
@@ -3133,17 +3258,29 @@ fn check_profile(
                                     )
                                 })
                             {
-                                diagnostics.push(confinement_diagnostic(
-                                    output,
-                                    diagnostic_root,
-                                    site,
-                                    &source,
-                                    &filename,
-                                    &format!(
-                                        "cleanup of `{}` without a checked authority summary",
-                                        ty.user_facing()
-                                    ),
-                                ));
+                                diagnostics.push(if confined {
+                                    confinement_diagnostic(
+                                        output,
+                                        diagnostic_root,
+                                        site,
+                                        &source,
+                                        &filename,
+                                        &format!(
+                                            "cleanup of `{}` without a checked authority summary",
+                                            ty.user_facing()
+                                        ),
+                                    )
+                                } else {
+                                    unknown_release_diagnostic(
+                                        output,
+                                        diagnostic_root,
+                                        &ty,
+                                        site,
+                                        &source,
+                                        &filename,
+                                        generating,
+                                    )
+                                });
                             }
                         }
                         CleanupTarget::Suspends => {}
@@ -4521,6 +4658,8 @@ fn main() {
         "erased to_string",
         "abandon",
         "operator returning a stored function",
+        "close in a close",
+        "default method",
     ];
 
     /// The implicit calls `attribute` admits in one program, each kind under
@@ -4532,7 +4671,7 @@ fn main() {
     ) -> String {
         const NAMES: &[&str] = &[
             "K", "E2", "Box2", "Low", "Named", "T1", "R", "A", "Holder", "sum", "take", "twice",
-            "low", "high", "show", "d", "e", "g", "make", "pass", "bad", "good", "S",
+            "low", "high", "show", "d", "e", "g", "make", "pass", "bad", "good", "S", "go", "Make",
         ];
         let mut source = String::from("import std.net;\n");
         let admitted = |kind| attribute.is_empty() || !NOT_CONFINED.contains(kind);
@@ -4543,6 +4682,14 @@ fn main() {
             let items = [
                 ("ADD", ADD),
                 ("CLONE", CLONE),
+                (
+                    "RELEASED",
+                    "#[resource] type R<T> { v: T; } impl<T> R<T> { fn close(consume self) { HOST } }",
+                ),
+                (
+                    "MADE",
+                    "#[resource] type R { v: i64; } impl R { fn close(consume self) { HOST } } trait Make { type Item; fn made(self) -> Self.Item; } type S { n: i64; } impl Make for S { type Item = R; fn made(self) -> R { R { v: self.n } } }",
+                ),
                 ("DISPLAY", DISPLAY),
                 ("ORD", ORD),
                 ("STORED", STORED),
@@ -4696,6 +4843,74 @@ fn main() {
             check_source(&type_chain(140, "let _ = net.listen(\":0\");"), admission)
                 .expect_err("the last type listens");
         }
+    }
+
+    /// Releases whose type the releasing body doesn't spell.
+    const GENERIC_RELEASES: &[(&str, &str, &str)] = &[
+        ("integer", "RELEASED", "let _n = R { v: 1 };"),
+        ("float", "RELEASED", "let _n = R { v: 1.5 };"),
+        ("array", "RELEASED", "let _n = R { v: [1, 2] };"),
+        ("option", "RELEASED", "let _n = R { v: Option.Some(1) };"),
+        ("tuple", "RELEASED", "let _n = R { v: (1, \"a\", 2.5) };"),
+        (
+            "close in a close",
+            "RELEASED",
+            "let _n = R { v: R { v: 1 } };",
+        ),
+        ("inside a tuple", "RELEASED", "let _n = (R { v: 1 }, 2);"),
+        ("inside a vector", "RELEASED", "let _n = [R { v: 1 }];"),
+        ("temporary", "RELEASED", "R { v: 1 };"),
+        ("discarded", "RELEASED", "let _ = R { v: 1 };"),
+        (
+            "replaced",
+            "RELEASED",
+            "var n = R { v: 1 }; n = R { v: 2 }; let _ = n.v;",
+        ),
+        (
+            "captured",
+            "RELEASED",
+            "let n = R { v: 1 }; let f = move || n.v + 1; let _ = f();",
+        ),
+        (
+            "generic argument",
+            "RELEASED fn take<T>(consume _v: T) {}",
+            "take(R { v: 1 });",
+        ),
+        (
+            "generic body",
+            "RELEASED fn make<T>(v: T) { let _n = R { v: v }; }",
+            "make(1);",
+        ),
+        (
+            "associated type",
+            "MADE fn go<W: Make>(w: W) { let _a = w.made(); }",
+            "go(S { n: 1 });",
+        ),
+        (
+            "associated type in an option",
+            "MADE fn go<W: Make>(w: W) { let _a = Option.Some(w.made()); }",
+            "go(S { n: 1 });",
+        ),
+        (
+            "associated type replaced",
+            "MADE fn go<W: Make>(w: W) { var a = w.made(); a = w.made(); }",
+            "go(S { n: 1 });",
+        ),
+        (
+            "iterator item",
+            "RELEASED type A { n: i64; } impl Iterator for A { type Item = R<i64>; fn next(var self) -> Option<R<i64>> { if self.n == 0 { return .None; } self.n -= 1; .Some(R { v: 1 }) } } fn take<I: Iterator>(consume i: I) { for _x in i {} }",
+            "take(A { n: 1 });",
+        ),
+        (
+            "default method",
+            "RELEASED trait Low { fn low(consume self) -> i64 { 1 } } impl Low for R<i64> {}",
+            "let _ = R { v: 1 }.low();",
+        ),
+    ];
+
+    #[test]
+    fn a_release_of_an_inferred_or_generic_type_is_followed() {
+        check_cases(GENERIC_RELEASES);
     }
 
     #[test]

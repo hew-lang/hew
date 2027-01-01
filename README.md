@@ -111,7 +111,7 @@ The next line starts fresh with the same definitions. A line that waits on
 Inside a package, a line can import what the package's `main` can. An imported
 file keeps the text it had when it was first imported; after you edit it, the
 prompt says so and `:clear` picks up the change. `:help` lists the prompt's
-commands. On Windows the prompt keeps definitions but not yet values.
+commands.
 
 `hew new` creates a directory with `hew.toml`, a starter `main.hew`, its test
 `main_test.hew` and a `.gitignore`, and starts a git repository. `hew init` does

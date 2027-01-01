@@ -522,8 +522,8 @@ The other platforms still run it, in every program they compile.
 
 Ordinary toolchains carry `hew`, with language-server and Observe entry points at
 `hew lsp` and `hew observe`. Every archive with a shared runtime, so all but
-Windows and musl, also carries `hew-live-host`, the worker that keeps the
-`hew eval` prompt's values; staging fails without it. The experimental Linux
+musl, also carries `hew-live-host`, the worker that keeps the `hew eval`
+prompt's values; staging fails without it. The experimental Linux
 x86_64 live SDK adds `hew-live-node` and prepared transport. Its packaged acceptance uses `--experimental-live` to check
 that complete layout and execute a relocated persistent actor session.
 

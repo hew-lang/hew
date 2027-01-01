@@ -193,7 +193,7 @@ pub fn output_event(
                 ..
             },
         ) => {
-            println!("FAIL  {file} (compile)\n{message}");
+            println!("FAIL  {} (compile)\n{message}", shown_file(&file, root));
         }
         (OutputFormat::Text, TestEvent::TestFinished(result)) => {
             print!("{}", render_test(&result, root, use_color, show_output));
@@ -224,6 +224,12 @@ fn output_beyond_failure(output: &str, detail: &str) -> String {
         .collect()
 }
 
+/// `file` as a person names it: below `root` by its relative path.
+fn shown_file(file: &str, root: &std::path::Path) -> String {
+    let path = std::path::Path::new(file);
+    hew_compile::display_path(path.strip_prefix(root).unwrap_or(path))
+}
+
 pub fn render_stream_summary(
     summary: &TestSummary,
     use_color: bool,
@@ -244,7 +250,7 @@ pub fn render_stream_summary(
     if summary.failed > 0 {
         out.push_str("failures:\n");
         for file in &summary.compile_failures {
-            let _ = writeln!(out, "  {} (compile)", file.file);
+            let _ = writeln!(out, "  {} (compile)", shown_file(&file.file, root));
         }
         for result in &summary.results {
             if matches!(result.outcome, TestOutcome::Failed(_)) {

@@ -42,7 +42,7 @@ impl Check {
         Self {
             name,
             status,
-            detail: detail.into(),
+            detail: without_verbatim_prefixes(&detail.into()),
             help: None,
         }
     }
@@ -65,6 +65,12 @@ impl Check {
         }
         self
     }
+}
+
+/// `detail`, whose paths may be anywhere in it, with each written as people
+/// type it. Windows resolves `C:\Hew` to `\\?\C:\Hew`.
+fn without_verbatim_prefixes(detail: &str) -> String {
+    detail.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "")
 }
 
 pub(crate) fn cmd_doctor(args: &DoctorArgs) {
@@ -229,5 +235,23 @@ fn package_at(root: &Path) -> Check {
             "hew.lock is missing or out of date; the next build updates it".into(),
         ),
         Err(error) => check(Status::Error, error.message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn details_show_paths_as_people_write_them() {
+        let check = Check::new(
+            "linker",
+            Status::Ok,
+            r"clang, \\?\C:\Hew\lib\hew.lib, \\?\UNC\host\share\hew.lib, C:\Hew",
+        );
+        assert_eq!(
+            check.detail,
+            r"clang, C:\Hew\lib\hew.lib, \\host\share\hew.lib, C:\Hew"
+        );
     }
 }

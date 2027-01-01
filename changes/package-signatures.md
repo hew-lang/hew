@@ -1,8 +1,8 @@
 ### Added
 
 - A registry can sign a proof for each version it accepts, and Hew checks it
-  against registry keys that you list as `signing-keys` in
-  `~/.hew/config.toml`. See
+  against that registry's keys. Hew carries the official registry's; list those
+  of any other as `signing-keys` in `~/.hew/config.toml`. See
   [Registry proofs](../docs/package-manifest.md#registry-proofs).
 
 ### Changed

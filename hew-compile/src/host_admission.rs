@@ -843,6 +843,30 @@ fn unbound_parameter(ty: &Ty, substitutions: &HashMap<hew_types::ParamHead, Ty>)
     }
 }
 
+/// Whether `ty` is made of scalars, text and builtin collections alone, so that
+/// no value of it holds a function.
+fn is_plain_data(ty: &Ty) -> bool {
+    use hew_types::BuiltinType;
+    match ty {
+        Ty::Tuple(parts) => parts.iter().all(is_plain_data),
+        Ty::Array(element, _) => is_plain_data(element),
+        Ty::Named { head, args } => {
+            matches!(
+                head.builtin(),
+                Some(
+                    BuiltinType::Vec
+                        | BuiltinType::HashMap
+                        | BuiltinType::HashSet
+                        | BuiltinType::Option
+                        | BuiltinType::Result
+                )
+            ) && args.iter().all(is_plain_data)
+        }
+        Ty::String | Ty::Bytes => true,
+        _ => ty.is_primitive(),
+    }
+}
+
 fn is_parameter(ty: &Ty) -> bool {
     matches!(ty, Ty::Named { head, .. } if head.is_param())
 }
@@ -2501,13 +2525,13 @@ fn check_profile(
             })
             .flatten()
     }) {
-        // Nothing outside hands a function to an entry without parameters, so
-        // every function it can call is one that a reached body makes.
+        // Where nothing outside can hand a function to an entry, every function
+        // it can call is one that a reached body makes.
         let closed_program = !confined
             && output
                 .fn_sigs
                 .get(&root)
-                .is_some_and(|sig| sig.params.is_empty());
+                .is_some_and(|sig| sig.params.iter().all(|param| is_plain_data(&param.ty)));
         let mut queue: VecDeque<Visit> = VecDeque::from([(
             CallableNode::Declaration(root),
             None,
@@ -4983,6 +5007,14 @@ fn step0(f: fn[clone]() -> i64, g: fn[clone]() -> i64, n: i64) -> i64 {{ f() - g
                     .expect_err("the last callback listens");
                 assert!(error.contains("HOST_OPERATION"), "{error}");
             }
+            let check_test = |last: &str| {
+                let source = program(last, "#[test] fn property(_values: Vec<i64>)");
+                let test = selected_test(&source, "property");
+                check_source(&source, HostAdmission::Tests(vec![test]))
+            };
+            check_test("|| 2").unwrap();
+            let error = check_test("|| listens()").expect_err("the last callback listens");
+            assert!(error.contains("HOST_OPERATION"), "{error}");
             // A boundary can be handed any function, so an unknown one is
             // refused there.
             let confined = program("|| 2", "fn main() { run(); }\n#[confined] fn run()");

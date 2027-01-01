@@ -349,6 +349,9 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
     parent: *mut HewCoroState,
     closing: bool,
 ) -> i32 {
+    // Code the body calls may park the turn through this step, which holds no
+    // lock while it runs.
+    let through = crate::turn_poll::ParkThrough::open();
     // SAFETY: the checked consumer grants exclusive access for each poll.
     let generator = unsafe { &mut *generator };
     if generator.closed {
@@ -490,7 +493,7 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
         if let Some(callable) = generator.callable.take() {
             // SAFETY: the compiler's once adapter owns environment cleanup on
             // every terminal path; output/state remain live until frame release.
-            generator.frame = unsafe {
+            generator.frame = through.call(|| unsafe {
                 ((*callable.descriptor)
                     .invoke_once
                     .unwrap_or_else(|| std::process::abort()))(
@@ -500,14 +503,14 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
                     (&raw mut generator.producer_fault).cast(),
                     generator.state.cast(),
                 )
-            };
+            });
         } else {
             // SAFETY: Pending/Yielded frames must remain suspended and live.
             if generator.frame.is_null() || unsafe { hew_cont_done(generator.frame) } {
                 std::process::abort();
             }
             // SAFETY: readiness and unique ownership authorize this resume.
-            unsafe { hew_cont_resume(generator.frame) };
+            through.call(|| unsafe { hew_cont_resume(generator.frame) });
         }
         let _installed = set_current_context(previous);
         let alone = collecting.is_none();

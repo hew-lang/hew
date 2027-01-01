@@ -1,0 +1,57 @@
+// A reader waits for a generator that never stops computing. It lets other
+// actors run, and a termination ends its read, also with a single worker.
+import std.stream;
+
+gen fn spins() -> i64 {
+    var n = 0;
+    while n >= 0 {
+        n = (n + 1) % 1000;
+    }
+    yield n;
+}
+
+actor Other {
+    receive fn ping() -> i64 {
+        3
+    }
+}
+
+actor Reader {
+    var items: Stream<i64> = stream.from_generator(spins());
+
+    receive fn tries() -> i64 {
+        self.items.try_recv() ?? -1
+    }
+
+    receive fn waits() -> i64 {
+        self.items.recv() ?? -1
+    }
+}
+
+fn main() {
+    for wait in [false, true] {
+        let reader = spawn Reader;
+        let second = spawn Reader;
+        let other = spawn Other;
+        let read = fork {
+            if wait {
+                reader.waits() handle _ { -2 }
+            } else {
+                reader.tries() handle _ { -2 }
+            }
+        };
+        let also = fork {
+            if wait {
+                second.waits() handle _ { -2 }
+            } else {
+                second.tries() handle _ { -2 }
+            }
+        };
+        sleep(20ms);
+        println(other.ping() handle _ { -1 });
+        terminate(reader);
+        terminate(second);
+        println(await read);
+        println(await also);
+    }
+}

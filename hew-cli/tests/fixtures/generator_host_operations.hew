@@ -1,6 +1,7 @@
 import std.crypto.encrypt;
 import std.crypto.hash;
 import std.crypto.password;
+import std.crypto.sign;
 import std.io;
 import std.net;
 import std.net.dns;
@@ -80,6 +81,9 @@ fn main() {
         }
         "UUID" => {
             let _ = uuid.v4();
+        }
+        "signing key" => {
+            let _ = sign.generate();
         }
         "password hash" => {
             let _ = password.hash("secret");

@@ -133,6 +133,9 @@ pub unsafe extern "C" fn hew_image_register(
         let _ = std::io::stderr().write_all(message.as_bytes());
         std::process::exit(RUNTIME_MISMATCH_STATUS);
     }
+    // Before anything starts a thread or runs the program's code.
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::generator::confine();
     crate::observe::configure_from_env();
     #[cfg(not(target_arch = "wasm32"))]
     crate::shutdown_signal::process_start();

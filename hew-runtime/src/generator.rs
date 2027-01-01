@@ -2,7 +2,8 @@
 //!
 //! The driver supplies this record to the child process. Admission removes
 //! other host access at compile time, and [`host`] and [`refuse`] refuse it
-//! again here. This is not an OS sandbox: use OS isolation if hostile
+//! again here. On Linux and macOS, `confine` has the system refuse sockets and
+//! processes as well. Files have no such rule: use OS isolation if hostile
 //! generators, including concurrent filesystem replacement, become a requirement.
 //! Generators must use the declared output path's spelling, including case:
 //! missing directories cannot be canonicalized to discover filesystem aliases.
@@ -15,6 +16,11 @@ use std::path::Path;
 use std::path::{Component, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod confine;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use confine::confine;
 
 /// Filesystem authority required by an operation.
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]

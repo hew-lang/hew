@@ -301,10 +301,6 @@ pub(super) fn semantic_callables(
                         .extend(dependencies.iter().copied());
                     driven.extend(dependencies);
                 }
-                hew_sir::SemTerminator::Suspend {
-                    kind: hew_sir::SuspendKind::StreamNext { park: false },
-                    ..
-                } => {}
                 hew_sir::SemTerminator::IndirectCall {
                     targets, callee, ..
                 } => {
@@ -330,9 +326,12 @@ pub(super) fn semantic_callables(
                     if stackful_polls => {}
                 // So does a wait, unless a driver that must be able to
                 // abandon it runs the function; see `driven` below.
+                // A `try_recv` gives way while a generator computes, and holds
+                // no element meanwhile.
                 hew_sir::SemTerminator::Suspend {
                     kind:
-                        hew_sir::SuspendKind::Sleep
+                        hew_sir::SuspendKind::StreamNext { park: false }
+                        | hew_sir::SuspendKind::Sleep
                         | hew_sir::SuspendKind::SleepUntil
                         | hew_sir::SuspendKind::Ask { .. }
                         | hew_sir::SuspendKind::NativeIo { .. }
@@ -644,7 +643,7 @@ pub(super) fn terminator_dependencies(
         | PhysicalTerminator::ActorAsk { .. }
         | PhysicalTerminator::NativeIo { .. }
         | PhysicalTerminator::Offload { .. }
-        | PhysicalTerminator::StreamNext { park: true, .. }
+        | PhysicalTerminator::StreamNext { .. }
         | PhysicalTerminator::StreamSend { park: true, .. }
         | PhysicalTerminator::TaskAwait { .. }
         | PhysicalTerminator::TaskScopeJoin { .. }
@@ -661,7 +660,7 @@ pub(super) fn terminator_dependencies(
         | PhysicalTerminator::TaskSelect { .. }
         | PhysicalTerminator::GeneratorYield { .. }
         | PhysicalTerminator::GeneratorNext { .. }
-        | PhysicalTerminator::StreamNext { park: true, .. }
+        | PhysicalTerminator::StreamNext { .. }
         | PhysicalTerminator::StreamSend { .. }
         | PhysicalTerminator::TaskAwait { .. }
         | PhysicalTerminator::ActorAsk { .. }

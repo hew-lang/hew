@@ -117,6 +117,7 @@ unsafe fn view<'a>(triple: *const BytesTriple) -> &'a [u8] {
 /// A fresh key, or null when the system random source is unavailable.
 #[no_mangle]
 pub extern "C" fn hew_sign_key_generate(algorithm: i32) -> *mut SignKey {
+    hew_runtime::generator::refuse("draw unseeded random values");
     into_handle(match algorithm {
         MLDSA65_ED25519 => SigningKey::generate().ok().map(Kind::MlDsa65Ed25519),
         ED25519 => ed25519::Key::generate().map(Kind::Ed25519),

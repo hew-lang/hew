@@ -424,9 +424,14 @@ unsafe extern "C" fn wait(state: *mut HewCoroState, frame: usize, returns_to: us
     crate::actor::AdoptionHold::release_for_wait();
     // SAFETY: as above.
     let signal = unsafe { signal_of(state) };
-    if crate::fiber::can_park() && super::may_park_here(super::Caller { frame, returns_to }) {
+    let caller = super::Caller { frame, returns_to };
+    if crate::fiber::can_park() && super::may_park_here(caller) {
         if signal.begin_park() {
             park(&signal);
+        } else if super::other_work_waits() {
+            // What it waits on may wake it at every turn: a generator that
+            // computes does at each safepoint.
+            super::park_turn(caller);
         }
     } else {
         crate::turn_wait::mark_waiting(Some(Arc::clone(&signal)));
@@ -467,8 +472,15 @@ fn park(signal: &Arc<WaitSignal>) {
 /// aside meanwhile, as at a park.
 fn drive_until(signal: &WaitSignal) {
     let locals = super::TurnLocals::take();
-    while !signal.take_wake() {
-        crate::driver::step();
+    if signal.take_wake() {
+        // As where the turn parks, a wake that came first lets others run.
+        if crate::driver::would_preempt() {
+            crate::driver::step();
+        }
+    } else {
+        while !signal.take_wake() {
+            crate::driver::step();
+        }
     }
     locals.restore();
 }

@@ -25,12 +25,21 @@ fuzz_target!(|data: &[u8]| {
         "generated program does not parse: {errors:?}\n{}",
         program.source
     );
-    let mut checker = support::checker();
-    let checked = checker.check_program(&parsed.program);
+    let mut options = hew_compile::FrontendOptions {
+        module_search_paths: Some(support::module_search_paths()),
+        ..hew_compile::FrontendOptions::default()
+    };
+    options.share_std();
+    let state = hew_compile::run_source_frontend(&program.source, "generated.hew", &options);
+    let checked = state
+        .typecheck_result
+        .as_ref()
+        .and_then(|result| result.tco.as_ref());
     assert!(
-        checked.errors.is_empty(),
-        "generated program does not check: {:?}\n{}",
-        checked.errors,
+        checked.is_some_and(|checked| checked.errors.is_empty()),
+        "generated program does not check: {:?} {:?}\n{}",
+        state.stopped,
+        checked.map(|checked| &checked.errors),
         program.source
     );
 });

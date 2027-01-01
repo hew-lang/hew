@@ -178,11 +178,14 @@ makes has an ML-DSA-65 part and an Ed25519 part, combined as RFC 10073
 specifies. Peers check both, so a forger has to break both algorithms. There is
 no setting to use one alone. The keys and enrolments of releases before 0.15.0
 are refused, and [BREAKING.md](../BREAKING.md) has the steps to replace them.
+Outside SPIFFE, the certificate a node makes for each run uses ML-DSA-65.
 
 **Your own signatures.** `std.crypto.sign` uses the same combination unless a
 program asks for Ed25519 alone, for systems that expect it. The verifier names
 the algorithm it accepts. Take that from your configuration, never from the
-message.
+message. [NIST's timelines](https://csrc.nist.gov/projects/crypto-transitions/timelines)
+allow no new signatures with Ed25519 alone after 2027. They still allow checking
+older ones, and using Ed25519 together with ML-DSA-65.
 
 **Certificates from other authorities.** SPIFFE identities and the certificates
 that HTTPS and other TLS servers present use the algorithms their issuers

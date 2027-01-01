@@ -1,5 +1,10 @@
 //! The restarts under way, found by their role, phase or delay. Many can run
 //! at once, so no event may look at each of them.
+//!
+//! A role can be in several restarts at once, in any phase: with `rest_for_one`,
+//! the restart of an earlier child takes the roles that the waiting restart of
+//! a later one takes too. So whether a role comes back is worked out from all
+//! its restarts, and can't be stored as one answer per role.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Index;
@@ -7,10 +12,10 @@ use std::ops::Index;
 use super::{roles::look, ArmingId, NodeId, RoleIx};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct RecoveryId(pub(crate) u64);
+pub struct RecoveryId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Phase {
+pub enum Phase {
     /// Waiting out a role's delay.
     Delayed { role: RoleIx, arming: ArmingId },
     /// Waiting for the construction under way. One the budget did not grant
@@ -54,16 +59,16 @@ pub(super) enum Plan {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Recovery {
-    pub(crate) node: NodeId,
+pub struct Recovery {
+    pub node: NodeId,
     /// The roles whose failures it answers, and those it still has to bring
     /// back.
     pub(super) failed: BTreeSet<RoleIx>,
-    pub(crate) taken: BTreeSet<RoleIx>,
+    pub taken: BTreeSet<RoleIx>,
     /// The roles it has brought back so far. They count as returning until
     /// the last one is.
     pub(super) back: BTreeSet<RoleIx>,
-    pub(crate) phase: Phase,
+    pub phase: Phase,
     /// The role whose delay has passed, while the restart waits to begin.
     fired: Option<RoleIx>,
     pub(super) plan: Plan,
@@ -110,6 +115,8 @@ pub(super) struct Recoveries {
     roles: BTreeSet<(NodeId, RoleIx, RecoveryId)>,
     stages: BTreeSet<(NodeId, Stage, RecoveryId)>,
     delays: BTreeMap<ArmingId, RecoveryId>,
+    /// The roles that a restart has let go during this event.
+    pub(super) released: BTreeSet<(NodeId, RoleIx)>,
 }
 
 impl Recoveries {
@@ -164,10 +171,15 @@ impl Recoveries {
     pub(super) fn remove(&mut self, id: RecoveryId) -> Option<Recovery> {
         let recovery = self.all.remove(&id)?;
         for role in recovery.roles() {
-            self.roles.remove(&(recovery.node, role, id));
+            self.release(id, recovery.node, role);
         }
         self.leave(id, recovery.node, recovery.phase);
         Some(recovery)
+    }
+
+    fn release(&mut self, id: RecoveryId, node: NodeId, role: RoleIx) {
+        self.roles.remove(&(node, role, id));
+        self.released.insert((node, role));
     }
 
     fn enter(&mut self, id: RecoveryId, node: NodeId, phase: Phase) {
@@ -237,15 +249,17 @@ impl Recoveries {
         failed: BTreeSet<RoleIx>,
         taken: BTreeSet<RoleIx>,
     ) {
-        if let Some(recovery) = self.all.get_mut(&id) {
-            for role in recovery.roles() {
-                self.roles.remove(&(recovery.node, role, id));
-            }
-            recovery.failed.clear();
-            recovery.taken.clear();
-            recovery.back.clear();
-            self.extend(id, failed, taken);
+        let Some(recovery) = self.all.get_mut(&id) else {
+            return;
+        };
+        let (node, before) = (recovery.node, recovery.roles());
+        recovery.failed.clear();
+        recovery.taken.clear();
+        recovery.back.clear();
+        for role in before {
+            self.release(id, node, role);
         }
+        self.extend(id, failed, taken);
     }
 
     /// `id` has brought `role` back.
@@ -270,7 +284,8 @@ impl Recoveries {
         if let Some(recovery) = self.all.get_mut(&id) {
             recovery.taken.remove(&role);
             if !recovery.failed.contains(&role) && !recovery.back.contains(&role) {
-                self.roles.remove(&(recovery.node, role, id));
+                let node = recovery.node;
+                self.release(id, node, role);
             }
         }
     }

@@ -19,7 +19,7 @@ fn compile_fixture(source: &Path) -> (tempfile::TempDir, PathBuf) {
     let output_dir = tempfile::tempdir().expect("create native output directory");
     let executable = hew_testutil::compiled_binary_path(output_dir.path(), "program");
     let output = Command::new(hew_binary())
-        .args(["build", "-o"])
+        .args(["build", crate::support::LINK, "-o"])
         .arg(&executable)
         .arg(source)
         .output()

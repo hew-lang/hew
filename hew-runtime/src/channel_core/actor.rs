@@ -339,7 +339,7 @@ impl ReadWait {
         unsafe {
             if self.target != target {
                 wait_graph::hew_actor_wait_edge_free(self.edge);
-                self.edge = wait_graph::new_edge(&*self.parent, target, 5);
+                self.edge = wait_graph::new_edge(target, 5);
                 self.target = target;
             }
             wait_graph::hew_actor_wait_edge_prepare(self.edge, self.parent);

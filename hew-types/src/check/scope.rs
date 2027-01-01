@@ -270,7 +270,7 @@ pub struct Scopes {
     /// Candidate rows in publication order, keyed by file and hygienic name.
     source_type_param_regions: LayeredMap<(ModuleId, Ident), Vec<usize>>,
     contexts: SyntaxContexts,
-    resolutions: HashMap<SpanKey, Resolution>,
+    resolutions: LayeredMap<SpanKey, Resolution>,
     /// The field each shorthand initializer label (`Point { x }`) names, by
     /// the label's token. The token is also the value's span, whose binding
     /// `resolutions` holds, so the label's identity is published apart.
@@ -975,7 +975,7 @@ impl Scopes {
 
     /// Every segment resolved so far, by span.
     #[must_use]
-    pub fn resolutions(&self) -> &HashMap<SpanKey, Resolution> {
+    pub fn resolutions(&self) -> &LayeredMap<SpanKey, Resolution> {
         &self.resolutions
     }
 
@@ -1001,9 +1001,14 @@ impl Scopes {
             .map(|(resolution, _)| resolution)
     }
 
+    /// See [`super::types::Checker::fork`].
+    pub(super) fn freeze_resolutions(&mut self) {
+        self.resolutions.freeze();
+    }
+
     /// Take the resolution table for publication.
     pub fn take_resolutions(&mut self) -> HashMap<SpanKey, Resolution> {
-        std::mem::take(&mut self.resolutions)
+        self.resolutions.take_rows()
     }
 
     /// The field a shorthand initializer label names, by the label's token.

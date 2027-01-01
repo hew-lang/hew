@@ -236,7 +236,7 @@ pub unsafe extern "C" fn hew_reply_channel_new_native(
             waker: Some(OwnedWaker::retain(&*waker)),
             value_owner: crate::owned_value_budget::current_owner(),
             payload_owned: false,
-            binding: crate::owned_value_budget::transfer::current_binding(),
+            binding: Some(crate::owned_value_budget::transfer::current_binding()),
             gate: None,
         };
         let native_reply_release = layout

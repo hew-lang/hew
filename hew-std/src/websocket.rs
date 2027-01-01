@@ -2029,7 +2029,8 @@ pub unsafe extern "C" fn hew_ws_server_new(addr: *const HewString) -> *mut HewWs
         return std::ptr::null_mut();
     }
     let bind_addr = normalize_bind_addr(addr_str);
-    match TcpListener::bind(bind_addr.as_ref()) {
+    match hew_runtime::generator::host("use the network", || TcpListener::bind(bind_addr.as_ref()))
+    {
         Ok(listener) => match HewWsServer::new(listener) {
             Ok(server) => {
                 clear_ws_last_error();

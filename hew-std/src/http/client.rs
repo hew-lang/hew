@@ -439,7 +439,7 @@ fn http_client() -> Result<Client, String> {
     static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     HTTP_CLIENT
         .get_or_init(|| {
-            Client::builder()
+            hew_runtime::generator::host("use the network", Client::builder)
                 .redirect(redirect_policy())
                 .build()
                 .map_err(|error| error.to_string())

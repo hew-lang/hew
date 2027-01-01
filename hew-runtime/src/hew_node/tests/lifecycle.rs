@@ -471,8 +471,6 @@ fn node_lifecycle_start_stop() {
 fn local_registry_publish_and_lookup() {
     let _guard = crate::runtime_test_guard();
 
-    crate::registry::hew_registry_clear();
-
     let bind_addr = CString::new("127.0.0.1:0").expect("valid bind addr");
     // SAFETY: bind_addr is a valid C string for the duration of this test.
     let node = unsafe { TestNode::new(102, &bind_addr) };
@@ -496,15 +494,11 @@ fn local_registry_publish_and_lookup() {
         assert_eq!(crate::actor::hew_actor_free(actor), 0);
         assert_eq!(hew_node_stop(node.as_ptr()), 0);
     }
-
-    crate::registry::hew_registry_clear();
 }
 
 #[test]
 fn actor_free_unregisters_named_actor_and_emits_gossip_remove() {
     let _guard = crate::runtime_test_guard();
-
-    crate::registry::hew_registry_clear();
 
     let bind_addr = CString::new("127.0.0.1:0").expect("valid bind addr");
     // SAFETY: bind_addr is a valid C string for the duration of this test.
@@ -543,15 +537,11 @@ fn actor_free_unregisters_named_actor_and_emits_gossip_remove() {
 
         assert_eq!(hew_node_stop(node.as_ptr()), 0);
     }
-
-    crate::registry::hew_registry_clear();
 }
 
 #[test]
 fn node_stop_unregisters_local_names() {
     let _guard = crate::runtime_test_guard();
-
-    crate::registry::hew_registry_clear();
 
     let bind_addr = CString::new("127.0.0.1:0").expect("valid bind addr");
     // SAFETY: bind_addr is a valid C string for the duration of this test.
@@ -580,15 +570,11 @@ fn node_stop_unregisters_local_names() {
 
         assert_eq!(crate::actor::hew_actor_free(actor), 0);
     }
-
-    crate::registry::hew_registry_clear();
 }
 
 #[test]
 fn two_node_connect_and_handshake() {
     let _guard = crate::runtime_test_guard();
-
-    crate::registry::hew_registry_clear();
 
     // The first node started owns the process publication index.
     let (node2, node2_port, node1, _node1_port) = start_authorized_tcp_pair(202, 201);
@@ -621,8 +607,6 @@ fn two_node_connect_and_handshake() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-
-    crate::registry::hew_registry_clear();
 }
 
 #[test]
@@ -872,7 +856,6 @@ fn remote_lookup_via_registry_gossip() {
     // Verify that a registry gossip callback populates remote_names
     // and that hew_node_lookup falls through to it.
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
 
     let bind_addr = CString::new("127.0.0.1:0").expect("valid bind addr");
     // SAFETY: bind_addr is a valid C string.
@@ -924,14 +907,12 @@ fn remote_lookup_via_registry_gossip() {
 
         assert_eq!(hew_node_stop(node.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 #[test]
 fn publish_emits_gossip_event() {
     // Verify that hew_node_publish queues a gossip event in the cluster.
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
 
     let bind_addr = CString::new("127.0.0.1:0").expect("valid bind addr");
     // SAFETY: bind_addr is a valid C string.
@@ -954,7 +935,6 @@ fn publish_emits_gossip_event() {
         assert_eq!(crate::actor::hew_actor_free(actor), 0);
         assert_eq!(hew_node_stop(node.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// A peer that connects and then stalls (a frozen process, a half-open
@@ -1446,7 +1426,6 @@ fn freezable_proxy(
 #[test]
 fn node_stop_is_bounded_by_a_published_peer_that_froze() {
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
     let (node_a, _, node_b, node_b_port) = start_authorized_tcp_pair(133, 134);
     let (proxy_port, freeze, release, proxy) = freezable_proxy(node_b_port);
     // Abandon the first attempt before authentication. The next dial must
@@ -1475,7 +1454,6 @@ fn node_stop_is_bounded_by_a_published_peer_that_froze() {
     proxy.join().expect("proxy thread");
     // SAFETY: node_b is valid.
     unsafe { assert_eq!(hew_node_stop(node_b.as_ptr()), 0) };
-    crate::registry::hew_registry_clear();
 }
 
 /// A TCP node enrolled with `authority`, which admits any member it enrolled.

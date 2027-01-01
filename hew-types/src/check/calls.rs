@@ -924,7 +924,7 @@ impl Checker {
         // Later arguments can establish the expected type of an earlier one.
         // Collect type evidence in isolation so the real argument walk can
         // check every expression and record ownership and effects in source order.
-        let mut probe = self.clone();
+        let mut probe = self.fork();
         probe.probing_projection_arguments = true;
         for (arg, slot) in args.iter().zip(slots) {
             if let Some(slot) = slot {

@@ -807,7 +807,7 @@ impl Definitions {
     fn freeze(&mut self) {
         self.catalogue.freeze();
         for rows in self.library.iter_mut().chain(self.mirrors.values_mut()) {
-            if rows.len() != 0 {
+            if !rows.is_empty() {
                 rows.freeze();
             }
         }
@@ -1054,7 +1054,7 @@ impl DefTable {
         self.defs
             .library
             .get(file.0 as usize)
-            .is_some_and(|rows| rows.len() != 0)
+            .is_some_and(|rows| !rows.is_empty())
             && !self.has_source_rows(file)
     }
 

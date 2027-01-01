@@ -1,0 +1,68 @@
+// A program that uses HTTP can run on a stack that the host cannot measure.
+import std.net;
+import std.net.http.client;
+import std.net.http.server as http;
+
+fn descend(n: i64) -> i64 {
+    let below = descend(n + 1);
+    below - n
+}
+
+fn depth(n: i64) -> i64 {
+    if n == 0 { 0 } else { let below = depth(n - 1); below + 1 }
+}
+
+actor Walker {
+    receive fn walk() -> i64 {
+        depth(100)
+    }
+
+    receive fn unbounded() -> i64 {
+        defer {
+            println("walker cleanup ran");
+        }
+        descend(0)
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        CrashAction.Restart
+    }
+}
+
+supervisor Group {
+    intensity: 3 within 60s;
+    child walker: Walker;
+}
+
+fn serve(consume server: http.Server) fails net.NetError {
+    let request = server.accept()?;
+    request.respond(200, "hello", .Text)?;
+}
+
+fn main() fails net.NetError {
+    defer {
+        println("main cleanup ran");
+    }
+    let server = http.listen("127.0.0.1:0")?;
+    let port = server.port();
+    scope {
+        let served = fork serve(server);
+        match client.get(f"http://127.0.0.1:{port}/") {
+            .Ok(response) => println(response.status()),
+            .Err(error) => println(f"{error}"),
+        }
+        let _ = await served;
+    };
+    let group = spawn Group;
+    println(group.walker.walk().expect("walk"));
+    match group.walker.unbounded() {
+        .Err(.Trapped(_)) => println("walker overflowed"),
+        _ => panic("expected a stack overflow"),
+    }
+    restarted(group.walker);
+    println(group.walker.walk().expect("walk after restart"));
+    stop(group);
+    stopped(group);
+    println(descend(0));
+}

@@ -877,7 +877,6 @@ non-declarable = [
   "hew_actor_turn_wait_prepare",
   "hew_actor_wait_edge_fault",
   "hew_actor_wait_edge_free",
-  "hew_actor_wait_edge_new",
   "hew_actor_wait_edge_new_for_call",
   "hew_actor_wait_edge_new_for_wait",
   "hew_actor_wait_edge_pending",
@@ -1384,6 +1383,7 @@ non-declarable = [
   "hew_stream_try_read_native",
   "hew_stream_write_committed_native",
   "hew_stream_write_poll_native",
+  "hew_stream_write_ready_native",
   "hew_stream_write_start_native",
   "hew_string_append_bool_checked",
   "hew_string_append_checked",
@@ -3284,9 +3284,6 @@ params = ["consume"]
 release-symbol = ""
 discharge-depth = "none"
 
-# Generated actor-state crash-escrow bookkeeping. These functions mutate only
-# runtime-owned metadata/snapshot bytes and never consume or return a Hew heap
-# owner; source/field pointers remain borrowed from the live dispatch frame.
 [[ownership.contracts]]
 symbol = "hew_glob_get"
 result = "fresh"

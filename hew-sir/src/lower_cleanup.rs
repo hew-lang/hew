@@ -461,10 +461,20 @@ impl Builder<'_, '_> {
 
     /// Add to `keep` every live owner that a lexical loan still names, so a
     /// release that runs before the loan's scope ends leaves its parent.
+    /// A closure's environment holds the captures, which its defers can name.
     pub(super) fn retain_loaned_owners(
         &self,
         keep: &mut BTreeMap<ValueId, ResolvedTy>,
     ) -> Result<(), SirLoweringError> {
+        let environment = self.places.iter().find_map(|place| match place.origin {
+            PlaceOrigin::Capture { environment, .. } => Some(environment),
+            _ => None,
+        });
+        if let Some(environment) = environment {
+            if let Some(ty) = self.owned_live.get(&environment) {
+                keep.insert(environment, ty.clone());
+            }
+        }
         for loan in &self.scope_loans {
             if self.live_loans.contains(loan) {
                 if let crate::OwnerRoot::Value(owner) = self.value_borrow_root(*loan)? {

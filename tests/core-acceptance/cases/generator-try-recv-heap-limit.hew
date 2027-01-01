@@ -1,0 +1,37 @@
+// An item that a `try_recv` takes from a generator stays charged to the actor
+// that reads it, and is refunded once.
+import std.stream;
+
+gen fn texts(n: i64) -> string {
+    yield "a".repeat(n);
+    yield "b".repeat(n);
+}
+
+gen fn chunks(n: i64) -> bytes {
+    yield "a".repeat(n).to_bytes();
+}
+
+#[max_heap(30000)]
+actor Holder {
+    receive fn read() -> i64 {
+        var total = 0;
+        for _ in 0..40 {
+            let items = stream.from_generator(texts(3000));
+            total += (items.try_recv() ?? "").len();
+            total += (items.recv() ?? "").len();
+            let data = stream.from_generator(chunks(3000));
+            if let .Some(chunk) = data.try_recv() {
+                total += chunk.len();
+            }
+        }
+        total
+    }
+}
+
+fn main() {
+    let holder = spawn Holder;
+    println(holder.read() handle fault {
+        println(f"{fault}");
+        -1
+    });
+}

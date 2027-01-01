@@ -74,7 +74,8 @@ pub unsafe extern "C" fn hew_reload_start(image: *const HewReloadImage) {
         }
         return;
     }
-    let control = match UnixStream::connect(&address) {
+    let control = match crate::generator::host("use the network", || UnixStream::connect(&address))
+    {
         Ok(control) => control,
         // The command takes one connection. A program that starts a copy of
         // itself hands the copy this variable too.
@@ -131,7 +132,9 @@ impl Images {
         let path = CString::new(path).map_err(|error| error.to_string())?;
         // SAFETY: `path` is a C string. The image's initializers register
         // descriptors with this runtime and run no program code.
-        let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        let handle = crate::generator::host("load a library", || unsafe {
+            libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL)
+        });
         if handle.is_null() {
             return Err(loader_error());
         }

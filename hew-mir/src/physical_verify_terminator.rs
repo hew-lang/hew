@@ -883,7 +883,8 @@ pub(crate) fn terminator_successors(
                 consume_if_owned(function, borrows, &mut state, *handback)?;
             }
             if function.storage.iter().any(|slot| {
-                slot.own == OwnKind::Owned
+                state.slots[slot.id.0 as usize] != InitState::Uninitialized
+                    && slot.own == OwnKind::Owned
                     && !matches!(
                         slot.origin,
                         StorageOrigin::Capture { .. }
@@ -897,7 +898,6 @@ pub(crate) fn terminator_successors(
                         .place_storage
                         .get(&slot.id)
                         .is_none_or(|place| place.root == slot.id)
-                    && state.slots[slot.id.0 as usize] != InitState::Uninitialized
             }) {
                 return Err(PhysicalError::new(
                     "physical fault propagation leaves owned storage initialized",
@@ -908,27 +908,27 @@ pub(crate) fn terminator_successors(
     }
 }
 
-pub(crate) fn merge_flow(existing: &mut FlowState, incoming: &FlowState) -> bool {
-    let mut changed = existing.defers.join(&incoming.defers);
-    let exit = existing.exit | incoming.exit;
-    changed |= exit != existing.exit;
-    existing.exit = exit;
-    for (left, right) in existing
-        .slots
-        .iter_mut()
-        .zip(&incoming.slots)
-        .chain(existing.active.iter_mut().zip(&incoming.active))
-    {
+fn merge_states(existing: &mut [InitState], incoming: &[InitState]) -> bool {
+    let mut changed = false;
+    for (left, right) in existing.iter_mut().zip(incoming) {
         let merged = if *left == *right {
             *left
         } else {
             InitState::MaybeInitialized
         };
-        if *left != merged {
-            *left = merged;
-            changed = true;
-        }
+        changed |= *left != merged;
+        *left = merged;
     }
+    changed
+}
+
+pub(crate) fn merge_flow(existing: &mut FlowState, incoming: &FlowState) -> bool {
+    let mut changed = existing.defers.join(&incoming.defers);
+    let exit = existing.exit | incoming.exit;
+    changed |= exit != existing.exit;
+    existing.exit = exit;
+    changed |= merge_states(&mut existing.slots, &incoming.slots);
+    changed |= merge_states(&mut existing.active, &incoming.active);
     let merged_fault = if existing.fault == incoming.fault {
         existing.fault
     } else {

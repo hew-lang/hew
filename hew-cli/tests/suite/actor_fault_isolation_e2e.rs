@@ -670,7 +670,7 @@ fn compile_fixture(source: &str, dir: &Path, name: &str) -> PathBuf {
 
     let binary = hew_testutil::compiled_binary_path(dir, name);
     let output = Command::new(hew_binary())
-        .args(["build", "-o"])
+        .args(["build", crate::support::LINK, "-o"])
         .arg(&binary)
         .arg(&source_path)
         .current_dir(repo_root())

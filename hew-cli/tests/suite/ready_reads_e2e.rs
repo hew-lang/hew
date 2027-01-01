@@ -33,7 +33,7 @@ fn run_native_and_wasi(
             hew_testutil::compiled_binary_path(dir.path(), &format!("{name}-native-o{opt}"));
         let mut build = Command::new(hew_binary());
         build
-            .args(["build", "--opt-level", opt, "-o"])
+            .args(["build", crate::support::LINK, "--opt-level", opt, "-o"])
             .arg(&binary)
             .arg(&path)
             .current_dir(repo_root());
@@ -527,4 +527,176 @@ fn main() {
 "#;
     let (out, _) = run_native_and_wasi("gen_borrowed_reads", source, &[], true, true);
     assert_eq!(out, "borrowed=3675\nfield=3675 end=-1\n");
+}
+
+/// Typed pipes complete ready reads and writes without allocating wait
+/// operations, survive backpressure into `SharedSender` and cloned sinks,
+/// keep `#[max_heap]` accounting exact across repeated transfers, and keep
+/// stackful borrowed/actor-field callers cycle-free (PR 4800 invariant).
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end Hew fixture covering backpressure, cloned sinks, max_heap, and stackful reads"
+)]
+fn typed_pipe_ready_send_recv_backpressure_shared_and_budget_native_and_wasi() {
+    let source = r#"
+import std.stream;
+import std.string;
+
+type Item {
+    id: i64;
+    label: string;
+}
+
+actor Echo {
+    receive fn back(reader: PipeReader) -> i64 {
+        reader.probe().expect("reader free")
+    }
+}
+
+fn pull_one(items: stream.Stream<i64>) -> i64 {
+    items.recv() ?? -1
+}
+
+actor PipeReader {
+    let rx: stream.Stream<i64>;
+
+    receive fn field_next() -> i64 {
+        self.rx.recv() ?? -1
+    }
+
+    receive fn borrowed_sum() -> i64 {
+        let (ltx, lrx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(4).expect("pipe");
+        let p = fork {
+            for i in 0..20 {
+                ltx.send(i).expect("send");
+            }
+            ltx.finish();
+        };
+        var total = 0;
+        for _ in 0..20 {
+            total += pull_one(lrx);
+        }
+        assert(pull_one(lrx) == -1);
+        await p;
+        total
+    }
+
+    receive fn probe() -> i64 {
+        9
+    }
+}
+
+#[max_heap(64)]
+actor BoundedPipeActor {
+    receive fn small_roundtrip(rounds: i64) -> i64 {
+        let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(2).expect("pipe");
+        var total = 0;
+        // More total slot bytes than the 64-byte cap: proves exact refund on every read.
+        for i in 0..rounds {
+            tx.send(i).expect("small send");
+            total += rx.recv().expect("small recv");
+        }
+        tx.finish();
+        assert(rx.recv() == .None);
+        total
+    }
+
+    receive fn overflow_queue() -> i64 {
+        let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(16).expect("pipe");
+        // Each queued i64 reserves 8 slot bytes; 12 queued items exceed the 64-byte cap.
+        for i in 0..12 {
+            tx.send(i).expect("overflow send");
+        }
+        let _ = rx.recv();
+        1
+    }
+}
+
+fn main() {
+    // 1. Backpressure + string + struct typed pipes (capacity 2 forces SharedSender).
+    let (s_tx, s_rx): (stream.Sink<string>, stream.Stream<string>) = stream.pipe(2).expect("pipe");
+    let (i_tx, i_rx): (stream.Sink<Item>, stream.Stream<Item>) = stream.pipe(2).expect("pipe");
+    let t1 = fork {
+        for i in 0..60 {
+            s_tx.send(f"v{i}").expect("send str");
+        }
+        s_tx.finish();
+    };
+    let t2 = fork {
+        var idx = 0;
+        for s in s_rx {
+            i_tx.send(Item { id: idx, label: s }).expect("send item");
+            idx += 1;
+        }
+        i_tx.finish();
+    };
+    var item_sum = 0;
+    var label_bytes = 0;
+    for it in i_rx {
+        item_sum += it.id;
+        label_bytes += it.label.len();
+    }
+    await t1;
+    await t2;
+
+    // 2. Cloned Sink<i64> shared by two concurrent producers.
+    let (c_tx1, c_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(4).expect("pipe");
+    let c_tx2 = c_tx1.clone();
+    let p1 = fork {
+        for i in 1..51 {
+            c_tx1.send(i).expect("p1");
+        }
+        c_tx1.finish();
+    };
+    let p2 = fork {
+        for i in 51..101 {
+            c_tx2.send(i).expect("p2");
+        }
+        c_tx2.finish();
+    };
+    var shared_sum = 0;
+    for v in c_rx {
+        shared_sum += v;
+    }
+    await p1;
+    await p2;
+
+    // 3. Exact #[max_heap] reservation/refund (80 rounds * 8B > 256B cap) and refusal.
+    let bounded = spawn BoundedPipeActor;
+    let bounded_sum = bounded.small_roundtrip(80).expect("within budget");
+    let refused = match bounded.overflow_queue() {
+        .Err(_) => true,
+        .Ok(_) => false,
+    };
+    stopped(bounded);
+
+    // 4. Stackful borrowed and actor-field reads stay cycle-free.
+    let echo = spawn Echo;
+    let (f_tx, f_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(4).expect("pipe");
+    let reader = spawn PipeReader { rx: f_rx };
+    let borrowed = reader.borrowed_sum().expect("borrowed");
+    let feeder = fork {
+        for i in 0..10 {
+            f_tx.send(i).expect("feed");
+        }
+        f_tx.finish();
+    };
+    var field_sum = 0;
+    for _ in 0..10 {
+        field_sum += reader.field_next().expect("field");
+        assert(echo.back(reader).expect("no wait cycle") == 9);
+    }
+    assert(reader.field_next().expect("eof") == -1);
+    await feeder;
+
+    println(f"items={item_sum} bytes={label_bytes} shared={shared_sum} bounded={bounded_sum} refused={refused} borrowed={borrowed} field={field_sum}");
+}
+"#;
+    let (out, stderr) = run_native_and_wasi("typed_pipe_ready", source, &[], true, false);
+    assert_eq!(
+        out,
+        "items=1770 bytes=170 shared=5050 bounded=3160 refused=true borrowed=190 field=45\n"
+    );
+    assert!(stderr.contains("HeapExceeded"), "{stderr}");
 }

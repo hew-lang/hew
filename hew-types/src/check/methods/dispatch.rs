@@ -995,7 +995,7 @@ impl Checker {
                 MethodSelection::Missing
             ) && probe(self)
         } else {
-            probe(&mut self.clone())
+            probe(&mut self.fork())
         }
     }
 
@@ -2742,15 +2742,6 @@ impl Checker {
                                         record_name: name.to_string(),
                                     },
                                 );
-                                // Bare-seed monomorphic records only; a generic
-                                // instantiation is MIR-keyed by its mono layout
-                                // and seeded from the `RecordCloneInplace` walk
-                                // in codegen (see the sibling clone intercept).
-                                if type_args.is_empty()
-                                    && !self.user_clone_record_seeds.iter().any(|seed| seed == name)
-                                {
-                                    self.user_clone_record_seeds.push(name.to_string());
-                                }
                                 return resolved;
                             }
                             RecordCloneAdmissibility::OpaqueField {

@@ -34,7 +34,7 @@ fn build_example(category: &str, name: &str) -> (tempfile::TempDir, PathBuf) {
     let binary = hew_testutil::compiled_binary_path(dir.path(), name);
     let mut command = Command::new(hew_binary());
     command
-        .arg("build")
+        .args(["build", crate::support::LINK])
         .arg(&source)
         .arg("-o")
         .arg(&binary)

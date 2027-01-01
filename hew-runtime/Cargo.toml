@@ -79,6 +79,7 @@ serde.workspace = true
 hew-codec = { path = "../hew-codec" }
 hew-debug-abi = { path = "../hew-debug-abi" }
 hew-observe-protocol = { path = "../hew-observe-protocol" }
+hew-supervision = { path = "../hew-supervision" }
 # Test reports.
 serde_json.workspace = true
 # Core dependencies — always linked (collections, print, string, etc.)
@@ -176,6 +177,7 @@ windows-sys = { version = "0.61.2", features = [
 glob = "0.3"
 
 [dev-dependencies]
+hew-supervision = { path = "../hew-supervision", features = ["count-looks"] }
 libtest-mimic = "0.8.2"
 # For unit tests
 rand = "0.10.1"

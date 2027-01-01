@@ -1564,11 +1564,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         // on entry. A debugger then never carries one block's reading into
         // another.
         if let Some(insertion) = self.builder.get_insert_block() {
-            let held = attribution.available.get(&block.id).cloned();
+            let held = attribution.available.get(&block.id);
             emitter.restate_locals(
                 self.ctx,
                 function_debug,
-                held.unwrap_or_default(),
+                held.map(Vec::as_slice).unwrap_or_default(),
                 insertion,
             );
         }

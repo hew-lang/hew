@@ -31,14 +31,14 @@ pub(super) struct Members {
     pub(super) away: BTreeSet<RoleIx>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "count-looks"))]
 thread_local! {
-    pub(crate) static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// One more role, crash or restart was looked at.
 pub(super) fn look() {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "count-looks"))]
     LOOKS.set(LOOKS.get() + 1);
 }
 

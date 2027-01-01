@@ -280,6 +280,28 @@ const SCENARIOS: &[Scenario] = &[
         }
         program.settle();
     }),
+    (
+        "every member crashes and is stopped during a slow construction",
+        sets,
+        |program, members| {
+            program.crash(LEADER);
+            let ended = program.ending.pop_front().unwrap();
+            program.event(ended);
+            let built = program.building.pop_front().unwrap();
+            for at in 0..members {
+                program.crash(member(at));
+                let ended = program.ending.pop_front().unwrap();
+                program.event(ended);
+                program.event(Event::RequestRole {
+                    node: ROOT,
+                    path: vec![member(at)],
+                    request: Request::Stop,
+                });
+            }
+            program.event(built);
+            program.settle();
+        },
+    ),
     ("the supervisor stops", sets, |program, _| {
         program.event(Event::RequestNode {
             node: ROOT,
@@ -312,4 +334,56 @@ fn an_event_costs_the_same_however_many_children_there_are() {
             scenario.0
         );
     }
+}
+
+/// Two restarts can take one role, so the role comes back with the last of them.
+#[test]
+fn a_role_in_two_restarts_returns_with_the_last() {
+    let [first, second, third] = [0, 1, 2].map(RoleIx);
+    let mut program = Program::with_budget(9, Strategy::RestForOne, ALWAYS, false, 0);
+    for (role, place) in [(second, 1), (third, 2)] {
+        let declared = Declared {
+            returns: ALWAYS,
+            declaration: place,
+            set: false,
+            start: place,
+            backoff: None,
+        };
+        program.event(Event::Declared {
+            node: ROOT,
+            role,
+            declared,
+        });
+        let occupant = Occupant::Actor(program.id());
+        program.event(Event::Installed {
+            node: ROOT,
+            role,
+            occupant,
+        });
+    }
+    // The third is being built again when it, the second and the first fail.
+    let end = |program: &mut Program| {
+        let ended = program.ending.pop_front().unwrap();
+        program.event(ended);
+    };
+    program.crash(third);
+    end(&mut program);
+    let built = program.building.pop_front().unwrap();
+    program.crash(second);
+    end(&mut program);
+    program.crash(first);
+    end(&mut program);
+    assert_eq!(program.forest.recoveries.of(ROOT, third).count(), 3);
+    program.event(built);
+    let mut returned = Vec::new();
+    while let Some(event) = program
+        .ending
+        .pop_front()
+        .or_else(|| program.building.pop_front())
+    {
+        program.event(event);
+        returned.push(program.forest.ruling(ROOT, third) == Ruling::Live);
+    }
+    let (last, before) = returned.split_last().unwrap();
+    assert!(*last && !before.contains(&true), "{returned:?}");
 }

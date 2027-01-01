@@ -109,17 +109,87 @@ unsafe extern "C-unwind" fn spawn_meeting(
                 Ordering::Release,
             );
         }
-        let actor = hooked(count_stop_hook);
+        let actor = hooked(if MEET_IN_HOOK.load(Ordering::Acquire) {
+            meet_in_stop_hook
+        } else {
+            count_stop_hook
+        });
         make_native(actor);
         let token = local_handles::hew_actor_handle_retain((*actor).local_pid_id);
+        *LAST_BUILT.lock_or_recover() = token;
         finish_construction(owner, token, result, state)
     }
 }
 
+/// Whether the actors of `spawn_meeting` meet the test in their stop hook.
+static MEET_IN_HOOK: AtomicBool = AtomicBool::new(false);
+static LAST_BUILT: Mutex<HewLocalPidId> = Mutex::new(HewLocalPidId::INVALID);
+
+/// A replacement that came too late for its role is in its stop hook when its
+/// supervisor tears down. How `stop` ends that supervisor cuts the hook, as it
+/// would a sibling's.
+fn a_late_replacements_stop_is_cut(stop: impl FnOnce(HewLocalPidId)) {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let gate = reset();
+    MEET_IN_HOOK.store(true, Ordering::Release);
+    // SAFETY: the test owns the tree until its stop.
+    unsafe {
+        let sup = spawn_tree(
+            STRATEGY_ONE_FOR_ONE,
+            5,
+            &[role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 0, spawn_meeting)],
+        );
+        let (token, end) = ((*sup).local_pid_id, Arc::clone(&(*sup).completion));
+        let child = (*sup).roster.lock_or_recover().children[0];
+        actor::hew_actor_trap(child, 1);
+        gate.wait();
+        tree::program_end();
+        gate.wait();
+        // The replacement's stop hook.
+        gate.wait();
+        let late = *LAST_BUILT.lock_or_recover();
+        let (late, _) = crate::lifetime::live_actors::token_completion(late).expect("it runs");
+        assert_eq!(late.cause(), Some(EndCause::Stop));
+        stop(token);
+        wait_until(|| late.cause() != Some(EndCause::Stop));
+        gate.wait();
+        wait_until(|| end.is_finished());
+    }
+    MEET_IN_HOOK.store(false, Ordering::Release);
+    tree::resume_restarts();
+    crate::exit_status::reset_process_exit_status();
+}
+
+#[test]
+fn a_terminate_cuts_the_stop_of_a_replacement_no_role_took() {
+    a_late_replacements_stop_is_cut(|sup| {
+        hew_supervisor_stop_native(sup);
+        hew_supervisor_terminate_native(sup);
+    });
+}
+
+#[test]
+fn a_bound_above_cuts_the_stop_of_a_replacement_no_role_took() {
+    a_late_replacements_stop_is_cut(|sup| {
+        // SAFETY: the supervisor above has no children and ends here.
+        unsafe {
+            let above = spawn_tree(STRATEGY_ONE_FOR_ONE, 1, &[]);
+            let end = Arc::clone(&(*above).completion);
+            let control = |sup| local_handles::current_supervisor_control(sup).expect("live");
+            control(sup).inherit_stops(control((*above).local_pid_id));
+            control(sup).bound_stop(1_000_000);
+            hew_supervisor_stop_native(sup);
+            hew_supervisor_stop(above);
+            wait_until(|| end.is_finished());
+        }
+    });
+}
+
 /// `over` ends restarts while a worker runs a replacement's `init`, which
-/// hears that it was cancelled. What it still returns never runs, so its stop
-/// hook does not either (spec 5.3).
-fn a_running_init_is_cancelled(over: fn()) {
+/// hears that it was cancelled and returns all the same. Then the actor's stop
+/// hook runs, unless `over` cuts what it ends (spec 5.3).
+fn a_running_init_is_cancelled(over: fn(), hooks: usize) {
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(1);
     let gate = reset();
@@ -143,25 +213,84 @@ fn a_running_init_is_cancelled(over: fn()) {
     assert!(CANCELLED.load(Ordering::Acquire), "the running init hears");
     assert_eq!(
         STOP_HOOKS.load(Ordering::Acquire),
-        0,
-        "a replacement nobody waits for never ran"
+        hooks,
+        "stop hooks of a replacement nobody waits for"
     );
     tree::resume_restarts();
     crate::exit_status::reset_process_exit_status();
 }
 
 #[test]
-fn the_program_end_cancels_a_running_init_and_discards_what_it_returns() {
-    a_running_init_is_cancelled(tree::program_end);
+fn the_program_end_cancels_a_running_init_and_stops_what_it_returns() {
+    a_running_init_is_cancelled(tree::program_end, 1);
 }
 
 #[test]
-fn the_end_of_restarts_cancels_a_running_init_and_discards_what_it_returns() {
-    a_running_init_is_cancelled(|| tree::cut_restarts().carry_out());
+fn the_cut_of_restarts_cancels_a_running_init_and_terminates_what_it_returns() {
+    a_running_init_is_cancelled(|| tree::cut_restarts().carry_out(), 0);
+}
+
+/// The first incarnation starts at once. The second meets the test in its
+/// `init`, which then fails on its own, cancelled or not.
+unsafe extern "C-unwind" fn spawn_failing_after_meeting(
+    owner: HewLocalPidId,
+    config: *const c_void,
+    result: *mut HewLocalPidId,
+    fault: *mut *mut HewFault,
+    state: *mut HewCoroState,
+) -> *mut c_void {
+    // SAFETY: these are the constructor's own live arguments.
+    unsafe {
+        if BUILDS.load(Ordering::Acquire) == 0 {
+            return spawn_meeting(owner, config, result, fault, state);
+        }
+        meet();
+        assert_eq!(coro_state::hew_coro_state_is_cancelled(state), 1);
+        local_handles::hew_actor_handle_release(owner);
+        let code = crate::internal::types::HEW_TRAP_USER_PANIC;
+        *fault = crate::fault::hew_fault_new(code);
+        coro_state::hew_coro_state_finish(state, code);
+    }
+    ptr::null_mut()
+}
+
+#[test]
+fn a_crash_in_an_init_that_a_stop_cancelled_counts() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(1);
+    let gate = reset();
+    crate::exit_status::reset_process_exit_status();
+    // SAFETY: the test owns the tree until its stop.
+    unsafe {
+        let sup = spawn_tree(
+            STRATEGY_ONE_FOR_ONE,
+            5,
+            &[role(
+                ROLE_KIND_ACTOR,
+                RESTART_PERMANENT,
+                0,
+                spawn_failing_after_meeting,
+            )],
+        );
+        let end = Arc::clone(&(*sup).completion);
+        let child = (*sup).roster.lock_or_recover().children[0];
+        // No crash so far: a permanent child that stops comes back.
+        actor::begin_end(child, EndCause::Stop);
+        gate.wait();
+        hew_supervisor_stop(sup);
+        gate.wait();
+        wait_until(|| end.is_finished());
+    }
+    assert!(crate::exit_status::unrecovered_actor_fault());
+    crate::exit_status::reset_process_exit_status();
 }
 
 /// Notes whether `main` was cancelled each time a wait for a role is woken.
 struct Looks {
+    tree: Arc<tree::Tree>,
+    /// The tree has told its waiters of the delay. It does so after the delay
+    /// is armed, and that wake is none of the wait under test.
+    told: AtomicBool,
     token: usize,
     cancelled: Mutex<Vec<bool>>,
     main: crate::wake::OwnedWaker,
@@ -173,6 +302,10 @@ impl crate::wake::WakeTarget for Looks {
     }
 
     fn wake(&self) {
+        if !self.told.load(Ordering::Acquire) {
+            self.told.store(self.tree.has_armed(), Ordering::Release);
+            return;
+        }
         let token = self.token as *mut crate::cancel_token::HewCancellationToken;
         // SAFETY: the test keeps the token until nothing wakes this.
         let requested = unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) };
@@ -198,18 +331,21 @@ fn main_is_cancelled_before_its_role_is_gone(end: fn()) {
         };
         let sup = spawn_tree(STRATEGY_ONE_FOR_ONE, 5, &[delayed]);
         let finished = Arc::clone(&(*sup).completion);
-        actor::hew_actor_trap((*sup).roster.lock_or_recover().children[0], 1);
-        let book = &(*sup).book;
-        wait_until(|| book.tree.has_armed());
         let token = crate::cancel_token::hew_cancel_token_new_child(ptr::null_mut());
         let (readiness, waker) = crate::wake::blocking::Readiness::new();
-        let main = crate::program_end::MainRoot::enter(token, &readiness).expect("main");
+        let book = &(*sup).book;
+        let tree = Arc::clone(&book.tree);
         let looks = Arc::new(Looks {
+            tree: Arc::clone(&tree),
+            told: AtomicBool::new(false),
             token: token as usize,
             cancelled: Mutex::default(),
             main: waker,
         });
-        book.tree.register(&looks);
+        tree.register(&looks);
+        actor::hew_actor_trap((*sup).roster.lock_or_recover().children[0], 1);
+        wait_until(|| looks.told.load(Ordering::Acquire));
+        let main = crate::program_end::MainRoot::enter(token, &readiness).expect("main");
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 crate::program_end::tests::await_main_parked();

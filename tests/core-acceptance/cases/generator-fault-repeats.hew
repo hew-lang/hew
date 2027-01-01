@@ -1,0 +1,46 @@
+// A generator's fault can be handled and the generator read again. Each later
+// read reports the same fault, and closing the generator adds none.
+import std.stream;
+
+gen fn failing(limit: i64) -> i64 {
+    for n in 0..limit {
+        yield n;
+    }
+    panic("generator failed");
+}
+
+fn next(items: stream.Stream<i64>) -> i64 {
+    items.recv() ?? -1
+}
+
+fn main() {
+    let items = stream.from_generator(failing(1));
+    println(f"first {next(items)}");
+    for read in 0..3 {
+        scope {
+            println(f"unexpected {next(items)}");
+        } handle fault {
+            println(f"helper {read}: {fault}");
+        };
+    }
+    scope {
+        println(f"unexpected {items.recv() ?? -1}");
+    } handle fault {
+        println(f"direct: {fault}");
+    };
+    scope {
+        println(f"unexpected {items.try_recv() ?? -1}");
+    } handle fault {
+        println(f"try: {fault}");
+    };
+    let plain = failing(1);
+    println(f"plain {plain.next() ?? -1}");
+    for read in 0..2 {
+        scope {
+            println(f"unexpected {plain.next() ?? -1}");
+        } handle fault {
+            println(f"plain {read}: {fault}");
+        };
+    }
+    println("end");
+}

@@ -73,8 +73,8 @@ pub(crate) unsafe fn free_supervisor_resources(sup: *mut HewSupervisor) -> bool 
     {
         // SAFETY: as above.
         let roster = unsafe { &(*sup).roster }.lock_or_recover();
-        for completion in &roster.retiring_children {
-            detach(completion);
+        for child in &roster.retiring_children {
+            detach(&child.completion);
         }
         for &child in &roster.children {
             // SAFETY: a pointer in a slot is live.

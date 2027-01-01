@@ -76,6 +76,21 @@ const cases = manifest
         exit: 0,
       },
       {
+        id: "http-deep-calls",
+        source: readFileSync(
+          new URL("http-deep-calls.hew", import.meta.url),
+          "utf8",
+        ),
+        stdout:
+          "200\n100\nwalker cleanup ran\nwalker overflowed\n100\nmain cleanup ran\n",
+        stderr:
+          "hew: failure: StackOverflow (215) at playground.hew:6:1\n" +
+          "hew:   in actor Walker#1 handler Walker.unbounded\n" +
+          "hew:   supervised as Group#2/walker\n" +
+          "hew: failure: StackOverflow (215) at playground.hew:6:1\n",
+        exit: 1,
+      },
+      {
         id: "overflow-cleanup",
         source: acceptance("stack-overflow-unsupervised-root"),
         stdout: "descending\nmain cleanup ran\n",

@@ -80,3 +80,58 @@ fn main() {
     command(root, &["fmt", "out/value.hew"], true);
     assert_eq!(std::fs::read(&output).unwrap(), original);
 }
+
+/// The runtime holds a generator to its declared inputs by itself: this program
+/// is compiled without the generator checks and only run as one.
+#[test]
+fn the_runtime_refuses_host_operations_to_a_generator() {
+    const PROGRAM: &str = include_str!("../fixtures/generator_host_operations.hew");
+    support::require_codegen();
+    let project = support::tempdir();
+    let root = project.path();
+    std::fs::write(root.join("operations.hew"), PROGRAM).unwrap();
+    let binary = root.join(format!("operations{}", std::env::consts::EXE_SUFFIX));
+    command(
+        root,
+        &["build", "operations.hew", "-o", binary.to_str().unwrap()],
+        true,
+    );
+    let run = |operation: &str| {
+        let output = std::process::Command::new(&binary)
+            .arg(operation)
+            // An unreadable record still marks the process as a generator.
+            .env("HEW_GENERATE_POLICY", "{}")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+
+    let (status, stdout, stderr) = run("nothing");
+    assert_eq!(status, Some(0), "{stderr}");
+    assert!(stdout.contains("survived"));
+
+    let operations: Vec<&str> = PROGRAM
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix('"')?.split_once("\" => {"))
+        .map(|(name, _)| name)
+        .filter(|&name| name != "nothing")
+        .collect();
+    assert!(operations.len() > 20, "{operations:?}");
+    for operation in operations {
+        let (status, stdout, stderr) = run(operation);
+        assert_eq!(status, Some(1), "{operation}: {stdout}{stderr}");
+        assert!(
+            stdout.contains("started") && !stdout.contains("survived"),
+            "{operation}: {stdout}"
+        );
+        assert!(
+            stderr.contains("error[E_GENERATE_HOST_OPERATION]: a generator cannot "),
+            "{operation}: {stderr}"
+        );
+    }
+}

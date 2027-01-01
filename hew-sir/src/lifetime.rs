@@ -133,7 +133,7 @@ impl Cells {
         self.chunks
             .iter()
             .enumerate()
-            .filter(move |(_, chunk)| chunk.iter().any(|cell| cell & mask != 0))
+            .filter(move |(_, chunk)| chunk.iter().fold(0, |all, cell| all | cell) & mask != 0)
             .flat_map(move |(base, chunk)| {
                 chunk
                     .iter()
@@ -233,7 +233,7 @@ impl LeafContents {
 pub struct PlaceLifetimes {
     debug: BTreeMap<BlockId, BlockDebugAvailability>,
     /// Potentially occupied owners and leaves before candidate park points.
-    suspension_owners: BTreeMap<(BlockId, usize), BTreeSet<PlaceBase>>,
+    suspension_owners: BTreeMap<(BlockId, usize), Vec<PlaceBase>>,
     operations: BTreeMap<crate::OpId, CleanupMode>,
     /// Merged availability bits per content leaf at each cleanup site.
     contents: BTreeMap<crate::OpId, BTreeMap<crate::PlaceId, u8>>,
@@ -256,7 +256,8 @@ pub struct PlaceLifetimes {
 /// Named bindings definitely available at entry and changes after each operation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BlockDebugAvailability {
-    pub entry: BTreeSet<PlaceBase>,
+    /// In ascending order, each binding once.
+    pub entry: Vec<PlaceBase>,
     pub changes: Vec<DebugAvailabilityChange>,
 }
 
@@ -302,8 +303,10 @@ impl DebugCell {
 /// one operation invalidate just the bindings that read its changed cells.
 #[derive(Default)]
 struct DebugInputs {
-    bindings: BTreeMap<PlaceBase, Vec<DebugCell>>,
-    readers: BTreeMap<DebugCell, Vec<PlaceBase>>,
+    /// In ascending order of binding. The rest of the replay names a binding
+    /// by its position here.
+    bindings: Vec<(PlaceBase, Vec<DebugCell>)>,
+    readers: BTreeMap<DebugCell, Vec<usize>>,
 }
 
 impl DebugInputs {
@@ -314,14 +317,21 @@ impl DebugInputs {
                 continue;
             };
             for &cell in &cells {
-                inputs.readers.entry(cell).or_default().push(base);
+                let readers = inputs.readers.entry(cell).or_default();
+                readers.push(inputs.bindings.len());
             }
-            inputs.bindings.insert(base, cells);
+            inputs.bindings.push((base, cells));
         }
         inputs
     }
 
-    fn changed(&self, state: &mut State, affected: &mut BTreeSet<PlaceBase>) {
+    fn position(&self, base: PlaceBase) -> usize {
+        self.bindings
+            .binary_search_by_key(&base, |(binding, _)| *binding)
+            .expect("recorded changes name known bindings")
+    }
+
+    fn changed(&self, state: &mut State, affected: &mut Vec<usize>) {
         let mut visit = |cell| {
             if let Some(readers) = self.readers.get(&cell) {
                 affected.extend(readers);
@@ -346,8 +356,10 @@ impl DebugInputs {
 /// alternatives as their deltas are replayed in operation order.
 struct DebugRecorder<'a> {
     inputs: &'a DebugInputs,
-    previous: Option<BlockDebugAvailability>,
-    current: BTreeSet<PlaceBase>,
+    /// The earlier alternatives' availability, replayed alongside this one,
+    /// and their changes.
+    previous: Option<(Vec<bool>, Vec<DebugAvailabilityChange>)>,
+    current: Vec<bool>,
     result: BlockDebugAvailability,
 }
 
@@ -355,10 +367,27 @@ impl<'a> DebugRecorder<'a> {
     fn new(inputs: &'a DebugInputs, previous: Option<BlockDebugAvailability>) -> Self {
         Self {
             inputs,
-            previous,
-            current: BTreeSet::new(),
+            previous: previous.map(|previous| {
+                let mut available = vec![false; inputs.bindings.len()];
+                for base in previous.entry {
+                    available[inputs.position(base)] = true;
+                }
+                (available, previous.changes)
+            }),
+            current: Vec::with_capacity(inputs.bindings.len()),
             result: BlockDebugAvailability::default(),
         }
+    }
+
+    /// Whether every alternative so far can read the binding.
+    fn live(&self, binding: usize, state: &State) -> bool {
+        self.previous
+            .as_ref()
+            .is_none_or(|(available, _)| available[binding])
+            && self.inputs.bindings[binding]
+                .1
+                .iter()
+                .all(|cell| cell.live(state))
     }
 
     fn record(&mut self, position: usize, state: &mut State) {
@@ -369,43 +398,40 @@ impl<'a> DebugRecorder<'a> {
                 state.locals.changed = Some(Vec::new());
                 state.places.changed = Some(Vec::new());
             }
-            for (&base, cells) in &self.inputs.bindings {
-                if self
-                    .previous
-                    .as_ref()
-                    .is_none_or(|prev| prev.entry.contains(&base))
-                    && cells.iter().all(|cell| cell.live(state))
-                {
-                    self.current.insert(base);
+            for (binding, &(base, _)) in self.inputs.bindings.iter().enumerate() {
+                let live = self.live(binding, state);
+                self.current.push(live);
+                if live {
+                    self.result.entry.push(base);
                 }
             }
-            self.result.entry.clone_from(&self.current);
             return;
         }
-        let mut affected = BTreeSet::new();
+        let mut affected = Vec::new();
         self.inputs.changed(state, &mut affected);
-        if let Some(previous) = &mut self.previous {
+        if let Some((available, changes)) = &mut self.previous {
             // The intersection can change even when this path did nothing.
-            let delta = &previous.changes[position - 1];
-            delta.apply(&mut previous.entry);
-            affected.extend(&delta.added);
-            affected.extend(&delta.removed);
-        }
-        let mut change = DebugAvailabilityChange::default();
-        for base in affected {
-            let live = self
-                .previous
-                .as_ref()
-                .is_none_or(|prev| prev.entry.contains(&base))
-                && self.inputs.bindings[&base]
-                    .iter()
-                    .all(|cell| cell.live(state));
-            if live {
-                if self.current.insert(base) {
-                    change.added.push(base);
+            let delta = &changes[position - 1];
+            for (bases, live) in [(&delta.removed, false), (&delta.added, true)] {
+                for &base in bases {
+                    let binding = self.inputs.position(base);
+                    available[binding] = live;
+                    affected.push(binding);
                 }
-            } else if self.current.remove(&base) {
-                change.removed.push(base);
+            }
+        }
+        affected.sort_unstable();
+        affected.dedup();
+        let mut change = DebugAvailabilityChange::default();
+        for binding in affected {
+            let live = self.live(binding, state);
+            if live != std::mem::replace(&mut self.current[binding], live) {
+                let changed = if live {
+                    &mut change.added
+                } else {
+                    &mut change.removed
+                };
+                changed.push(self.inputs.bindings[binding].0);
             }
         }
         self.result.changes.push(change);
@@ -441,7 +467,7 @@ impl PlaceLifetimes {
     pub fn debug_at(&self, block: BlockId, position: usize) -> Option<BTreeSet<PlaceBase>> {
         let block = self.debug_block(block)?;
         let changes = block.changes.get(..position)?;
-        let mut available = block.entry.clone();
+        let mut available = block.entry.iter().copied().collect();
         for change in changes {
             change.apply(&mut available);
         }
@@ -457,12 +483,10 @@ impl PlaceLifetimes {
     /// Owners potentially present before the operation or terminator at this
     /// position. The backend selects which of these sites actually suspend.
     #[must_use]
-    pub fn suspension_owners(
-        &self,
-        block: BlockId,
-        position: usize,
-    ) -> Option<&BTreeSet<PlaceBase>> {
-        self.suspension_owners.get(&(block, position))
+    pub fn suspension_owners(&self, block: BlockId, position: usize) -> Option<&[PlaceBase]> {
+        self.suspension_owners
+            .get(&(block, position))
+            .map(Vec::as_slice)
     }
 
     /// Whether some verified fault/park alternative reaches this block.
@@ -1872,6 +1896,7 @@ impl<'a> Flow<'a> {
                 .suspension_owners
                 .entry((block.id, position))
                 .or_default();
+            let joined = !owners.is_empty();
             owners.extend(
                 state
                     .values
@@ -1884,6 +1909,10 @@ impl<'a> Flow<'a> {
                     .positions(LIVE)
                     .map(|index| PlaceBase::Place(self.places[index].0)),
             );
+            if joined {
+                owners.sort_unstable();
+                owners.dedup();
+            }
         }
     }
 
@@ -3799,13 +3828,8 @@ mod tests {
         let leaf = DebugCell::Leaf(0);
         let other = DebugCell::Leaf(1);
         let inputs = DebugInputs {
-            bindings: [(whole, vec![root, leaf, other]), (field, vec![root, leaf])].into(),
-            readers: [
-                (root, vec![whole, field]),
-                (leaf, vec![whole, field]),
-                (other, vec![whole]),
-            ]
-            .into(),
+            bindings: vec![(whole, vec![root, leaf, other]), (field, vec![root, leaf])],
+            readers: [(root, vec![0, 1]), (leaf, vec![0, 1]), (other, vec![0])].into(),
         };
         let mut state = State {
             values: Cells::new(1, LIVE),
@@ -3840,7 +3864,7 @@ mod tests {
         second.record(3, &mut state);
         state.places.set(0, LIVE);
         second.record(4, &mut state);
-        let mut visible = second.result.entry;
+        let mut visible: std::collections::BTreeSet<_> = second.result.entry.into_iter().collect();
         assert_eq!(visible, [whole, field].into());
         for (change, expected) in second.result.changes.iter().zip([
             [field].into(),

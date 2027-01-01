@@ -18,6 +18,16 @@ use std::sync::OnceLock;
 static CODEGEN_STATUS: OnceLock<Result<(), String>> = OnceLock::new();
 static WASI_RUNNER_STATUS: OnceLock<Result<(), String>> = OnceLock::new();
 
+/// How a test builds a program only to run it: with the shared runtime, where
+/// the platform has one, as `hew run` does. Copying the runtime in takes
+/// longer than compiling a small program. Tests of what `hew build` leaves
+/// behind keep its default.
+pub const LINK: &str = if cfg!(windows) {
+    "--link=static"
+} else {
+    "--link=dynamic"
+};
+
 pub fn repo_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()

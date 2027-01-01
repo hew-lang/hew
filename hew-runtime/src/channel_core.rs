@@ -149,6 +149,10 @@ struct Inner {
 /// the sink backing.
 pub struct ChannelCore {
     inner: Mutex<Inner>,
+    /// Fixed at construction: true only for typed pipes built via
+    /// `ChannelCore::new_typed`. Checked lock-free on the ready path.
+    #[cfg(not(hew_protocol_host))]
+    pub(super) typed: bool,
     /// How far a native library has come with this pipe's content, when one
     /// reads it.
     #[cfg(all(not(target_arch = "wasm32"), not(hew_protocol_host)))]
@@ -182,6 +186,17 @@ impl ChannelCore {
     /// Build a fresh pipe core with the given bounded capacity (clamped to >= 1).
     #[must_use]
     pub fn new(capacity: usize) -> Self {
+        Self::new_inner(capacity, false)
+    }
+
+    #[cfg(not(hew_protocol_host))]
+    pub(super) fn new_typed_shell(capacity: usize) -> Self {
+        Self::new_inner(capacity, true)
+    }
+
+    fn new_inner(capacity: usize, typed: bool) -> Self {
+        #[cfg(hew_protocol_host)]
+        let _ = typed;
         Self {
             inner: Mutex::new(Inner {
                 queue: VecDeque::new(),
@@ -204,6 +219,8 @@ impl ChannelCore {
                 #[cfg(not(hew_protocol_host))]
                 actor_refusal: None,
             }),
+            #[cfg(not(hew_protocol_host))]
+            typed,
             #[cfg(all(not(target_arch = "wasm32"), not(hew_protocol_host)))]
             delivery: None,
             cv: Condvar::new(),

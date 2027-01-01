@@ -189,7 +189,9 @@ pub fn maybe_start() {
 const STALE_SPAN_MULTIPLIER: u64 = 10;
 
 fn exporter_loop(config: &OtelConfig) {
-    let client = match reqwest::blocking::Client::builder().build() {
+    let client = match crate::generator::host("use the network", reqwest::blocking::Client::builder)
+        .build()
+    {
         Ok(client) => client,
         Err(error) => {
             eprintln!("[hew-otel] failed to initialize HTTP client: {error}");

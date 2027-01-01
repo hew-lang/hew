@@ -568,8 +568,6 @@ pub mod host_value;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod live_session;
 pub mod mailbox;
-/// Mailbox envelope payload classification and cross-node send guards.
-pub mod mailbox_envelope;
 /// Target-independent in-process mailbox message-header bit logic.
 pub mod mailbox_header;
 mod mpsc;
@@ -655,7 +653,7 @@ pub mod timer_wheel;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hew_node;
-mod supervision;
+use hew_supervision as supervision;
 pub mod supervisor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transport;
@@ -713,7 +711,6 @@ pub mod process;
 pub mod reactor;
 #[cfg(not(target_arch = "wasm32"))]
 mod reactor_wait;
-pub mod registry;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod routing;
 /// Session-scoped reset-hook registry.  Unconditionally compiled — both the
@@ -768,11 +765,6 @@ pub mod log_core;
 
 pub use execution_context::{
     current_context, set_current_context, HewExecutionContext, HEW_CTX_FLAG_REPLY_CHANNEL_CONSUMED,
-    HEW_CTX_OFFSET_ACTOR, HEW_CTX_OFFSET_ACTOR_ID, HEW_CTX_OFFSET_CANCEL_TOKEN,
-    HEW_CTX_OFFSET_FLAGS, HEW_CTX_OFFSET_LOCK_SEAT, HEW_CTX_OFFSET_PARENT_SUPERVISOR,
-    HEW_CTX_OFFSET_PREV_CONTEXT, HEW_CTX_OFFSET_REPLY_CHANNEL,
-    HEW_CTX_OFFSET_SUPERVISOR_CHILD_INDEX, HEW_CTX_OFFSET_TASK_SCOPE, HEW_CTX_OFFSET_TRACE,
-    HEW_CTX_OFFSET_TRACE_SPAN, HEW_TRACE_OFFSET_SPAN_ID,
 };
 
 /// `hew_exit` is a termination path like any other, so it must consult the same

@@ -17,6 +17,9 @@
 
 #[path = "mailbox_native.rs"]
 pub(crate) mod native;
+#[cfg(test)]
+#[path = "mailbox_policy_properties.rs"]
+mod policy_properties;
 
 use crate::mpsc::{Linked, MpscQueue, TryDequeueResult};
 use crate::runtime_sync::{InlineCondvar, InlineMutex};
@@ -531,18 +534,10 @@ pub struct HewMsgNode {
     pub trace_context: HewTraceContext,
     /// Sender identity stamped by the admitting runtime.
     pub caller: crate::actor_caller::HewCallerStamp,
-    /// Opaque handle for an associated `HewCancellationToken`.
-    /// `CANCEL_TOKEN_NONE (0)` when no token is attached.
-    /// Not serialized across nodes; `validate_cross_node_send_params` refuses it.
-    pub cancel_token_handle: u64,
     /// Application-defined message type tag.
     pub msg_type: i32,
     /// Completion and stream-start requests must survive mailbox overflow.
     pub obligated: bool,
-    /// Payload classification for mailbox envelope routing.
-    /// `MailboxPayloadClass::Unit (0)` on all existing allocators (zero-init
-    /// backward-compatible). See `crate::mailbox_envelope::MailboxPayloadClass`.
-    pub payload_class: u8,
 }
 
 const _: () = assert!(std::mem::offset_of!(HewMsgNode, next) == 0);
@@ -749,10 +744,8 @@ unsafe fn msg_node_alloc_with_trace(
         (*node).obligated = !reply_channel.is_null();
         (*node).envelope = envelope;
         (*node).trace_context = trace_context;
-        (*node).payload_class = 0;
         (*node).caller = caller;
         (*envelope).sent.stamp(caller);
-        (*node).cancel_token_handle = 0;
         crate::request_state::bind_reply(envelope, reply_channel.cast());
     }
 
@@ -792,12 +785,9 @@ unsafe fn msg_node_init_owned(
         } else {
             trace
         };
-        // Explicit zero-init for the mailbox-envelope ABI fields.
-        (*node).payload_class = 0;
         let caller = crate::actor_caller::local_sender();
         (*node).caller = caller;
         (*envelope).sent.stamp(caller);
-        (*node).cancel_token_handle = 0;
     }
 
     #[cfg(test)]
@@ -1772,19 +1762,6 @@ impl HewMailbox {
         *slot = drop_fn;
         self.has_message_drop_fn
             .store(drop_fn.is_some(), Ordering::Release);
-    }
-
-    /// Read-only accessor: `true` when the mailbox uses the mutex
-    /// slow-path queue for user messages (rather than the lock-free
-    /// MPSC queue).  Used by the Phase α aliased-send gate (now
-    /// fail-closed; preserved for Phase β re-enable).
-    #[allow(
-        dead_code,
-        reason = "Phase α: alias send gate is fail-closed; preserved for Phase β"
-    )]
-    #[inline]
-    pub(crate) fn use_slow_path(&self) -> bool {
-        self.use_slow_path
     }
 }
 
@@ -2796,10 +2773,6 @@ pub unsafe extern "C-unwind" fn hew_mailbox_send(
     size: usize,
 ) -> i32 {
     cabi_guard!(mb.is_null(), HewError::ErrActorStopped as i32);
-    if data.is_null() && size > 0 {
-        set_last_error("hew_mailbox_send: null payload with non-zero size");
-        return HewError::ErrMailboxFull as i32;
-    }
     // SAFETY: Caller guarantees `mb` is valid.
     let mb = unsafe { &*mb };
     // SAFETY: Caller guarantees `data` points to `size` readable bytes.
@@ -2859,10 +2832,6 @@ pub(crate) unsafe fn hew_mailbox_send_fire_and_forget(
     caller: crate::actor_caller::HewCallerStamp,
 ) -> SendOutcome {
     cabi_guard!(mb.is_null(), SendOutcome::Closed);
-    if data.is_null() && size > 0 {
-        set_last_error("hew_mailbox_send_fire_and_forget: null payload with non-zero size");
-        return SendOutcome::Failed;
-    }
     // SAFETY: Caller guarantees `mb` is valid.
     let mb_ref = unsafe { &*mb };
     // SAFETY: Caller guarantees `data` points to `size` readable bytes.
@@ -2889,10 +2858,6 @@ pub unsafe extern "C-unwind" fn hew_mailbox_send_with_reply(
     reply_channel: *mut c_void,
 ) -> i32 {
     cabi_guard!(mb.is_null(), HewError::ErrActorStopped as i32);
-    if data.is_null() && size > 0 {
-        set_last_error("hew_mailbox_send_with_reply: null payload with non-zero size");
-        return HewError::ErrMailboxFull as i32;
-    }
     // SAFETY: forwards the live mailbox and unpublished message.
     unsafe {
         mailbox_send_with_reply(
@@ -2915,10 +2880,6 @@ pub(crate) unsafe fn mailbox_send_with_reply(
     caller: crate::actor_caller::HewCallerStamp,
 ) -> i32 {
     cabi_guard!(mb.is_null(), HewError::ErrActorStopped as i32);
-    if data.is_null() && size > 0 {
-        set_last_error("mailbox_send_with_reply: null payload with non-zero size");
-        return HewError::ErrMailboxFull as i32;
-    }
     // SAFETY: Caller guarantees `mb` is valid.
     let mb = unsafe { &*mb };
     // SAFETY: Caller guarantees `data` points to `size` readable bytes.
@@ -2958,10 +2919,6 @@ pub unsafe extern "C-unwind" fn hew_mailbox_try_send(
     size: usize,
 ) -> i32 {
     cabi_guard!(mb.is_null(), HewError::ErrClosed as i32);
-    if data.is_null() && size > 0 {
-        set_last_error("hew_mailbox_try_send: null payload with non-zero size");
-        return HewError::ErrMailboxFull as i32;
-    }
     // SAFETY: Caller guarantees `mb` is valid.
     let mb = unsafe { &*mb };
     // SAFETY: Caller guarantees `data` points to `size` readable bytes.
@@ -3005,10 +2962,6 @@ pub unsafe extern "C" fn hew_mailbox_send_sys(
     size: usize,
 ) {
     cabi_guard!(mb.is_null());
-    if data.is_null() && size > 0 {
-        set_last_error("hew_mailbox_send_sys: null payload with non-zero size");
-        return;
-    }
     let Some(kind) = HewSysMsg::from_raw(sys_msg) else {
         set_last_error(format!(
             "hew_mailbox_send_sys: refusing system message with unknown kind {sys_msg}"
@@ -3819,79 +3772,6 @@ mod tests {
     use crate::execution_context::{HewExecutionContext, TestExecutionContext};
 
     #[test]
-    fn live_limits_preserve_each_other_and_refuse_invalid_or_closed_changes() {
-        // SAFETY: the fixture owns each mailbox until its final access.
-        unsafe {
-            let mb = hew_mailbox_new_bounded(3);
-            let mailbox = &*mb;
-            assert_eq!(mailbox.limits(), (3, 3));
-            assert_eq!(mailbox.control(1, 5, 0), 0);
-            assert_eq!(mailbox.limits(), (5, 3));
-            assert_eq!(mailbox.control(2, 0, 1), 0);
-            assert_eq!(mailbox.limits(), (5, 1));
-            assert_eq!(mailbox.control(3, 0, 9), -3);
-            assert_eq!(mailbox.control(3, 2, -1), -4);
-            assert_eq!(mailbox.limits(), (5, 1));
-            assert_eq!(mailbox.control(3, 2, 0), 0);
-            assert_eq!(mailbox.limits(), (2, 0));
-            mailbox_close(mb);
-            assert_eq!(mailbox.control(3, 4, 7), -1);
-            assert_eq!(mailbox.limits(), (2, 0));
-            hew_mailbox_free(mb);
-
-            let mb = hew_mailbox_new();
-            assert_eq!((*mb).control(3, 4, 7), -2);
-            hew_mailbox_free(mb);
-        }
-    }
-
-    #[test]
-    fn copied_submissions_follow_the_overflow_policy_after_shrink() {
-        // SAFETY: each mailbox is private and receives only empty messages.
-        unsafe {
-            for policy in [HewOverflowPolicy::DropNew, HewOverflowPolicy::DropOld] {
-                let mb = hew_mailbox_new_with_policy(3, policy);
-                for message in 1..=2 {
-                    assert_eq!(hew_mailbox_send(mb, message, ptr::null_mut(), 0), 0);
-                }
-                (*mb).resize(1, None);
-                let outcome = hew_mailbox_send_fire_and_forget(
-                    mb,
-                    3,
-                    ptr::null_mut(),
-                    0,
-                    crate::actor_caller::local_sender(),
-                );
-                let kept = if policy == HewOverflowPolicy::DropNew {
-                    assert!(matches!(outcome, SendOutcome::Dropped));
-                    [1, 2]
-                } else {
-                    assert!(matches!(outcome, SendOutcome::DroppedOld));
-                    [2, 3]
-                };
-                assert_eq!(hew_mailbox_len(mb), 2);
-                for expected in kept {
-                    let node = hew_mailbox_try_recv(mb);
-                    assert!(!node.is_null());
-                    assert_eq!((*node).msg_type, expected);
-                    hew_msg_node_free(node);
-                }
-                hew_mailbox_free(mb);
-            }
-        }
-    }
-
-    #[test]
-    fn new_mailbox_is_empty() {
-        // SAFETY: test owns the mailbox exclusively.
-        unsafe {
-            let mb = hew_mailbox_new();
-            assert_eq!(hew_mailbox_has_messages(mb), 0);
-            hew_mailbox_free(mb);
-        }
-    }
-
-    #[test]
     fn unbounded_mailbox_with_policy_uses_lock_free_fast_path() {
         // SAFETY: test owns each mailbox exclusively.
         unsafe {
@@ -3921,48 +3801,6 @@ mod tests {
             assert!(!bounded_block.is_null());
             assert!((*bounded_block).use_slow_path);
             hew_mailbox_free(bounded_block);
-        }
-    }
-
-    #[test]
-    fn send_and_recv_one() {
-        // SAFETY: test owns the mailbox exclusively; all pointers are valid.
-        unsafe {
-            let mb = hew_mailbox_new();
-            let val: i32 = 42;
-            let rc = hew_mailbox_send(mb, 1, (&raw const val).cast_mut().cast(), size_of::<i32>());
-            assert_eq!(rc, 0);
-            assert_eq!(hew_mailbox_has_messages(mb), 1);
-
-            let node = hew_mailbox_try_recv(mb);
-            assert!(!node.is_null());
-            assert_eq!((*node).msg_type, 1);
-            assert_eq!((*node).data_size, size_of::<i32>());
-            assert_eq!(*((*node).data.cast::<i32>()), 42);
-            hew_msg_node_free(node);
-
-            assert_eq!(hew_mailbox_has_messages(mb), 0);
-            hew_mailbox_free(mb);
-        }
-    }
-
-    #[test]
-    fn bounded_rejects_overflow() {
-        // SAFETY: test owns the mailbox exclusively; all pointers are valid.
-        unsafe {
-            let mb = hew_mailbox_new_bounded(2);
-            let val: i32 = 1;
-            let p = (&raw const val).cast_mut().cast();
-
-            assert_eq!(hew_mailbox_send(mb, 0, p, size_of::<i32>()), 0);
-            assert_eq!(hew_mailbox_send(mb, 0, p, size_of::<i32>()), 0);
-            // Third send should fail.
-            assert_eq!(
-                hew_mailbox_send(mb, 0, p, size_of::<i32>()),
-                HewError::ErrMailboxFull as i32
-            );
-
-            hew_mailbox_free(mb);
         }
     }
 
@@ -4297,107 +4135,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn try_send_bounded() {
-        // SAFETY: test owns the mailbox exclusively; all pointers are valid.
-        unsafe {
-            let mb = hew_mailbox_new_bounded(1);
-            let val: i32 = 7;
-            let p = (&raw const val).cast_mut().cast();
-
-            assert_eq!(hew_mailbox_try_send(mb, 0, p, size_of::<i32>()), 0);
-            assert_eq!(
-                hew_mailbox_try_send(mb, 0, p, size_of::<i32>()),
-                HewError::ErrMailboxFull as i32
-            );
-
-            hew_mailbox_free(mb);
-        }
-    }
-
-    #[test]
-    fn try_send_drop_old_policy() {
-        // try_send with DropOld should evict the oldest message instead of
-        // failing when the mailbox is full.
-        // SAFETY: test owns the mailbox exclusively; all pointers are valid.
-        unsafe {
-            let mb = hew_mailbox_new_with_policy(2, HewOverflowPolicy::DropOld);
-            let a: i32 = 1;
-            let b: i32 = 2;
-            let c: i32 = 3;
-
-            // Fill the mailbox.
-            assert_eq!(
-                hew_mailbox_try_send(mb, 0, (&raw const a).cast_mut().cast(), size_of::<i32>()),
-                HewError::Ok as i32
-            );
-            assert_eq!(
-                hew_mailbox_try_send(mb, 0, (&raw const b).cast_mut().cast(), size_of::<i32>()),
-                HewError::Ok as i32
-            );
-            // Full — DropOld should evict a=1 and admit c=3.
-            assert_eq!(
-                hew_mailbox_try_send(mb, 0, (&raw const c).cast_mut().cast(), size_of::<i32>()),
-                HewError::Ok as i32,
-                "try_send with DropOld must succeed when full"
-            );
-            assert_eq!(hew_mailbox_len(mb), 2, "queue length must stay at capacity");
-
-            // Oldest message (a=1) was dropped; b=2 and c=3 remain in order.
-            let n1 = hew_mailbox_try_recv(mb);
-            assert_eq!(*((*n1).data.cast::<i32>()), 2);
-            hew_msg_node_free(n1);
-
-            let n2 = hew_mailbox_try_recv(mb);
-            assert_eq!(*((*n2).data.cast::<i32>()), 3);
-            hew_msg_node_free(n2);
-
-            hew_mailbox_free(mb);
-        }
-    }
-
-    #[test]
-    fn message_drop_consumes_drop_new_payload_exactly_once() {
-        let _guard = crate::runtime_test_guard();
-        MESSAGE_DROP_COUNT.store(0, Ordering::SeqCst);
-        // SAFETY: test owns the mailbox and both stack payloads for each
-        // synchronous send call.
-        unsafe {
-            let mb = hew_mailbox_new_bounded(1);
-            assert!(!mb.is_null());
-            hew_mailbox_set_message_drop_fn(mb, Some(message_test_drop_glue));
-            let first: i32 = 1;
-            let second: i32 = 2;
-            assert!(matches!(
-                send_with_overflow(
-                    &*mb,
-                    7,
-                    (&raw const first).cast(),
-                    size_of::<i32>(),
-                    false,
-                    ptr::null_mut(),
-                    crate::actor_caller::local_sender()
-                ),
-                SendOutcome::Enqueued
-            ));
-            assert!(matches!(
-                send_with_overflow(
-                    &*mb,
-                    7,
-                    (&raw const second).cast(),
-                    size_of::<i32>(),
-                    false,
-                    ptr::null_mut(),
-                    crate::actor_caller::local_sender()
-                ),
-                SendOutcome::Dropped
-            ));
-            assert_eq!(MESSAGE_DROP_COUNT.load(Ordering::SeqCst), 1);
-            hew_mailbox_free(mb);
-            assert_eq!(MESSAGE_DROP_COUNT.load(Ordering::SeqCst), 2);
-        }
-    }
-
     /// The hot tier counts a declared loss when it happens and a queued
     /// message when terminal reclaim retires it, on the incarnation's own
     /// mailbox; with the tier off neither is counted.
@@ -4566,107 +4303,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn try_send_block_policy_fails_immediately() {
-        // Block policy must fail immediately on try_send (non-blocking contract).
-        // SAFETY: test owns the mailbox exclusively; all pointers are valid.
-        unsafe {
-            let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::Block);
-            let val: i32 = 1;
-            let p = (&raw const val).cast_mut().cast();
-
-            assert_eq!(
-                hew_mailbox_try_send(mb, 0, p, size_of::<i32>()),
-                HewError::Ok as i32
-            );
-            // Full with Block policy — must return ErrMailboxFull immediately.
-            assert_eq!(
-                hew_mailbox_try_send(mb, 0, p, size_of::<i32>()),
-                HewError::ErrMailboxFull as i32,
-                "try_send with Block must fail immediately, not block"
-            );
-
-            hew_mailbox_free(mb);
-        }
-    }
-
-    #[test]
-    fn native_terminal_refusal_preserves_envelope_ownership() {
-        static DROPPED: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn drop_payload(_: *mut c_void) {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
-        }
-        // SAFETY: the test owns the mailbox and unpublished envelope throughout.
-        unsafe {
-            let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::Fail);
-            mailbox_close(mb);
-            let payload = crate::actor_native::hew_actor_payload_alloc(1);
-            let envelope = hew_msg_envelope_new(payload, 1, Some(drop_payload));
-            assert!(matches!(
-                admit_native_terminal(&*mb, 9, envelope),
-                SendOutcome::Closed
-            ));
-            assert_eq!(DROPPED.load(Ordering::Relaxed), 0);
-            hew_msg_envelope_release(envelope);
-            assert_eq!(DROPPED.load(Ordering::Relaxed), 1);
-            assert!(hew_mailbox_try_recv(mb).is_null());
-            hew_mailbox_free(mb);
-        }
-    }
-
-    #[test]
-    fn try_send_closed_returns_err_closed() {
-        // try_send on a closed mailbox must return ErrClosed (-4), matching the
-        // WASM mailbox parity contract (not ErrActorStopped).
-        // SAFETY: test owns the mailbox exclusively; all pointers are valid.
-        unsafe {
-            let mb = hew_mailbox_new();
-            let val: i32 = 1;
-            let p = (&raw const val).cast_mut().cast();
-
-            mailbox_close(mb);
-
-            assert_eq!(
-                hew_mailbox_try_send(mb, 0, p, size_of::<i32>()),
-                HewError::ErrClosed as i32,
-                "try_send on closed mailbox must return ErrClosed, not ErrActorStopped"
-            );
-
-            hew_mailbox_free(mb);
-        }
-    }
-
-    #[test]
-    fn send_closed_returns_err_actor_stopped() {
-        // hew_mailbox_send (blocking variant) on a closed native mailbox must
-        // return ErrActorStopped (-2), NOT ErrClosed (-4).
-        //
-        // Intentional native/WASM divergence:
-        //   native hew_mailbox_send      → ErrActorStopped (-2)
-        //   native hew_mailbox_try_send  → ErrClosed       (-4)
-        //   WASM   hew_mailbox_send      → ErrClosed       (-4)
-        //
-        // The blocking send surfaces the actor-layer error; the non-blocking
-        // variant surfaces the raw mailbox state.  WASM has no blocking send so
-        // both variants use ErrClosed there.
-        // SAFETY: test owns the mailbox exclusively; all pointers are valid.
-        unsafe {
-            let mb = hew_mailbox_new();
-            let val: i32 = 1;
-            let p = (&raw const val).cast_mut().cast();
-
-            mailbox_close(mb);
-
-            assert_eq!(
-                hew_mailbox_send(mb, 0, p, size_of::<i32>()),
-                HewError::ErrActorStopped as i32,
-                "hew_mailbox_send on closed mailbox must return ErrActorStopped, not ErrClosed"
-            );
-
-            hew_mailbox_free(mb);
-        }
-    }
-
     /// A close published after the blocking copy-send path checks `closed`,
     /// but before it parks, must still wake that sender with
     /// `ErrActorStopped`. The rendezvous forces the exact lost-notification
@@ -4798,51 +4434,6 @@ mod tests {
         }
     }
 
-    /// The has-messages SPLIT: a queued system message is INVISIBLE to the
-    /// user-lane query and visible to the system-aware one. This is the
-    /// behavioural half of the classification move — `hew_mailbox_has_messages`
-    /// is `internal` precisely because it answers `1` here, which lets a
-    /// mailbox holder detect a pending supervisor/`Exit`/`Down` signal in an
-    /// otherwise-empty mailbox.
-    ///
-    /// Counterfactual: implement `hew_mailbox_has_user_messages` by delegating
-    /// to `hew_mailbox_has_messages` (the pre-split behaviour) and the first
-    /// assertion fails.
-    #[test]
-    fn user_lane_query_does_not_observe_a_queued_system_message() {
-        // SAFETY: test owns the mailbox exclusively; all pointers are valid.
-        unsafe {
-            let mb = hew_mailbox_new();
-            let s: i32 = 99;
-
-            hew_mailbox_send_sys(
-                mb,
-                HewSysMsg::Exit.as_i32(),
-                (&raw const s).cast_mut().cast(),
-                size_of::<i32>(),
-            );
-
-            assert_eq!(
-                hew_mailbox_has_user_messages(mb),
-                0,
-                "the user-lane query must not reveal a queued system message"
-            );
-            assert_eq!(
-                hew_mailbox_has_messages(mb),
-                1,
-                "the system-aware scheduler query still sees the system lane"
-            );
-
-            // A user message is visible to both.
-            let u: i32 = 10;
-            hew_mailbox_send(mb, 1, (&raw const u).cast_mut().cast(), size_of::<i32>());
-            assert_eq!(hew_mailbox_has_user_messages(mb), 1);
-            assert_eq!(hew_mailbox_has_messages(mb), 1);
-
-            hew_mailbox_free(mb);
-        }
-    }
-
     /// A user message that arrives after the receiver found the system queue
     /// empty may have been sent because of a system message that arrived in
     /// between. It must not overtake that message.
@@ -4882,61 +4473,6 @@ mod tests {
                 }
                 hew_mailbox_free(mb);
             }
-        }
-    }
-
-    #[test]
-    fn sys_messages_have_priority() {
-        // SAFETY: test owns the mailbox exclusively; all pointers are valid.
-        unsafe {
-            let mb = hew_mailbox_new();
-            let u: i32 = 10;
-            let s: i32 = 99;
-
-            // Send a user message first, then a system message.
-            hew_mailbox_send(mb, 1, (&raw const u).cast_mut().cast(), size_of::<i32>());
-            hew_mailbox_send_sys(
-                mb,
-                HewSysMsg::Exit.as_i32(),
-                (&raw const s).cast_mut().cast(),
-                size_of::<i32>(),
-            );
-
-            // Recv should return the system message first.
-            let node = hew_mailbox_try_recv(mb);
-            assert_eq!((*node).msg_type, HewSysMsg::Exit.as_i32());
-            hew_msg_node_free(node);
-
-            let node = hew_mailbox_try_recv(mb);
-            assert_eq!((*node).msg_type, 1);
-            hew_msg_node_free(node);
-
-            hew_mailbox_free(mb);
-        }
-    }
-
-    #[test]
-    fn recv_sys_only() {
-        // SAFETY: test owns the mailbox exclusively; all pointers are valid.
-        unsafe {
-            let mb = hew_mailbox_new();
-            let val: i32 = 5;
-            let p = (&raw const val).cast_mut().cast();
-
-            hew_mailbox_send(mb, 1, p, size_of::<i32>());
-            hew_mailbox_send_sys(mb, HewSysMsg::Exit.as_i32(), p, size_of::<i32>());
-
-            // try_recv_sys should only return system messages.
-            let node = hew_mailbox_try_recv_sys(mb);
-            assert!(!node.is_null());
-            assert_eq!((*node).msg_type, HewSysMsg::Exit.as_i32());
-            hew_msg_node_free(node);
-
-            // No more system messages.
-            let node = hew_mailbox_try_recv_sys(mb);
-            assert!(node.is_null());
-
-            hew_mailbox_free(mb);
         }
     }
 
@@ -5194,56 +4730,6 @@ mod tests {
                 "unexpected last_error: {err_msg}"
             );
             crate::hew_clear_error();
-
-            hew_mailbox_free(mb);
-        }
-    }
-
-    #[test]
-    fn sys_bypasses_capacity() {
-        // SAFETY: test owns the mailbox exclusively; all pointers are valid.
-        unsafe {
-            let mb = hew_mailbox_new_bounded(1);
-            let val: i32 = 1;
-            let p = (&raw const val).cast_mut().cast();
-
-            // Fill user queue.
-            hew_mailbox_send(mb, 0, p, size_of::<i32>());
-            // User queue is full.
-            assert_eq!(
-                hew_mailbox_send(mb, 0, p, size_of::<i32>()),
-                HewError::ErrMailboxFull as i32
-            );
-            // A real lifecycle signal should still succeed. It must be a
-            // member of the closed `HewSysMsg` set: this entry point refuses
-            // anything else, so an arbitrary integer here would make the
-            // assertion pass on the queued USER message alone.
-            hew_mailbox_send_sys(mb, HewSysMsg::Exit.as_i32(), p, size_of::<i32>());
-            assert_eq!(hew_mailbox_sys_len(mb), 1);
-            assert_eq!(hew_mailbox_has_messages(mb), 1);
-
-            hew_mailbox_free(mb);
-        }
-    }
-
-    #[test]
-    fn deep_copy_isolation() {
-        // SAFETY: test owns the mailbox exclusively; all pointers are valid.
-        unsafe {
-            let mb = hew_mailbox_new();
-            let mut val: i32 = 100;
-            hew_mailbox_send(mb, 0, (&raw mut val).cast(), size_of::<i32>());
-
-            // Mutate original after send.
-            val = 999;
-
-            let node = hew_mailbox_try_recv(mb);
-            // Message should have the original value.
-            assert_eq!(*((*node).data.cast::<i32>()), 100);
-            hew_msg_node_free(node);
-
-            // Suppress unused-value warning.
-            let _ = val;
 
             hew_mailbox_free(mb);
         }
@@ -5525,273 +5011,6 @@ mod tests {
             assert!(!buf.is_null());
             libc::memcpy(buf, bytes.as_ptr().cast(), bytes.len());
             buf
-        }
-    }
-
-    /// A refusing declaration - `fail`, `block` - hands the message back intact
-    /// so its sender may park, retry or readdress it. The sender keeps the
-    /// envelope, so nothing is released until it says so.
-    #[test]
-    fn a_refusing_declaration_preserves_the_rejected_message() {
-        let _guard = crate::runtime_test_guard();
-        for policy in [HewOverflowPolicy::Fail, HewOverflowPolicy::Block] {
-            ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
-            // SAFETY: this test owns both mailboxes and the unpublished envelope.
-            unsafe {
-                let full = hew_mailbox_new_with_policy(1, policy);
-                let backup = hew_mailbox_new();
-                assert!(!full.is_null() && !backup.is_null());
-                let filler = 1_i32;
-                assert_eq!(
-                    hew_mailbox_send(
-                        full,
-                        0,
-                        (&raw const filler).cast_mut().cast(),
-                        size_of::<i32>()
-                    ),
-                    0
-                );
-                let payload = alloc_test_payload(b"retained");
-                let envelope = hew_msg_envelope_new(payload, 8, Some(envelope_test_drop_glue));
-                let outcome = try_admit_native_request(
-                    &*full,
-                    7,
-                    envelope,
-                    ptr::null_mut(),
-                    false,
-                    crate::actor_caller::local_sender(),
-                );
-                assert!(matches!(
-                    (policy, outcome),
-                    (HewOverflowPolicy::Fail, SendOutcome::Failed)
-                        | (HewOverflowPolicy::Block, SendOutcome::WouldWait)
-                ));
-                assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 0);
-                assert_eq!((*envelope).payload, payload);
-                assert!(matches!(
-                    try_admit_native_request(
-                        &*backup,
-                        7,
-                        envelope,
-                        ptr::null_mut(),
-                        false,
-                        crate::actor_caller::local_sender()
-                    ),
-                    SendOutcome::Enqueued
-                ));
-                hew_mailbox_free(full);
-                assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 0);
-                hew_mailbox_free(backup);
-                assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 1);
-            }
-        }
-    }
-
-    /// A discarding declaration - `drop_new`, `drop_old` - answers the full
-    /// queue itself and owns the message it chose to lose. `drop_new` releases
-    /// the arriving one; `drop_old` admits it and releases the queued one it
-    /// evicted. Neither hands anything back, so neither is retryable.
-    #[test]
-    fn a_discarding_declaration_answers_a_full_queue_itself() {
-        let _guard = crate::runtime_test_guard();
-        for policy in [HewOverflowPolicy::DropNew, HewOverflowPolicy::DropOld] {
-            ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
-            // SAFETY: this test owns the mailbox and both unpublished envelopes.
-            unsafe {
-                let full = hew_mailbox_new_with_policy(1, policy);
-                assert!(!full.is_null());
-                let queued = hew_msg_envelope_new(
-                    alloc_test_payload(b"queued"),
-                    6,
-                    Some(envelope_test_drop_glue),
-                );
-                assert!(matches!(
-                    try_admit_native_request(
-                        &*full,
-                        7,
-                        queued,
-                        ptr::null_mut(),
-                        false,
-                        crate::actor_caller::local_sender()
-                    ),
-                    SendOutcome::Enqueued
-                ));
-                let arriving = hew_msg_envelope_new(
-                    alloc_test_payload(b"arriving"),
-                    8,
-                    Some(envelope_test_drop_glue),
-                );
-                let outcome = try_admit_native_request(
-                    &*full,
-                    7,
-                    arriving,
-                    ptr::null_mut(),
-                    false,
-                    crate::actor_caller::local_sender(),
-                );
-                let decided = match policy {
-                    // `drop_new` loses the arriving message.
-                    HewOverflowPolicy::DropNew => matches!(outcome, SendOutcome::Dropped),
-                    // `drop_old` admits it over the one it evicted.
-                    _ => matches!(outcome, SendOutcome::Enqueued),
-                };
-                assert!(decided, "{policy:?} decides a full queue");
-                assert_eq!(
-                    ENVELOPE_DROP_COUNT.load(Ordering::SeqCst),
-                    1,
-                    "{policy:?} releases the message it discarded, exactly once"
-                );
-                assert_eq!(hew_mailbox_len(full), 1, "{policy:?} respects its bound");
-                hew_mailbox_free(full);
-                assert_eq!(
-                    ENVELOPE_DROP_COUNT.load(Ordering::SeqCst),
-                    2,
-                    "{policy:?} leaves exactly one message queued"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn raw_obligated_request_never_displaces_a_submission() {
-        let _guard = crate::runtime_test_guard();
-        // SAFETY: the fixture owns the mailbox and retains its unadmitted channel.
-        unsafe {
-            let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::DropOld);
-            assert_eq!(hew_mailbox_send(mb, 1, ptr::null_mut(), 0), 0);
-            let channel = crate::reply_channel::hew_reply_channel_new();
-            assert_eq!(
-                hew_mailbox_send_with_reply(mb, 2, ptr::null_mut(), 0, channel.cast()),
-                HewError::ErrMailboxFull as i32
-            );
-            crate::reply_channel::hew_reply_channel_free(channel);
-            let queued = hew_mailbox_try_recv(mb);
-            assert!(!queued.is_null());
-            assert_eq!((*queued).msg_type, 1);
-            hew_msg_node_free(queued);
-            hew_mailbox_free(mb);
-        }
-    }
-
-    /// `drop_old` never evicts a queued completion call: its caller is waiting
-    /// for a reply no handler would then send. With nothing else to discard the
-    /// submission immediately returns the request with a full-queue refusal.
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keeps both drop-old obligation boundaries and their owned cleanup in one scenario"
-    )]
-    fn drop_old_evicts_a_queued_submission_and_never_a_queued_ask() {
-        let _guard = crate::runtime_test_guard();
-        ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
-        // SAFETY: this test owns the mailbox, the reply channel and each envelope.
-        unsafe {
-            let mb = hew_mailbox_new_with_policy(2, HewOverflowPolicy::DropOld);
-            let channel = crate::reply_channel::hew_reply_channel_new();
-            assert!(!mb.is_null() && !channel.is_null());
-            let ask =
-                hew_msg_envelope_new(alloc_test_payload(b"ask"), 3, Some(envelope_test_drop_glue));
-            assert!(matches!(
-                try_admit_native_request(
-                    &*mb,
-                    7,
-                    ask,
-                    channel.cast(),
-                    true,
-                    crate::actor_caller::local_sender()
-                ),
-                SendOutcome::Enqueued
-            ));
-            let one_way = hew_msg_envelope_new(
-                alloc_test_payload(b"one-way"),
-                7,
-                Some(envelope_test_drop_glue),
-            );
-            assert!(matches!(
-                try_admit_native_request(
-                    &*mb,
-                    7,
-                    one_way,
-                    ptr::null_mut(),
-                    false,
-                    crate::actor_caller::local_sender()
-                ),
-                SendOutcome::Enqueued
-            ));
-
-            // The queue is full and its oldest message is the ask, so eviction
-            // takes the one-way message behind it.
-            let newest = hew_msg_envelope_new(
-                alloc_test_payload(b"newest"),
-                7,
-                Some(envelope_test_drop_glue),
-            );
-            assert!(matches!(
-                try_admit_native_request(
-                    &*mb,
-                    7,
-                    newest,
-                    ptr::null_mut(),
-                    false,
-                    crate::actor_caller::local_sender()
-                ),
-                SendOutcome::Enqueued
-            ));
-            assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 1);
-            let head = hew_mailbox_try_recv(mb);
-            assert!(!head.is_null());
-            assert!(
-                !(*head).reply_channel.is_null(),
-                "the queued ask must survive a drop_old admission"
-            );
-            hew_msg_node_free(head);
-
-            hew_mailbox_free(mb);
-
-            // With every queued message an ask there is nothing this policy may
-            // discard, so the submission is refused immediately.
-            let asks_only = hew_mailbox_new_with_policy(2, HewOverflowPolicy::DropOld);
-            assert!(!asks_only.is_null());
-            for slot in 0..2 {
-                let channel = crate::reply_channel::hew_reply_channel_new();
-                let ask = hew_msg_envelope_new(
-                    alloc_test_payload(b"ask"),
-                    3,
-                    Some(envelope_test_drop_glue),
-                );
-                assert!(matches!(
-                    try_admit_native_request(
-                        &*asks_only,
-                        slot,
-                        ask,
-                        channel.cast(),
-                        true,
-                        crate::actor_caller::local_sender()
-                    ),
-                    SendOutcome::Enqueued
-                ));
-            }
-            let refused = hew_msg_envelope_new(
-                alloc_test_payload(b"refused"),
-                7,
-                Some(envelope_test_drop_glue),
-            );
-            assert!(
-                matches!(
-                    try_admit_native_request(
-                        &*asks_only,
-                        7,
-                        refused,
-                        ptr::null_mut(),
-                        false,
-                        crate::actor_caller::local_sender()
-                    ),
-                    SendOutcome::Failed
-                ),
-                "with only asks to evict, drop_old refuses instead"
-            );
-            hew_msg_envelope_release(refused);
-            hew_mailbox_free(asks_only);
         }
     }
 
@@ -6592,127 +5811,6 @@ mod tests {
     }
 
     #[test]
-    fn coalescing_refreshes_the_raw_c_payload_view() {
-        let _guard = crate::runtime_test_guard();
-        MESSAGE_DROP_COUNT.store(0, Ordering::SeqCst);
-        COALESCE_TEST_DROPS.store(0, Ordering::SeqCst);
-        // SAFETY: the fixture owns the mailbox, raw submission and replacement.
-        unsafe {
-            let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::Coalesce);
-            hew_mailbox_set_coalesce_config(
-                mb,
-                Some(first_u64_same_key),
-                HewOverflowPolicy::DropNew,
-            );
-            hew_mailbox_set_message_drop_fn(mb, Some(message_test_drop_glue));
-            let key = 7u64;
-            assert_eq!(
-                hew_mailbox_try_send(mb, 3, (&raw const key).cast_mut().cast(), size_of_val(&key)),
-                HewError::Ok as i32,
-            );
-            let replacement = keyed_envelope(key);
-            let payload = (*replacement).payload;
-            assert!(matches!(
-                try_admit_native_request(
-                    &*mb,
-                    3,
-                    replacement,
-                    ptr::null_mut(),
-                    false,
-                    crate::actor_caller::local_sender(),
-                ),
-                SendOutcome::Coalesced,
-            ));
-            assert_eq!(MESSAGE_DROP_COUNT.load(Ordering::SeqCst), 1);
-            let node = hew_mailbox_try_recv(mb);
-            assert_eq!((*node).data, payload);
-            assert_eq!((*node).data_size, size_of_val(&key));
-            assert_eq!(*(*node).data.cast::<u64>(), key);
-            hew_msg_node_free(node);
-            assert_eq!(COALESCE_TEST_DROPS.load(Ordering::SeqCst), 1);
-            hew_mailbox_free(mb);
-        }
-    }
-
-    /// A full coalescing mailbox replaces the queued message its key
-    /// supersedes, releasing the superseded payload exactly once, and applies
-    /// the declared fallback when nothing matches.
-    #[test]
-    fn envelope_admission_coalesces_by_key_and_falls_back_on_a_miss() {
-        let _guard = crate::runtime_test_guard();
-        COALESCE_TEST_DROPS.store(0, Ordering::SeqCst);
-        // SAFETY: the fixture owns its mailbox and every envelope it makes.
-        unsafe {
-            let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::Coalesce);
-            hew_mailbox_set_coalesce_config(
-                mb,
-                Some(first_u64_same_key),
-                HewOverflowPolicy::DropNew,
-            );
-            assert!(matches!(
-                try_admit_native_request(
-                    &*mb,
-                    3,
-                    keyed_envelope(7),
-                    ptr::null_mut(),
-                    false,
-                    crate::actor_caller::HewCallerStamp::actor(41)
-                ),
-                SendOutcome::Enqueued
-            ));
-            // Same message type and key: the queued payload is superseded.
-            assert!(matches!(
-                try_admit_native_request(
-                    &*mb,
-                    3,
-                    keyed_envelope(7),
-                    ptr::null_mut(),
-                    false,
-                    crate::actor_caller::HewCallerStamp::actor(42)
-                ),
-                SendOutcome::Coalesced
-            ));
-            assert_eq!(COALESCE_TEST_DROPS.load(Ordering::SeqCst), 1);
-            assert_eq!(hew_mailbox_len(mb), 1);
-            // A different key has nothing to supersede, so `drop_new` discards it.
-            assert!(matches!(
-                try_admit_native_request(
-                    &*mb,
-                    3,
-                    keyed_envelope(9),
-                    ptr::null_mut(),
-                    false,
-                    crate::actor_caller::local_sender()
-                ),
-                SendOutcome::Dropped
-            ));
-            assert_eq!(COALESCE_TEST_DROPS.load(Ordering::SeqCst), 2);
-            // The same key on a different message type never merges.
-            assert!(matches!(
-                try_admit_native_request(
-                    &*mb,
-                    4,
-                    keyed_envelope(7),
-                    ptr::null_mut(),
-                    false,
-                    crate::actor_caller::local_sender()
-                ),
-                SendOutcome::Dropped
-            ));
-            assert_eq!(COALESCE_TEST_DROPS.load(Ordering::SeqCst), 3);
-            let node = hew_mailbox_try_recv(mb);
-            assert!(!node.is_null());
-            assert_eq!(
-                (*node).caller,
-                crate::actor_caller::HewCallerStamp::actor(42)
-            );
-            hew_msg_node_free(node);
-            assert_eq!(COALESCE_TEST_DROPS.load(Ordering::SeqCst), 4);
-            hew_mailbox_free(mb);
-        }
-    }
-
-    #[test]
     fn coalesce_config_preserves_fast_path_and_concurrent_updates_stay_race_free() {
         let _guard = crate::runtime_test_guard();
         COALESCE_TEST_DROPS.store(0, Ordering::SeqCst);
@@ -6785,61 +5883,6 @@ mod tests {
                 }
                 hew_msg_node_free(node);
             }
-            hew_mailbox_free(mb);
-        }
-    }
-
-    #[test]
-    fn coalesce_without_matcher_falls_back_gracefully_without_panic() {
-        let _guard = crate::runtime_test_guard();
-        COALESCE_TEST_DROPS.store(0, Ordering::SeqCst);
-        // SAFETY: mailbox and envelopes are uniquely owned by this test.
-        unsafe {
-            let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::Coalesce);
-            hew_mailbox_set_coalesce_config(mb, None, HewOverflowPolicy::DropNew);
-            assert!(matches!(
-                try_admit_native_request(
-                    &*mb,
-                    3,
-                    keyed_envelope(1),
-                    ptr::null_mut(),
-                    false,
-                    crate::actor_caller::local_sender(),
-                ),
-                SendOutcome::Enqueued
-            ));
-            assert!(matches!(
-                try_admit_native_request(
-                    &*mb,
-                    3,
-                    keyed_envelope(1),
-                    ptr::null_mut(),
-                    false,
-                    crate::actor_caller::local_sender(),
-                ),
-                SendOutcome::Dropped
-            ));
-            assert_eq!(COALESCE_TEST_DROPS.load(Ordering::SeqCst), 1);
-
-            hew_mailbox_set_coalesce_config(mb, None, HewOverflowPolicy::Fail);
-            let third = keyed_envelope(2);
-            assert!(matches!(
-                try_admit_native_request(
-                    &*mb,
-                    3,
-                    third,
-                    ptr::null_mut(),
-                    false,
-                    crate::actor_caller::local_sender(),
-                ),
-                SendOutcome::Failed
-            ));
-            hew_msg_envelope_release(third);
-
-            let node = hew_mailbox_try_recv(mb);
-            assert!(!node.is_null());
-            hew_msg_node_free(node);
-            assert_eq!(COALESCE_TEST_DROPS.load(Ordering::SeqCst), 3);
             hew_mailbox_free(mb);
         }
     }
@@ -7081,8 +6124,6 @@ mod tests {
                 flags: 0x01,
             };
             (*reservation.node).trace_context = replacement_trace;
-            (*reservation.node).payload_class = 2;
-            (*reservation.node).cancel_token_handle = 0xDEAD_BEEF_CAFE_0001;
 
             assert!(matches!(reservation.publish(), SendOutcome::Coalesced));
 
@@ -7104,8 +6145,6 @@ mod tests {
                 replacement_trace.parent_span_id
             );
             assert_eq!((*node).trace_context.flags, replacement_trace.flags);
-            assert_eq!((*node).payload_class, 2);
-            assert_eq!((*node).cancel_token_handle, 0xDEAD_BEEF_CAFE_0001);
             hew_msg_node_free(node);
             assert_eq!(replacement.strong_count(), 1);
             assert_eq!(COALESCE_TEST_DROPS.load(Ordering::SeqCst), 2);

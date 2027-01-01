@@ -52,7 +52,6 @@ fn idle_actor(mailbox: *mut HewMailbox) -> *mut HewActor {
         coalesce_match_fn: None,
         terminate_fn: None,
         state_drop_fn: None,
-        state_clone_fn: None,
         terminate_called: AtomicBool::new(false),
         terminate_finished: AtomicBool::new(false),
         dispatch_active: AtomicBool::new(false),

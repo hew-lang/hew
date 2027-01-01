@@ -1,0 +1,17 @@
+[[case]]
+id = "pipe-send-converts"
+intent = "A pipe with a written element type takes a generator or function that a parameter of that type takes."
+source = "cases/pipe-send-converts.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = """
+1-two
+three
+four
+21
+2
+"""
+exit = 0

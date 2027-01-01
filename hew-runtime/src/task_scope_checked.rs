@@ -346,10 +346,7 @@ pub unsafe extern "C" fn hew_checked_scope_new(
         }),
         cancel_token,
         checked_deadline: ptr::null_mut(),
-        actor_turn: crate::owned_value_budget::transfer::current_binding().map_or(
-            crate::lifetime::live_actors::ActorIncarnation::NONE,
-            |binding| binding.actor_turn,
-        ),
+        actor_turn: crate::owned_value_budget::transfer::current_binding().actor_turn,
         rc_owner: crate::rc::current_allocations(),
         value_owner: crate::owned_value_budget::current_owner(),
         turn_scopes: crate::actor_native::open_turn_scope(),
@@ -1285,7 +1282,16 @@ unsafe fn collect_scope_fault(
     } else {
         std::mem::swap(&mut primary, &mut body);
     }
-    for (_, owner) in failures {
+    // The body and every child acknowledge the scope's own cancellation or
+    // deadline, each in its own time. The first to do so reports it.
+    // SAFETY: the scope is retained by its drain.
+    let ending = unsafe { crate::cancel_token::cancel_token_ending((*wait.scope).cancel_token) };
+    for (_, mut owner) in failures {
+        // SAFETY: the combined owner is live between two children.
+        if unsafe { primary.as_ref() }.is_some_and(|first| ending == Some(first.code())) {
+            // SAFETY: the child transferred this owner to its drain.
+            owner = unsafe { crate::fault::without_marker(owner, (*primary).code()) };
+        }
         // SAFETY: each child transfers a distinct owned fault at most once.
         primary = unsafe { hew_fault_combine(primary, owner) };
     }

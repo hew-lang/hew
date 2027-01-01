@@ -36,7 +36,7 @@ pub(super) async fn connect(path: &Path) -> Result<Channel, tonic::transport::Er
 
 #[cfg(unix)]
 async fn open(path: &Path) -> io::Result<tokio::net::UnixStream> {
-    tokio::net::UnixStream::connect(path).await
+    crate::generator::host("use the network", || tokio::net::UnixStream::connect(path)).await
 }
 
 #[cfg(windows)]
@@ -44,7 +44,9 @@ async fn open(path: &Path) -> io::Result<impl tokio::io::AsyncRead + tokio::io::
     use socket2::{Domain, SockAddr, Socket, Type};
     let address = SockAddr::unix(path)?;
     let socket = tokio::task::spawn_blocking(move || {
-        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        let socket = crate::generator::host("use the network", || {
+            Socket::new(Domain::UNIX, Type::STREAM, None)
+        })?;
         socket.connect_timeout(&address, std::time::Duration::from_secs(2))?;
         Ok::<_, io::Error>(socket)
     })

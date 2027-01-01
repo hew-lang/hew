@@ -361,14 +361,18 @@ fn resolve_addr(
         )
     })?;
 
-    let mut addrs = resolved_addr.to_socket_addrs().map_err(|err| {
-        let (kind, errno) = classify_io_error(&err);
-        (
-            kind,
-            errno,
-            format!("could not resolve {context} address `{addr}`: resolution failure: {err}"),
-        )
-    })?;
+    let mut addrs =
+        hew_runtime::generator::host("use the network", || resolved_addr.to_socket_addrs())
+            .map_err(|err| {
+                let (kind, errno) = classify_io_error(&err);
+                (
+                    kind,
+                    errno,
+                    format!(
+                        "could not resolve {context} address `{addr}`: resolution failure: {err}"
+                    ),
+                )
+            })?;
     addrs.next().ok_or_else(|| {
         (
             QUIC_ERR_KIND_IO,
@@ -445,7 +449,7 @@ fn build_client_endpoint(
     // "0.0.0.0:0" is a valid address literal — parse cannot fail.
     let bind: SocketAddr = "0.0.0.0:0".parse().expect("valid address literal");
     let endpoint = rt.block_on(async {
-        match Endpoint::client(bind) {
+        match hew_runtime::generator::host("use the network", || Endpoint::client(bind)) {
             Ok(mut ep) => {
                 ep.set_default_client_config(client_config);
                 Ok(ep)
@@ -476,7 +480,11 @@ fn build_server_endpoint(
 ) -> Result<*mut HewQuicEndpoint, (c_int, i64, String)> {
     let rt = build_runtime()?;
     let endpoint = rt
-        .block_on(async { Endpoint::server(server_config, bind_addr) })
+        .block_on(async {
+            hew_runtime::generator::host("use the network", || {
+                Endpoint::server(server_config, bind_addr)
+            })
+        })
         .map_err(|err| {
             let (kind, errno) = classify_io_error(&err);
             (kind, errno, format!("failed to bind server socket: {err}"))

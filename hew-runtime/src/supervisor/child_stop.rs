@@ -61,14 +61,19 @@ impl Drop for StopBound {
     }
 }
 
-/// Stop a child no role holds, one its supervisor refused, within its
-/// declaration's `stop:` bound (`stop_ns`, negative for none).
-pub(super) fn stop_detached(child: &crate::lifetime::live_actors::ActorPin, stop_ns: i64) {
+/// End a child no role holds, one its supervisor refused, as `request` asks. A
+/// stop has its declaration's `stop:` bound (`stop_ns`, negative for none).
+pub(super) fn end_detached(
+    child: &crate::lifetime::live_actors::ActorPin,
+    request: crate::supervision::Request,
+    stop_ns: i64,
+) {
     use crate::actor_native::EndCause;
-    let cause = if stop_ns == 0 {
-        EndCause::Bound
-    } else {
-        EndCause::Stop
+    use crate::supervision::Request;
+    let cause = match request {
+        Request::Terminate => EndCause::Terminate,
+        Request::Stop if stop_ns == 0 => EndCause::Bound,
+        Request::Stop => EndCause::Stop,
     };
     // SAFETY: the pin keeps the child live.
     unsafe { actor::begin_end(child.as_ptr(), cause) };

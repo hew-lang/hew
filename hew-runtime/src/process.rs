@@ -249,13 +249,13 @@ unsafe fn hewvec_string_args(arg_vec: *mut HewVec, context: &str) -> Option<Vec<
 fn shell_command(cmd_str: &str) -> Command {
     #[cfg(windows)]
     {
-        let mut command = Command::new("cmd");
+        let mut command = crate::generator::host("start a process", || Command::new("cmd"));
         command.arg("/C").arg(cmd_str);
         command
     }
     #[cfg(not(windows))]
     {
-        let mut command = Command::new("sh");
+        let mut command = crate::generator::host("start a process", || Command::new("sh"));
         command.arg("-c").arg(cmd_str);
         command
     }
@@ -334,7 +334,7 @@ pub unsafe extern "C" fn hew_process_start(
         crate::set_last_error(format!("{CONTEXT}: invalid environment variable name"));
         return std::ptr::null_mut();
     }
-    let mut command = Command::new(&program);
+    let mut command = crate::generator::host("start a process", || Command::new(&program));
     command.args(args);
     if !inherit {
         command.env_clear();

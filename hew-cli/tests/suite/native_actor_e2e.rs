@@ -72,7 +72,7 @@ fn run_actor_with(
         let binary = hew_testutil::compiled_binary_path(dir.path(), &format!("actor-{opt}"));
         let mut build = Command::new(hew_binary());
         build
-            .arg("build")
+            .args(["build", crate::support::LINK])
             .arg(&input)
             .arg("--opt-level")
             .arg(opt)
@@ -120,7 +120,7 @@ fn same_type_actor_ring_faults_with_multiple_workers() {
     for opt in ["0", "2"] {
         let binary = hew_testutil::compiled_binary_path(dir.path(), &format!("ring-{opt}"));
         let mut build = Command::new(hew_binary());
-        build.args(["build", "--opt-level", opt, "-o"]);
+        build.args(["build", crate::support::LINK, "--opt-level", opt, "-o"]);
         build.arg(&binary).arg(&input);
         let output = run_bounded_command(build, format!("build actor ring O{opt}"));
         assert!(output.status.success(), "{}", describe_output(&output));
@@ -498,7 +498,7 @@ fn main() {
         let binary = hew_testutil::compiled_binary_path(dir.path(), &format!("crash-info-{opt}"));
         let mut build = Command::new(hew_binary());
         build
-            .args(["build", "-g", "--opt-level", opt])
+            .args(["build", crate::support::LINK, "-g", "--opt-level", opt])
             .arg(&input)
             .arg("-o")
             .arg(&binary);
@@ -572,7 +572,7 @@ fn main() {
         let binary = hew_testutil::compiled_binary_path(dir.path(), &format!("heap-failure-{opt}"));
         let mut build = Command::new(hew_binary());
         build
-            .args(["build", "-g", "--opt-level", opt])
+            .args(["build", crate::support::LINK, "-g", "--opt-level", opt])
             .arg(&input)
             .arg("-o")
             .arg(&binary);

@@ -1248,9 +1248,10 @@ fn a_teardown_held_by_a_retiring_child_goes_back_to_runtime_cleanup() {
             .roster
             .lock_or_recover()
             .retiring_children
-            .push(Arc::new(
-                crate::actor_native::NativeActorCompletion::default(),
-            ));
+            .push(RetiringChild {
+                token: crate::lifetime::local_handles::HewLocalPidId::INVALID,
+                completion: Arc::new(crate::actor_native::NativeActorCompletion::default()),
+            });
 
         roots::hew_shutdown_register_supervisor(parent);
         let teardown = begin_teardown(parent).expect("lease");

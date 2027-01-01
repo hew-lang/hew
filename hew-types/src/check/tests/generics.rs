@@ -3907,7 +3907,9 @@ fn generic_structural_eq_dedup_distinguishes_equal_spans_in_different_modules() 
             owner_type_params: vec![crate::ParamHead::for_test("T")],
             span: 0..1,
             source_module: None,
-        }],
+        }]
+        .into_iter()
+        .collect(),
     );
     let span = Span::from(10..20);
     let ineligible = Ty::Array(Box::new(Ty::I64), 2);

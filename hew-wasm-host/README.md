@@ -135,9 +135,11 @@ to return a fault. A successful full probe restores the ordinary interval.
 The runtime's linear stack limit still applies.
 
 In Chromium and Firefox, a program that uses HTTP runs on a stack of its own
-so that it can pause for a request. The probe runs on the page's stack and
-can't measure the other one, so in these browsers only the linear stack
-check protects such a program. Safari's engine has one stack for both.
+so that it can pause for a request. The probe can't measure that stack. The
+browser compiler therefore makes each function of such a program reserve its
+likely share of it on the linear stack as well, where the entry check counts
+it. Modules from `hew build --link=dynamic` don't, so there a deep recursion
+can still end without cleanup. Safari's engine has one stack for both.
 
 An engine can still exhaust its stack outside a check. In that case the
 guest has already unwound. The host writes `hew: failure: StackOverflow (215)`

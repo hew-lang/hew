@@ -24,7 +24,8 @@ fn status_of(path: string) -> i64 {
     if path == "/bad" { 999 } else { 200 }
 }
 
-fn serve(consume server: http.Server) fails net.NetError {
+fn serve(consume server: http.Server) -> Vec<string> fails net.NetError {
+    var notes: Vec<string> = Vec.new();
     loop {
         let req = server.accept()?;
         let path = req.path();
@@ -36,8 +37,8 @@ fn serve(consume server: http.Server) fails net.NetError {
             break;
         } else if path == "/bad" {
             match req.respond(status_of(req.path()), "x") {
-                .Ok(_) => println("bad status accepted"),
-                .Err(error) => println(f"server: {error}"),
+                .Ok(_) => notes.push("bad status accepted"),
+                .Err(error) => notes.push(f"server: {error}"),
             }
         } else if path == "/moved" {
             req.respond(200, "here", .Json)?;
@@ -47,7 +48,8 @@ fn serve(consume server: http.Server) fails net.NetError {
             req.respond(201, f"{method} {path} <{text}>", .Json)?;
         }
     }
-    println("server done");
+    notes.push("server done");
+    notes
 }
 
 fn main() fails net.NetError {
@@ -73,7 +75,9 @@ fn main() fails net.NetError {
         show("slow", client.get(f"{base}/slow", timeout: 50ms));
         // The request above may have timed out before it reached the server.
         let _ = client.get(f"{base}/end");
-        let _ = await served;
+        for note in (await served)? {
+            println(note);
+        }
     };
     show("method", client.request("BREW", f"{base}/"));
     match client.get(f"{base}/gone") {

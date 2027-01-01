@@ -564,9 +564,7 @@ def main():
             path.name: digest(path) for path in (sdk / "include").glob("*.h")
         }
         env["PATH"] = str(sdk / "bin") + os.pathsep + env.get("PATH", "")
-        expected_bins = [f"hew{suffix}"]
-        if not windows:
-            expected_bins.append("hew-live-host")
+        expected_bins = [f"hew{suffix}", f"hew-live-host{suffix}"]
         if args.experimental_live:
             expected_bins.append("hew-live-node")
         require(
@@ -583,16 +581,15 @@ def main():
             )
             receipt[label + "_version"] = version.decode().strip()
 
-        if not windows:
-            _, values, notes = run(
-                "prompt-keeps-values",
-                [hew, "eval"],
-                input=b"var total = 40\ntotal += 2\ntotal\n",
-            )
-            require(
-                values == b"42\n" and not notes,
-                "the packaged prompt does not keep values",
-            )
+        _, values, notes = run(
+            "prompt-keeps-values",
+            [hew, "eval"],
+            input=b"var total = 40\ntotal += 2\ntotal\n",
+        )
+        require(
+            values.split() == [b"42"] and not notes,
+            "the packaged prompt does not keep values",
+        )
 
         if args.experimental_live:
             receipt["experimental_live"] = check_live_sdk(

@@ -5,7 +5,8 @@
 //! resist quantum computers, and Ed25519, long proven against today's. Such a
 //! signature is valid only when both parts are. `Ed25519` alone is for
 //! exchanging signatures with systems that expect it; a large quantum computer
-//! could forge those.
+//! could forge those. NIST allows no new signatures with Ed25519 alone after
+//! 2027, and still allows checking older ones and using it beside ML-DSA-65.
 //!
 //! | Algorithm        | Standard | Secret | Public key | Signature |
 //! | ---------------- | -------- | -----: | ---------: | --------: |
@@ -59,7 +60,8 @@ pub enum Algorithm {
     /// ML-DSA-65 and Ed25519 together, `id-MLDSA65-Ed25519-SHA512` in
     /// RFC 10073. Both parts of a signature must be valid.
     MlDsa65Ed25519;
-    /// Ed25519 alone, for systems that expect it.
+    /// Ed25519 alone, for systems that expect it. NIST allows no new
+    /// signatures with it after 2027.
     Ed25519;
 }
 

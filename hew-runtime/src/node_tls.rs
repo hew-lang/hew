@@ -1,6 +1,6 @@
 //! Node TLS 1.3 for Unix sockets, TCP, QUIC and relays.
 use crate::peer_binding::{MeshIdentityMaterial, PeerAuthSnapshot};
-use rcgen::generate_simple_self_signed;
+use rcgen::{CertificateParams, KeyPair, PKCS_ML_DSA_65};
 use rustls::crypto::{aws_lc_rs, WebPkiSupportedAlgorithms};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::collections::HashSet;
@@ -53,7 +53,7 @@ impl MeshTls {
 }
 
 impl MeshTls {
-    /// Build a [`MeshTls`] from a self-signed rcgen certificate.
+    /// Build a [`MeshTls`] from a self-signed ML-DSA-65 certificate.
     ///
     /// Returns the [`MeshTls`] and the raw SPKI bytes of the leaf certificate
     /// so the peer can add them to its own `allowed_peer_spkis`.
@@ -63,17 +63,19 @@ impl MeshTls {
     /// Returns [`MeshError::Tls`] if rcgen fails to generate the certificate
     /// or if the DER walk to extract the SPKI fails.
     pub fn self_signed(subject_alt_names: Vec<String>) -> Result<(Self, Vec<u8>), MeshError> {
-        let certified_key = generate_simple_self_signed(subject_alt_names)
-            .map_err(|e| MeshError::Tls(format!("rcgen: {e}")))?;
-
-        let cert_der: CertificateDer<'static> =
-            CertificateDer::from(certified_key.cert.der().to_vec());
+        let rcgen_error = |e| MeshError::Tls(format!("rcgen: {e}"));
+        let signing_key = KeyPair::generate_for(&PKCS_ML_DSA_65).map_err(rcgen_error)?;
+        let cert_der = CertificateParams::new(subject_alt_names)
+            .and_then(|params| params.self_signed(&signing_key))
+            .map_err(rcgen_error)?
+            .der()
+            .clone();
 
         // Extract the SPKI from the DER-encoded cert so callers can pin it on
         // the peer side without parsing the full certificate.
         let spki_bytes = extract_spki_from_cert_der(cert_der.as_ref())?;
 
-        let private_key_pkcs8 = Arc::new(Zeroizing::new(certified_key.signing_key.serialize_der()));
+        let private_key_pkcs8 = Arc::new(Zeroizing::new(signing_key.serialize_der()));
 
         Ok((
             MeshTls {

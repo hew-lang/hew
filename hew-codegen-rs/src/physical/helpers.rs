@@ -346,16 +346,38 @@ pub(super) fn trap_code(kind: TrapKind) -> i32 {
 /// retarget every image's checks when the thread changes stacks. A wasm
 /// module is a single image and keeps a slot of its own.
 pub(super) fn stack_limit_slot<'ctx>(
+    ctx: &'ctx Context,
     module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
     word: inkwell::types::IntType<'ctx>,
     wasm: bool,
-) -> inkwell::values::GlobalValue<'ctx> {
+) -> CodegenResult<PointerValue<'ctx>> {
+    // A Windows DLL can import another DLL's functions but not its
+    // thread-locals. Only live generations share a runtime that way; every
+    // other Windows program contains its own.
+    let triple = module.get_triple();
+    let live = module
+        .get_global(hew_cabi::live::SYMBOL_CODE_OWNER)
+        .is_some();
+    if live && triple.as_str().to_string_lossy().contains("windows") {
+        let pointer = ctx.ptr_type(AddressSpace::default());
+        let accessor = super::c_abi::declare_c_import(
+            module,
+            hew_cabi::STACK_LIMIT_ACCESSOR,
+            pointer.fn_type(&[], false),
+            &[],
+        )?;
+        return Ok(
+            super::suspend::call_value(builder, accessor, &[], "stack.limit.slot")?
+                .into_pointer_value(),
+        );
+    }
     let name = if wasm {
         WASM_STACK_LIMIT
     } else {
         hew_cabi::STACK_LIMIT_SYMBOL
     };
-    module.get_global(name).unwrap_or_else(|| {
+    let slot = module.get_global(name).unwrap_or_else(|| {
         let slot = module.add_global(word, None, name);
         slot.set_thread_local(true);
         if wasm {
@@ -365,7 +387,8 @@ pub(super) fn stack_limit_slot<'ctx>(
             slot.set_linkage(Linkage::External);
         }
         slot
-    })
+    });
+    Ok(slot.as_pointer_value())
 }
 
 /// The wasm module's own stack-limit slot.

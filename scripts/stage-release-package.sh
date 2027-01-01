@@ -10,7 +10,8 @@
 # lib/libhew.so.<version> (lib/libhew.<version>.dylib on macOS). By default
 # (--shared-runtime auto) use this source release's library beside --native-lib.
 # A target built without one (a staticlib-only cross
-# build, Windows) ships without it and `--link=dynamic` reports that. The
+# build) ships without it and `--link=dynamic` reports that. Windows ships
+# lib/hew_native.dll and its import library for the prompt alone: the
 # `hew eval` prompt keeps values in bin/hew-live-host, which loads the shared
 # runtime, so a package with one ships the other.
 set -eu
@@ -151,6 +152,11 @@ auto)
         prefix=libhew.so.
         suffix=
         ;;
+    *-windows-msvc)
+        prefix=
+        candidate="$(dirname "$native_lib")/hew_native.dll"
+        [ ! -f "$candidate" ] || shared_runtime=$candidate
+        ;;
     *) prefix= ;;
     esac
     if [ -n "$prefix" ]; then
@@ -169,9 +175,14 @@ auto)
     ;;
 *) [ -f "$shared_runtime" ] || die "missing shared runtime: $shared_runtime" ;;
 esac
+import_library=
 if [ -n "$shared_runtime" ]; then
     case "$(basename "$shared_runtime")" in
     libhew.so.[0-9]* | libhew.[0-9]*.dylib) ;;
+    hew_native.dll)
+        import_library=$shared_runtime.lib
+        [ -f "$import_library" ] || die "missing the shared runtime's import library: $import_library"
+        ;;
     *) die "shared runtime must carry its release in its name: $shared_runtime" ;;
     esac
 fi
@@ -215,6 +226,7 @@ if [ -n "$shared_runtime" ]; then
     # `cp -L` resolves the versioned name to the library it names.
     cp -L "$shared_runtime" "$package_root/lib/$(basename "$shared_runtime")"
     chmod 755 "$package_root/lib/$(basename "$shared_runtime")"
+    [ -z "$import_library" ] || cp "$import_library" "$package_root/lib/"
     cp "$prompt_worker" "$package_root/bin/"
     chmod +x "$package_root/bin/$(basename "$prompt_worker")"
 fi

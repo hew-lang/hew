@@ -32,6 +32,44 @@ impl<E: Into<Box<dyn std::error::Error + Send + Sync>>> From<E> for StartError {
     }
 }
 
+/// While held, Ctrl-C at the terminal drops the line and not the prompt.
+struct HeldInterrupts {
+    #[cfg(unix)]
+    signals: crate::signal::RunSignals,
+    #[cfg(windows)]
+    console: crate::process::ConsoleInterrupts,
+}
+
+impl HeldInterrupts {
+    #[cfg_attr(
+        windows,
+        expect(clippy::unnecessary_wraps, reason = "only signals can refuse")
+    )]
+    fn install() -> std::result::Result<Self, String> {
+        let held = Self {
+            #[cfg(unix)]
+            signals: crate::signal::RunSignals::install_interrupt()?,
+            #[cfg(windows)]
+            console: crate::process::ConsoleInterrupts::install(),
+        };
+        // One that stopped an earlier line says nothing about this one.
+        held.arrived();
+        Ok(held)
+    }
+
+    /// Whether one arrived since this was last asked.
+    fn arrived(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.signals.take().termination().is_some()
+        }
+        #[cfg(windows)]
+        {
+            self.console.take()
+        }
+    }
+}
+
 pub(super) struct Persistent {
     frontend: LiveFrontend,
     compiler: hew_compile::Session,
@@ -60,12 +98,12 @@ impl Persistent {
         terminal: bool,
     ) -> std::result::Result<Self, StartError> {
         let target = crate::target::TargetSpec::from_requested(None)?;
-        let runtime = crate::link::find_shared_hew_lib(&target).map_err(|_| {
+        let runtime = crate::link::find_prompt_runtime(&target).map_err(|_| {
             StartError::Unavailable("its shared runtime is not installed beside the compiler")
         })?;
         let worker = std::env::current_exe()?
             .canonicalize()?
-            .with_file_name("hew-live-host");
+            .with_file_name(format!("hew-live-host{}", std::env::consts::EXE_SUFFIX));
         if !worker.is_file() {
             return Err(StartError::Unavailable(
                 "hew-live-host is not installed beside the compiler",
@@ -167,7 +205,7 @@ impl Persistent {
         let interrupts = self
             .installation
             .terminal
-            .then(crate::signal::RunSignals::install_interrupt)
+            .then(HeldInterrupts::install)
             .transpose()
             .map_err(EvalError::Message)?;
         for file in self.frontend.outdated_imports() {
@@ -190,10 +228,7 @@ impl Persistent {
             .compile(&prepared, &entry)
             .map_err(|error| EvalError::Message(error.to_string()))?;
         // The program has not started, so Ctrl-C only drops this line.
-        if interrupts
-            .as_ref()
-            .is_some_and(|guard| guard.take().termination().is_some())
-        {
+        if interrupts.as_ref().is_some_and(HeldInterrupts::arrived) {
             return Err(EvalError::Message("interrupted".into()));
         }
         let fault = self
@@ -379,12 +414,17 @@ fn linker_missing_symbols(error: &str) -> bool {
 }
 
 fn describe_end(status: Option<std::process::ExitStatus>) -> String {
-    use std::os::unix::process::ExitStatusExt;
-    match status.map(|status| (status.code(), status.signal())) {
-        Some((_, Some(libc::SIGINT))) => "interrupted".into(),
-        Some((_, signal @ Some(_))) => super::outcome::describe_runtime_failure(1, signal),
-        Some((Some(code), _)) => format!("the program exited with status {code}"),
-        _ => "the program ended".into(),
+    let Some(status) = status else {
+        return "the program ended".into();
+    };
+    if crate::process::interrupted(status) {
+        return "interrupted".into();
+    }
+    let signal = crate::process::terminating_signal(status);
+    match status.code() {
+        // A failure that Windows raised is an exit code with its top bit set.
+        Some(code) if code >= 0 => format!("the program exited with status {code}"),
+        code => super::outcome::describe_runtime_failure(code.unwrap_or(1), signal),
     }
 }
 

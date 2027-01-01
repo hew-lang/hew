@@ -513,19 +513,21 @@ fn absolute_selectors_distinguish_same_named_tests_across_roots() {
     }
     let first = format!(
         "{}::totals",
-        dir.path()
-            .join("first/cart_test.hew")
-            .canonicalize()
-            .expect("first test path")
-            .display()
+        hew_compile::display_path(
+            &dir.path()
+                .join("first/cart_test.hew")
+                .canonicalize()
+                .expect("first test path")
+        )
     );
     let second = format!(
         "{}::totals",
-        dir.path()
-            .join("second/cart_test.hew")
-            .canonicalize()
-            .expect("second test path")
-            .display()
+        hew_compile::display_path(
+            &dir.path()
+                .join("second/cart_test.hew")
+                .canonicalize()
+                .expect("second test path")
+        )
     );
     let output = run_hew_in(
         &dir.path().join("first"),

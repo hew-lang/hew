@@ -44,6 +44,10 @@ pub const WASM_SHADOW_STACK_LINK_ARGS: [&str; 3] = ["-z", "stack-size=1048576", 
 /// every image a thread runs.
 pub const STACK_LIMIT_SYMBOL: &str = "hew_stack_limit";
 
+/// Returns the address of [`STACK_LIMIT_SYMBOL`] on the calling thread, for
+/// code in another image that cannot name the thread-local.
+pub const STACK_LIMIT_ACCESSOR: &str = "hew_stack_limit_slot";
+
 /// The runtime's per-thread poll state ([`HewPoll`]) that a poll in an
 /// ordinary native Hew function reads. Defined by the runtime, shared by
 /// every image a thread runs.

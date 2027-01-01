@@ -8664,8 +8664,10 @@ default time limit.
    sleep, an I/O operation, a call to another actor, a stream or a channel;
 2. a pending one-shot timer, `mailbox(self, after: d)`, and, until Close
    (§5.9.3), an armed restart backoff (§5.4);
-3. a live task. Tasks belong to a turn or to `main`, so this follows from the
-   first rule and from `main` itself;
+3. a live task. Most tasks belong to a turn or to `main`, so this follows from
+   the first rule and from `main` itself. A generator that an actor keeps in its
+   state can hold a task after the turn that started it ended; the actor then
+   has work although none of its turns is running;
 4. a supervisor stop already requested and not yet finished, such as one
    `main` made before it returned: its children's `#[on(stop)]` hooks are
    turns still to run.
@@ -9093,7 +9095,7 @@ something says what it waits on:
 | `waiting for a reply` | the reply to a call |
 | `waiting on a stream` | a stream read or write |
 | `waiting on I/O` | a file, network or other I/O operation, or an `#[offload]` or `#[blocking_on]` call |
-| `waiting for a task` | an `await` or a scope's join |
+| `waiting for a task` | an `await` or a scope's join, or a task in a generator the actor keeps |
 | `suspended` | anything else: a `select`, a permit, a generator, a full mailbox, another actor's start or stop |
 
 A turn's wait is what the turn itself parked on; a task it started or a

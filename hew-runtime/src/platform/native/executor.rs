@@ -222,6 +222,7 @@ pub(crate) unsafe fn fault_trap_bridge(code: std::ffi::c_int, reported: bool) {
 /// runtime itself failed.
 pub(crate) fn drain_to_quiescence() -> i32 {
     let _ = crate::shutdown::finish_program();
+    crate::shutdown_signal::program_done();
     crate::scheduler::hew_runtime_cleanup_after_main();
     crate::shutdown_signal::end_as_signalled();
     0

@@ -142,6 +142,16 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 HewTypeOwnershipKind::LayoutManaged,
             )
         };
+        let release_flags = if !glue.fields.is_empty()
+            && glue.fields.iter().all(|field| {
+                field
+                    .destroy
+                    .is_none_or(|action| self.module.releases.completes_in_place(action))
+            }) {
+            hew_cabi::value::HewValueLayout::DIRECT_DROP
+        } else {
+            0
+        };
         let descriptor_ty = value_descriptor_type(self.ctx, target);
         let descriptor = runtime_abi::value_layout::RECORD.constant(
             descriptor_ty,
@@ -160,7 +170,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 ),
                 (
                     runtime_abi::value_layout::RELEASE_FLAGS,
-                    self.ctx.i8_type().const_zero().into(),
+                    self.ctx
+                        .i8_type()
+                        .const_int(u64::from(release_flags), false)
+                        .into(),
                 ),
                 (runtime_abi::value_layout::CLONE_FN, clone.into()),
                 (runtime_abi::value_layout::DROP_FN, drop.into()),

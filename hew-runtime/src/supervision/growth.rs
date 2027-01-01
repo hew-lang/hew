@@ -63,6 +63,7 @@ impl Program {
                     set,
                     start: u32::from(set),
                     backoff: (set && delays).then(|| Backoff::new(1, 1)),
+                    background: false,
                 },
             });
             let occupant = Occupant::Actor(program.id());
@@ -192,6 +193,7 @@ const SCENARIOS: &[Scenario] = &[
                 set: true,
                 start: 1,
                 backoff: None,
+                background: false,
             };
             let actor = program.id();
             let joined = program.forest.admit(ROOT, role, declared, actor, 0);

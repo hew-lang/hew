@@ -13,9 +13,9 @@ use crate::util::MutexExt;
 /// Where a thread can be held. `who` is the supervisor's address, the
 /// actor's id at [`Point::ActorEnd`], [`Point::RoleObserved`] and
 /// [`Point::TurnOver`], or the supervisor's token at
-/// [`Point::RestartDecided`], [`Point::GiveUpDecided`] and
-/// [`Point::RoleRead`], or the observer's reference at
-/// [`Point::RemoteObserved`].
+/// [`Point::RestartDecided`], [`Point::DelayArming`],
+/// [`Point::GiveUpDecided`] and [`Point::RoleRead`], or the observer's
+/// reference at [`Point::RemoteObserved`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Point {
     /// A restart of this supervisor is about to build a replacement.
@@ -38,6 +38,9 @@ pub(crate) enum Point {
     TeardownQueueing,
     /// This supervisor restarts a role, which is about to be reported.
     RestartDecided,
+    /// This supervisor's restart waits out a delay, which has yet to be put on
+    /// the wheel.
+    DelayArming,
     /// This supervisor's budget is spent, which is about to be reported.
     GiveUpDecided,
     /// A restart wait read a role of this supervisor as live and is about to ask
@@ -48,6 +51,9 @@ pub(crate) enum Point {
     /// An observation from another node found what it answers for and is about
     /// to answer.
     RemoteObserved,
+    /// A look for the program's work found no turn, and has yet to look at the
+    /// timers and trees. `who` is zero.
+    WorkSought,
     /// This actor's turn is over and its worker is about to release it.
     TurnOver,
 }

@@ -287,22 +287,37 @@ pub(crate) fn close_admission() {
 
 /// Whether the program still has work: a queued, running or suspended turn, a
 /// live task, a producer between admission and its handoff, a pending one-shot
-/// timer, an armed restart, or a supervisor stop under way, whose hooks are
-/// turns still to run. Periodic timers, idle actors and everything a
-/// `#[background]` actor does are not work.
+/// timer, an armed restart, what a supervisor tree decided and nothing has
+/// carried out yet, or a supervisor stop under way, whose hooks are turns still
+/// to run. Periodic timers, idle actors and everything a `#[background]` actor
+/// does are not work.
+///
+/// Work moves between these while they are read one at a time: a restart ends
+/// its delay and becomes a turn. So a look that found nothing holds only if
+/// nothing moved meanwhile. What moved raises an edge as it comes to rest.
 pub(crate) fn work_remains() -> bool {
     let stopping = crate::lifetime::local_handles::current_supervisor_teardowns_in_flight;
     // Sample scheduler idleness on both sides of the reactor probe. A
     // readiness delivery can remove its registration and enqueue a resume
     // between observations; the second scheduler sample closes that window.
-    let any =
+    let any = || {
         !(scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle())
-            || crate::timer_periodic::has_pending_one_shots()
+            || {
+                #[cfg(test)]
+                crate::supervisor::order_hooks::hit(
+                    crate::supervisor::order_hooks::Point::WorkSought,
+                    0,
+                );
+                crate::timer_periodic::has_pending_one_shots()
+            }
             || crate::exit_status::has_armed_restarts()
-            || stopping();
-    any && (!crate::actor_names::has_background()
-        || stopping()
-        || crate::program_end::foreground_work_remains())
+            || crate::supervisor::orders_under_way(false)
+            || stopping()
+    };
+    scan_finds(any)
+        && (!crate::actor_names::has_background()
+            || stopping()
+            || crate::program_end::foreground_work_remains())
 }
 
 /// Library threads that deliver to the program's actors.
@@ -334,8 +349,9 @@ impl Drop for HostSource {
 /// Whether something outside the program's own turns and timers could still
 /// wake its work: an I/O wait, a library thread that delivers to actors, a
 /// blocking-pool job, a signal subscription, a child
-/// process's exit or a distributed node, an admitted producer or an armed
-/// supervisor restart.
+/// process's exit or a distributed node, an admitted producer, an armed
+/// supervisor restart, or what a supervisor tree decided and has yet to have
+/// carried out.
 pub(crate) fn host_can_wake() -> bool {
     reactor::has_waiters()
         || HOST_SOURCES.load(Ordering::Acquire) != 0
@@ -343,6 +359,7 @@ pub(crate) fn host_can_wake() -> bool {
         || crate::shutdown_signal::has_subscribers()
         || crate::program_end::awaits_external_request()
         || !external_work_is_idle()
+        || crate::supervisor::orders_under_way(false)
         || crate::exit_status::has_waking_armed_restarts()
         || child_exit_awaited()
         || rt_default().is_some_and(|runtime| runtime.node.is_active())
@@ -371,20 +388,22 @@ fn child_exit_awaited() -> bool {
 /// turn, so a scan that found nothing holds only if none of that happened
 /// while it looked.
 pub(crate) fn can_progress() -> bool {
-    scan_finds_progress(has_wake_source)
+    scan_finds(has_wake_source)
 }
 
-fn scan_finds_progress(has_wake_source: impl Fn() -> bool) -> bool {
+/// Whether `look` finds something, or may have missed what moved meanwhile.
+fn scan_finds(look: impl Fn() -> bool) -> bool {
     let moves = || {
         (
             turns_moved(),
             crate::activation::STACKS_PARKED.load(Ordering::Acquire),
+            crate::supervisor::orders_issued(false),
         )
     };
     let opening = moves();
     // The sources are read after the opening count.
     fence(Ordering::Acquire);
-    has_wake_source()
+    look()
         || crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
         || moves() != opening
 }
@@ -890,8 +909,8 @@ mod tests {
     fn a_turn_that_waits_again_during_the_scan_is_progress() {
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
-        assert!(!scan_finds_progress(|| false));
-        assert!(scan_finds_progress(|| {
+        assert!(!scan_finds(|| false));
+        assert!(scan_finds(|| {
             let signal = crate::turn_poll::test_wait_signal();
             let waited_on = std::sync::Arc::clone(&signal);
             let turn = crate::fiber::run_turn(move || {

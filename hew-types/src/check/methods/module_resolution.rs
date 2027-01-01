@@ -336,19 +336,12 @@ impl Checker {
         if !self.module_binding_in_current_file(Ident::new(module_short)) {
             return None;
         }
-        let resolved_module = self
-            .module_import_bindings
-            .get(&(
-                self.current_module.clone(),
-                self.current_module_idx,
-                module_short.to_string(),
-            ))
-            .map(String::as_str)?;
-        let exports = self.module_type_exports.get(resolved_module)?;
+        let resolved_module = self.canonical_module_import_owner(Ident::new(module_short));
+        let exports = self.module_type_exports.get(&resolved_module)?;
         if !exports.contains(type_name) {
             return None;
         }
-        let module = self.defs.module_for_path(resolved_module)?;
+        let module = self.defs.module_for_path(&resolved_module)?;
         self.nominal_in_module(module, Ident::new(type_name))
     }
 
@@ -362,12 +355,8 @@ impl Checker {
         if !self.module_binding_in_current_file(Ident::new(module_short)) {
             return None;
         }
-        let owner = self.module_import_bindings.get(&(
-            self.current_module.clone(),
-            self.current_module_idx,
-            module_short.to_string(),
-        ))?;
-        self.module_type_exports.get(owner)
+        let owner = self.canonical_module_import_owner(Ident::new(module_short));
+        self.module_type_exports.get(&owner)
     }
 
     /// Resolve a supervisor child through the declaration scope of its actor type.

@@ -974,21 +974,21 @@ pub unsafe extern "C" fn hew_async_http_request_body(
     }
 }
 
-/// Take a finished read's body, or `Some(None)` with this actor's HTTP error
-/// set. `None` when the read was cancelled.
+/// Take a finished read's body, or `Err` with this actor's HTTP error set.
+/// `None` when the read was cancelled.
 ///
 /// # Safety
 ///
 /// `operation` is a live body read.
-pub(super) unsafe fn take_body(operation: *const HewAsyncIo) -> Option<Option<Vec<u8>>> {
+pub(super) unsafe fn take_body(operation: *const HewAsyncIo) -> Option<Result<Vec<u8>, ()>> {
     crate::http::client::clear_http_last_error();
     // SAFETY: the caller owns the matching operation.
     let Some(answer) = (unsafe { take_library_result::<ReadBody>(operation) }) else {
         // SAFETY: as above.
-        return unsafe { record_failure(operation, "http.request.body") }.map(|_| None);
+        return unsafe { record_failure(operation, "http.request.body") }.map(|_| Err(()));
     };
     match answer {
-        ReadBody::Complete(inner) => return Some(Some(std::mem::take(&mut *inner.read()))),
+        ReadBody::Complete(inner) => return Some(Ok(std::mem::take(&mut *inner.read()))),
         ReadBody::TimedOut => crate::http::client::set_http_last_error_classified(
             crate::http::client::HTTP_ERR_TIMED_OUT,
             0,
@@ -997,7 +997,7 @@ pub(super) unsafe fn take_body(operation: *const HewAsyncIo) -> Option<Option<Ve
         ),
         ReadBody::Failed(detail) => crate::http::client::set_http_last_error(detail),
     }
-    Some(None)
+    Some(Err(()))
 }
 
 /// Send a whole HTTP response and wait until the client's connection has taken

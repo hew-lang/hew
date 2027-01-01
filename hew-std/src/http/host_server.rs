@@ -333,16 +333,16 @@ pub unsafe extern "C" fn hew_async_http_request_body(
     }
 }
 
-/// Take a finished read's body, or `Some(None)` with this actor's HTTP error
-/// set. `None` when the read was cancelled.
-pub(super) unsafe fn take_body(operation: *const HewAsyncIo) -> Option<Option<Vec<u8>>> {
+/// Take a finished read's body, or `Err` with this actor's HTTP error set.
+/// `None` when the read was cancelled.
+pub(super) unsafe fn take_body(operation: *const HewAsyncIo) -> Option<Result<Vec<u8>, ()>> {
     clear_http_last_error();
     // SAFETY: the caller owns the matching operation.
     unsafe {
         let Some(read) = take_library_result::<Result<Vec<u8>, String>>(operation) else {
-            return record_failure(operation, "http.request.body").map(|_| None);
+            return record_failure(operation, "http.request.body").map(|_| Err(()));
         };
-        Some(read.map_err(set_http_last_error).ok())
+        Some(read.map_err(set_http_last_error))
     }
 }
 

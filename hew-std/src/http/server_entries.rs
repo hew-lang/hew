@@ -396,9 +396,9 @@ pub unsafe extern "C" fn hew_async_http_take_body(
             return 0;
         };
         match body.map(|body| string_from_utf8(&body)) {
-            Some(Ok(text)) => *out = text,
-            Some(Err(_)) => set_http_last_error("http.request.body: body is not valid UTF-8"),
-            None => {}
+            Ok(Ok(text)) => *out = text,
+            Ok(Err(_)) => set_http_last_error("http.request.body: body is not valid UTF-8"),
+            Err(()) => {}
         }
     }
     1
@@ -417,10 +417,11 @@ pub unsafe extern "C" fn hew_async_http_take_body_bytes(
 ) -> i32 {
     // SAFETY: the caller owns the matching operation and its output storage.
     unsafe {
-        let body = take_body(operation);
-        out.write(bytes_of(
-            body.as_ref().and_then(Option::as_deref).unwrap_or_default(),
-        ));
-        i32::from(body.is_some())
+        let Some(body) = take_body(operation) else {
+            out.write(bytes_of(&[]));
+            return 0;
+        };
+        out.write(bytes_of(&body.unwrap_or_default()));
     }
+    1
 }

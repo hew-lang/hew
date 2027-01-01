@@ -143,7 +143,13 @@ def submission_exports() -> dict[str, str]:
 
     def arms(function: str) -> dict[str, str]:
         body = source.split(f"fn {function}(self)", 1)[1].split("\n    }\n", 1)[0]
-        return dict(re.findall(r'Self::(\w+) => "(\w+)"', body))
+        return {
+            operation: symbol
+            for pattern, symbol in re.findall(
+                r'((?:Self::\w+\s*\|?\s*)+)=> \{?\s*"(\w+)"', body
+            )
+            for operation in re.findall(r"Self::(\w+)", pattern)
+        }
 
     symbols, submissions = arms("c_symbol"), arms("submit_symbol")
     return {symbols[operation]: submissions[operation] for operation in symbols}

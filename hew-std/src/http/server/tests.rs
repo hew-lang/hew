@@ -898,7 +898,7 @@ fn a_response_whose_client_left_is_over() {
     let mut client = server.connect();
     client.write_all(GET).unwrap();
     let request = server.accept();
-    let respond = request.start_respond(200, "", &large_body());
+    let respond = request.start_respond(200, "", large_body());
     drop(client);
     take_respond(&respond).unwrap();
 }

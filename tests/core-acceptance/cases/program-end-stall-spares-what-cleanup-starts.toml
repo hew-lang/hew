@@ -4,7 +4,7 @@ intent = "Work that main's cleanup starts after a stall cancels main is not part
 source = "cases/program-end-stall-spares-what-cleanup-starts.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "saving\nsaved\n"

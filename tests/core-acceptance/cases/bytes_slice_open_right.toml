@@ -5,7 +5,7 @@ source = "../vertical-slice/accept/bytes_slice_open_right.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 workers = [4]
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "cdef\n"

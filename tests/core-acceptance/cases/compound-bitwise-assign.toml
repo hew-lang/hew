@@ -1,0 +1,11 @@
+[[case]]
+id = "compound-bitwise-assign"
+intent = "The compound bitwise and shift assignments update their variable."
+source = "cases/compound-bitwise-assign.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "and_assign: 10\nor_assign: 26\nxor_assign: 25\nshl_assign: 100\nshr_assign: 50\n"
+exit = 0

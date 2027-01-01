@@ -4,7 +4,7 @@ intent = "A new reader owns the unopened request and a partial transfer moves th
 source = "cases/actor-stream-transfer.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

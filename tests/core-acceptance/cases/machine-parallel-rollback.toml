@@ -4,7 +4,7 @@ intent = "A fault in the last regional entry discards staged regions and owning 
 source = "cases/machine-parallel-rollback.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "rollback:ORIGINAL:0\n"

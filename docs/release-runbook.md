@@ -11,15 +11,15 @@ validate ─► build ─────────────► package and pro
 ```
 
 1. **validate** checks that the tag points at the run's commit and that
-   `scripts/release-identity.sh` agrees (Cargo.toml, `hew-sandbox-vm`,
-   `hew-wasm-host`, `hew-browser-compiler`, `docs/syntax-data.json` and
+   `scripts/release-identity.sh` agrees (Cargo.toml, `hew-wasm-host`,
+   `hew-browser-compiler`, `docs/syntax-data.json` and
    `docs/releases/<tag>.md`), then runs `make release-checks` (dependency policy,
    notices, installer ordering).
 2. **build** produces, in parallel: the portable WASI libraries, the
    cross-built FreeBSD and Windows libraries, the five current platform archives
    (Linux x86_64/aarch64, macOS arm64 signed and notarized, Windows
-   x86_64, FreeBSD x86_64), and the four npm tarballs
-   (`@hew-lang/wasm` from `hew-wasm`, `@hew-lang/sandbox-vm`,
+   x86_64, FreeBSD x86_64), and the three npm tarballs
+   (`@hew-lang/wasm` from `hew-wasm`,
    `@hew-lang/wasm-host` and `@hew-lang/browser-compiler`). The browser compiler
    ships the `hew_runtime.wasm` from the portable WASI libraries, and the npm
    smoke test compiles and runs an actor with it.
@@ -82,7 +82,7 @@ Release artefacts on the GitHub Release:
   [the portable file list](../scripts/wasi-sdk-files.txt). Distribute the
   complete directory with each SDK. A native-only job that allows a missing
   WASI producer may omit the entire directory. The Linux live SDK requires it.
-- `hew-lang-wasm-<version>.tgz`, `hew-lang-sandbox-vm-<version>.tgz`,
+- `hew-lang-wasm-<version>.tgz`,
   `hew-lang-wasm-host-<version>.tgz` and `hew-lang-browser-compiler-<version>.tgz`:
   the exact npm tarballs published to both registries
 - `hew-v<version>-reference-docs.tar.gz`: generated language guides and API
@@ -113,7 +113,7 @@ Repository secrets: `APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD`,
 `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` (macOS signing
 and notarization), `HOMEBREW_TAP_TOKEN` (actions:write on
 `hew-lang/homebrew-hew`).
-npm needs no token: `@hew-lang/wasm`, `@hew-lang/sandbox-vm`,
+npm needs no token: `@hew-lang/wasm`,
 `@hew-lang/wasm-host` and `@hew-lang/browser-compiler` each trust publisher
 `hew-lang/hew`, workflow file `release.yml`, environment `release`. Until that binding names `release.yml`,
 `publish-npm` fails authentication; re-point the trust (`npm trust revoke`,
@@ -185,12 +185,12 @@ without restarting successful suites. Review the platform backlog before a minor
 release.
 
 For the 0.6 series, standalone WASI and non-browser WebAssembly builds are
-non-gating. Keep the compiler/VM checks necessary for browser development and
-actual browser sandbox execution. Matching unsupported cases are not parity.
+non-gating. Keep the checks necessary for browser development and
+execution in a browser. Matching unsupported cases are not parity.
 Optional target or harness work must not displace the native Linux outcome.
 
 The producer preserves failures as failed jobs. Patch publication requires both
-Linux archives and the browser compiler/VM products. Missing optional platform
+Linux archives and the browser products. Missing optional platform
 or channel outputs are recorded as unavailable and require no deferral input.
 The optional `deferrals` dispatch input accepts JSON notes, for example:
 
@@ -424,8 +424,8 @@ for `stable` symbols, and compare `WIRE_VERSION` in
 > release record.
 
 ```bash
-# Bump the workspace version, every tracked Cargo lockfile, hew-sandbox-vm
-# metadata/tests, hew-wasm-host and hew-browser-compiler metadata,
+# Bump the workspace version, every tracked Cargo lockfile,
+# hew-wasm-host and hew-browser-compiler metadata,
 # THIRD-PARTY-LICENSES, docs/syntax-data.json and generated editor/baseline
 # files together (leave CARGO_BUILD_TARGET unset so xtask-tool builds for
 # the host target).
@@ -457,7 +457,7 @@ git commit -m "chore(release): prepare ${release_tag}"
 ```
 
 `scripts/release-identity.sh` prints the tag only when Cargo.toml,
-`hew-sandbox-vm/package.json`, `hew-wasm-host/package.json`,
+`hew-wasm-host/package.json`,
 `hew-browser-compiler/package.json`, `docs/syntax-data.json` and
 `docs/releases/<tag>.md` agree, and, for a final release, `BREAKING.md` has
 its `## Hew X.Y.Z` section and no `## Unreleased` section.
@@ -863,7 +863,6 @@ cause keyword-highlighting gaps that are invisible from this repo's CI.
 | Rust workspace tests                  | ci.yml + release-gate.yml                                               | Yes                                                       |
 | Codegen E2E (native)                  | ci.yml + release-gate.yml                                               | Yes                                                       |
 | Codegen E2E (WASM)                    | ci.yml + release-gate.yml                                               | Browser-required scope in 0.6; standalone advisory        |
-| Native↔sandbox-VM parity              | ci.yml (Linux, `make sandbox-parity`)                                   | Yes for PRs                                               |
 | Smoke test (compile+run)              | release.yml (packaged SDKs) + release-gate.yml (FreeBSD aarch64)        | Yes                                                       |
 | Release-library consumer link+run     | release.yml (every lane)                                                | Yes                                                       |
 | Packaged archive smoke (Linux/macOS)  | release.yml (Unix matrix)                                               | Linux required; macOS follows platform policy             |
@@ -937,9 +936,6 @@ that missing evidence or establish safety sign-off.
 - **Windows codegen**: `release.yml` provisions LLVM, builds the release
   compiler and `hew.lib`, and executes a Rust-staticlib consumer through
   `hew build --link-lib`, both on the release branch and on the tag.
-- **Release-gate sandbox parity**: native↔sandbox-VM parity is enforced per PR
-  on Linux by `ci.yml` with `make sandbox-parity`, and by its complete run on
-  the release commit. No other platform runs that Node/npm-backed harness.
 - **linux-aarch64**: The pre-tag release gate builds and tests on a native
   Ubuntu 24.04 arm runner; the tag workflow additionally runs packaged-archive
   and clean-room smoke checks.

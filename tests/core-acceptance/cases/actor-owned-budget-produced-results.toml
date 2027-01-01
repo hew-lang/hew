@@ -3,7 +3,7 @@ id = "actor-owned-budget-produced-results"
 intent = "A bounded actor charges interceptor metadata, codec documents and split, joined and repeated text, including an extern result, and a refused result traps only that actor."
 source = "cases/actor-owned-budget-produced-results.hew"
 suites = ["acceptance", "safety"]
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 timeout_seconds = 30
 
 [case.env]

@@ -4,7 +4,7 @@ intent = "Cancelling a decoder computing a custom hash drains the callback befor
 source = "cases/wire-callback-cancel.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo,seed=0"
 workers = [1]
 

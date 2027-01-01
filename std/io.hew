@@ -192,7 +192,7 @@ impl Display for WatchError {
         match self {
             WatchError.NotOpen => "NotOpen: the number is not an open descriptor",
             WatchError.Unsupported => "Unsupported: this descriptor or direction cannot be watched",
-            WatchError.System(detail) => detail,
+            WatchError.System(detail) => f"System: {detail}",
         }
     }
 }

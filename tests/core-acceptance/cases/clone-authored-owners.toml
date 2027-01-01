@@ -4,7 +4,7 @@ intent = "A type's own Clone runs for every copy of it, in every container, what
 source = "cases/clone-authored-owners.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

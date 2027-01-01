@@ -4,7 +4,7 @@ intent = "An indexed element that is only read costs no copy, and a program cann
 source = "cases/element-read-lends.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.env]
 HEW_OBSERVE = "hot"

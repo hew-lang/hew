@@ -22,5 +22,5 @@ chunked` bodies within the response byte budget, preserving earlier
   `chunked` declarations across multiple `Transfer-Encoding` header lines.
 - **Runtime regex FFI consistency and table guard.** `hew_regex_find_all`
   returns a non-null empty `HewVec` for a null handle (matching
-  `hew_regex_capture_*` and the sandbox VM), and `hew_regex_compile` enforces
+  `hew_regex_capture_*`), and `hew_regex_compile` enforces
   `search_tables_fit`.

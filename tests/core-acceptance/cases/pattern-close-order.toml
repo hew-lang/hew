@@ -4,7 +4,7 @@ intent = "A bound part closes with its name, an unbound tuple or record part wit
 source = "cases/pattern-close-order.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

@@ -4,7 +4,7 @@ intent = "A child fault interrupts a scope body waiting for Close and preserves 
 source = "cases/program-end-scope-fault-cancels-observer.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = ""
 
 [case.expected]

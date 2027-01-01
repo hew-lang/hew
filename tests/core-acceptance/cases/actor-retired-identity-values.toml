@@ -2,7 +2,7 @@
 id = "actor-retired-identity-values"
 intent = "Retained self results, captures and collection copies preserve terminal actor identity and immediate DOWN after actor allocation cleanup."
 source = "cases/actor-retired-identity-values.hew"
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 workers = [1]

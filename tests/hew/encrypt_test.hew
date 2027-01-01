@@ -70,7 +70,7 @@ fn test_open_tampered_ciphertext_returns_err_and_survives() {
 fn test_seal_rejects_a_short_key() {
     match encrypt.seal("too-short".to_bytes(), "hew") {
         .Ok(ciphertext) => panic(f"expected a short key to be rejected, got {ciphertext.len()} bytes"),
-        .Err(err) => assert(to_string(err) == "encrypt key must be 32 bytes"),
+        .Err(err) => assert(to_string(err) == "InvalidKey: the key must be 32 bytes"),
     }
 }
 
@@ -78,7 +78,7 @@ fn test_seal_rejects_a_short_key() {
 fn test_seal_rejects_an_empty_key() {
     match encrypt.seal("".to_bytes(), "hew") {
         .Ok(ciphertext) => panic(f"expected an empty key to be rejected, got {ciphertext.len()} bytes"),
-        .Err(err) => assert(to_string(err) == "encrypt key must be 32 bytes"),
+        .Err(err) => assert(to_string(err) == "InvalidKey: the key must be 32 bytes"),
     }
 }
 
@@ -87,7 +87,7 @@ fn test_seal_rejects_an_oversized_key() {
     let long_key = "an oversized key of forty-eight ascii bytes!!!!!".to_bytes();
     match encrypt.seal(long_key, "hew") {
         .Ok(ciphertext) => panic(f"expected a 48-byte key to be rejected, got {ciphertext.len()} bytes"),
-        .Err(err) => assert(to_string(err) == "encrypt key must be 32 bytes"),
+        .Err(err) => assert(to_string(err) == "InvalidKey: the key must be 32 bytes"),
     }
 }
 
@@ -136,12 +136,12 @@ fn test_seal_status_does_not_leak_into_the_next_seal() {
 fn test_seal_returns_err_for_a_short_key() {
     match encrypt.seal("short".to_bytes(), "hew") {
         .Ok(_) => panic("short key unexpectedly succeeded"),
-        .Err(error) => assert(to_string(error) == "encrypt key must be 32 bytes"),
+        .Err(error) => assert(to_string(error) == "InvalidKey: the key must be 32 bytes"),
     }
 }
 
 #[test]
 fn test_crypto_error_display_formats_each_variant() {
-    assert(to_string(CryptoError.InvalidKey) == "encrypt key must be 32 bytes");
-    assert(to_string(CryptoError.AuthFailed) == "encrypt authentication failed");
+    assert(to_string(CryptoError.InvalidKey) == "InvalidKey: the key must be 32 bytes");
+    assert(to_string(CryptoError.AuthFailed) == "AuthFailed: the ciphertext does not authenticate under this key");
 }

@@ -44,7 +44,7 @@ fn test_parse_empty_string_is_an_empty_table() {
 #[test]
 fn test_parse_error_display_prints_the_carried_detail() {
     let err = ParseError.Invalid("unexpected token");
-    assert(to_string(err) == "unexpected token");
+    assert(to_string(err) == "Invalid: unexpected token");
 }
 
 // ── get_field: absence versus wrong kind ──────────────────────────────

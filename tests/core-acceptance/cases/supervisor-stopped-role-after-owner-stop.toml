@@ -4,7 +4,7 @@ intent = "A stored child role observes its exact incarnation's cleanup after the
 source = "cases/supervisor-stopped-role-after-owner-stop.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo,seed=0"
 
 [case.expected]

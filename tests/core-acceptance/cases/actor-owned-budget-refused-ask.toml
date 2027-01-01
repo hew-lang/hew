@@ -4,7 +4,7 @@ intent = "Refused asks and mailbox submissions to a stopped actor preserve the s
 source = "cases/actor-owned-budget-refused-ask.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [1, 2]
 
 [case.expected]

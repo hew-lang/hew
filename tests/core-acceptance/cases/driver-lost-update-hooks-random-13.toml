@@ -1,10 +1,10 @@
 [[case]]
 id = "driver-lost-update-hooks-random-13"
-intent = "Non-suspending init and start hooks preserve the deterministic driver's native/VM deposit interleaving for seed 13; hook presence alone must not add scheduler choices."
+intent = "Non-suspending init and start hooks preserve the deterministic driver's deposit interleaving for seed 13; hook presence alone must not add scheduler choices."
 source = "cases/driver-lost-update-hooks.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["driver", "wasi", "vm"]
+engines = ["driver", "wasi"]
 deterministic = "schedule=random,seed=13"
 
 [case.expected]

@@ -1243,3 +1243,25 @@ async fn check_rename_leaves_no_uses(
     let edit = rename(&main_uri, main, "size").await.unwrap().unwrap();
     assert_eq!(edit.changes.unwrap().len(), 2);
 }
+
+#[test]
+fn an_unnamed_field_is_defined_where_its_type_stands() {
+    let source = "type Span(i64, string);\nfn main() { let s = Span(1, \"a\"); println(s.1); }\n";
+    let doc = make_typed_doc(source);
+    let uri = make_test_uri("/unnamed-field.hew");
+    let offset = source.find("s.1").unwrap() + 2;
+    let range =
+        super::super::navigation::identity_definition_location(&uri, &doc, offset, &DashMap::new())
+            .expect("a position resolves to its declaration")
+            .range;
+    let declared = source.find("string").unwrap();
+    assert_eq!(
+        range,
+        offset_range_to_lsp(
+            source,
+            &doc.line_offsets,
+            declared,
+            declared + "string".len()
+        )
+    );
+}

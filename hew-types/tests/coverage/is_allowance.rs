@@ -601,69 +601,14 @@ fn main() {
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
 }
 
-// ---------------------------------------------------------------------------
-// `is TypeName` (type-pattern form)
-//
-// Admission is actor handles only, and `resolve_is_type_pattern`
-// always resolves a `TypeName` RHS to the bare `TypeDef` name with no
-// generic arguments — every admitted actor value is an actor handle (its
-// `Named` carrier tags the `ActorHandle` builtin), so an LHS handle can
-// never structurally equal that bare, non-handle pattern (the `Worker`
-// handle vs. bare `Worker`). The static-tautology branch
-// (`HirLiteral::Bool(true)`, the `RedundantIs` warning, and the
-// "type patterns currently require an identifier operand" guard, which only
-// fires alongside the tautology) has no reachable positive control left; see
-// the module doc comment. Only the still-reachable rejection and mismatch
-// paths are tested here.
-// ---------------------------------------------------------------------------
-
 #[test]
-fn is_type_pattern_with_distinct_types_emits_no_redundant_is_warning() {
-    // `self is Worker` inside a `Worker` receive fn: `self: Worker`
-    // never equals the bare `Worker` type pattern, so the checker reports the
-    // Mismatch this test's name promises, not the static-tautology warning.
-    let output = common::typecheck_isolated(
-        r"actor Worker {
-    let _id: i64;
-    receive fn ping() -> bool {
-        self is Worker
+fn is_compares_values_and_never_names_a_type() {
+    for operand in ["Worker", "i64"] {
+        let output = common::typecheck_isolated(&format!(
+            "actor Worker {{ receive fn ping() {{}} }}\nfn main() {{ let w = spawn Worker; let _eq = w is {operand}; }}\n"
+        ));
+        assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
     }
-}
-
-fn main() {}
-",
-    );
-    let redundant = common::warnings_of_kind(&output, &TypeErrorKind::RedundantIs);
-    assert!(
-        redundant.is_empty(),
-        "expected no RedundantIs warning when types differ, got: {:#?}",
-        output.warnings,
-    );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::Mismatch { .. })),
-        "expected a Mismatch between the `Worker` handle and the bare `Worker` pattern, got: {:#?}",
-        output.errors,
-    );
-}
-
-#[test]
-fn is_type_pattern_value_type_lhs_emits_e_is_value_type() {
-    // Regression coverage for the type-pattern path of E_IS_VALUE_TYPE:
-    // `a is i64` where `a: i64` must reject the LHS as a value type. The
-    // identity-allowance rule is the same in the type-pattern branch as
-    // in the value-pattern branch; without this test the type-pattern
-    // path could regress to silently admitting scalar receivers.
-    assert_has_e_is_value_type(
-        r"
-            fn main() {
-                let a: i64 = 1;
-                let _eq: bool = a is i64;
-            }
-        ",
-    );
 }
 
 // ---------------------------------------------------------------------------

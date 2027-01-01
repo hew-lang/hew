@@ -4,7 +4,7 @@ intent = "math.min, math.max and math.abs choose their operation from each insta
 source = "cases/math-generic-num.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """-2 3 7

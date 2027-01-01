@@ -682,12 +682,6 @@ pub struct TypeCheckOutput {
     /// synthesize a concrete structural instance that no source expression
     /// spelled. It never carries an alternate `Send`, `Hash`, or `Eq` verdict.
     pub type_fact_context: TypeFactContext,
-    /// RHS spans of accepted `lhs is TypeName` type patterns.
-    ///
-    /// The parser still represents the RHS as an identifier expression; this
-    /// checker-owned table tells downstream tooling/lowering not to resolve that
-    /// identifier through the value namespace.
-    pub is_type_patterns: HashMap<SpanKey, Ty>,
     pub method_call_receiver_kinds: HashMap<SpanKey, MethodCallReceiverKind>,
     /// Affine `close` calls that discharge the receiver's release obligation
     /// without making its closed handle bits unreadable.
@@ -3423,6 +3417,15 @@ pub struct TypeDef {
     pub is_indirect: bool,
 }
 
+impl TypeDef {
+    /// Whether this is a `type Span(i64, i64);` record, whose fields are
+    /// called `0`, `1`, … in declaration order.
+    #[must_use]
+    pub fn has_unnamed_fields(&self) -> bool {
+        self.kind == TypeDefKind::Record && self.field_order.first().is_some_and(|name| name == "0")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TypeAliasDef {
     pub declaration: crate::DefId,
@@ -4056,6 +4059,8 @@ pub struct Checker {
     pub(super) expr_types: HashMap<SpanKey, Ty>,
     pub(super) binding_types: HashMap<TypeBindingId, (Ty, Option<String>)>,
     pub(super) annotation_types: HashMap<SpanKey, (Ty, Option<String>)>,
+    /// Annotations written as the return type of a function or function type.
+    pub(super) return_annotations: HashSet<SpanKey>,
     pub(super) interpolation_display_types: HashMap<SpanKey, Ty>,
     pub(super) unrendered_assertion_operands: HashSet<SpanKey>,
     /// Declaration instances already proven to render under `:?`, so each
@@ -4158,7 +4163,6 @@ pub struct Checker {
     pub(super) borrowed_element_index_reads: HashSet<SpanKey>,
     /// See [`TypeCheckOutput::borrowed_element_option_reads`].
     pub(super) borrowed_element_option_reads: HashSet<SpanKey>,
-    pub(super) is_type_patterns: HashMap<SpanKey, Ty>,
     pub(super) expr_type_source_modules: HashMap<SpanKey, Option<String>>,
     pub(super) method_call_receiver_kinds: HashMap<SpanKey, MethodCallReceiverKind>,
     pub(super) method_call_discharges_receiver: HashSet<SpanKey>,
@@ -4954,7 +4958,6 @@ pub struct Checker {
     /// Independent of [`Self::pointer_width`]: `wasm_target` governs only
     /// wasm32 capability gates, not the width of `isize`/`usize`.
     pub(super) wasm_target: bool,
-    pub(super) sandbox_target: bool,
     /// Language pointer width governing `isize` and `usize`.
     pub(super) pointer_width: crate::PointerWidth,
     /// Whether the program under check is a synthetic `hew eval` REPL fragment.
@@ -5242,6 +5245,7 @@ impl Checker {
             expr_types: HashMap::default(),
             binding_types: HashMap::default(),
             annotation_types: HashMap::default(),
+            return_annotations: HashSet::default(),
             interpolation_display_types: HashMap::default(),
             unrendered_assertion_operands: HashSet::default(),
             structurally_rendered: HashSet::default(),
@@ -5276,7 +5280,6 @@ impl Checker {
             for_loop_plans: HashMap::default(),
             borrowed_element_index_reads: HashSet::default(),
             borrowed_element_option_reads: HashSet::default(),
-            is_type_patterns: HashMap::default(),
             expr_type_source_modules: HashMap::default(),
             method_call_receiver_kinds: HashMap::default(),
             method_call_discharges_receiver: HashSet::default(),
@@ -5522,7 +5525,6 @@ impl Checker {
             impl_alias_scopes: Vec::new(),
             current_trait_for_self_projection: None,
             wasm_target: false,
-            sandbox_target: false,
             pointer_width: crate::PointerWidth::Bits64,
             repl_fragment: false,
             is_stdlib_source: false,
@@ -5568,11 +5570,6 @@ impl Checker {
             lint_sources: super::LintSources::new(),
             import_type_name_aliases: HashMap::default(),
         }
-    }
-
-    /// Refuse distributed operations before generating interpreter bytecode.
-    pub fn enable_sandbox_target(&mut self) {
-        self.sandbox_target = true;
     }
 
     /// Enable WASM32 capability gates (validation errors and warnings).
@@ -5621,7 +5618,7 @@ impl Checker {
     /// Derived from the compilation session's target rather than host
     /// `cfg!(target_pointer_width)` or `wasm_target`, keeping `isize`/`usize`
     /// classification, literal-fit ranges, and constant evaluation consistent
-    /// across cross-compilation and the 64-bit browser VM.
+    /// across cross-compilation.
     #[must_use]
     pub(super) fn pointer_width(&self) -> u8 {
         self.pointer_width.bits()

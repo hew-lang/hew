@@ -601,5 +601,3 @@ a form is not evidence of executable support.
 Machine normalization precedes body checking and HIR. Generated state and
 report declarations use the same checked type, call, ownership SIR, physical
 MIR and native backend contracts as source-written enums and methods.
-Sandbox execution remains a separate parity goal requiring successful
-compilation and execution of the same behaviour.

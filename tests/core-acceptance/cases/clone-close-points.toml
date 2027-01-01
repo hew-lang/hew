@@ -4,7 +4,7 @@ intent = "A copy of a value holding an Rc stays a holder until its scope ends, o
 source = "cases/clone-close-points.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

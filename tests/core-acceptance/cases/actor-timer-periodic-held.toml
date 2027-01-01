@@ -4,7 +4,7 @@ intent = "A full mailbox holds one periodic tick across three deadlines and pres
 source = "cases/actor-timer-periodic-held.hew"
 suites = ["acceptance"]
 timeout_seconds = 10
-engines = ["driver", "wasi", "vm"]
+engines = ["driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

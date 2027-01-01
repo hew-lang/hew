@@ -4,7 +4,7 @@ intent = "A long chain of generic calls over nested types runs, and only types t
 source = "cases/generic-call-chain-finite-types.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 exit = 0

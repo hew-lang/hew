@@ -377,7 +377,7 @@ for o in "${OBJECTS[@]:1}"; do OBJ_ARGS+=(-object "$o"); done
 
 # Report only the runtime/stdlib source (drop the compiler crates, deps, std).
 # Vendored crates are third-party code, like the registry's.
-IGNORE='(/\.cargo/|/rustc/|/usr/|registry|^vendor/|/vendor/|/tests/|hew-cli/|hew-types/|hew-hir/|hew-mir/|hew-codegen-rs/|hew-parser/|hew-lexer/|hew-compile/|hew-analysis/|hew-lsp/|hew-observe/|hew-wasm|hew-sandbox|hew-pkg/|xtask/|hew-testutil/|hew-capability-gen/)'
+IGNORE='(/\.cargo/|/rustc/|/usr/|registry|^vendor/|/vendor/|/tests/|hew-cli/|hew-types/|hew-hir/|hew-mir/|hew-codegen-rs/|hew-parser/|hew-lexer/|hew-compile/|hew-analysis/|hew-lsp/|hew-observe/|hew-wasm|hew-pkg/|xtask/|hew-testutil/|hew-capability-gen/)'
 
 report() {
     "$LLVM_COV" report "${OBJECTS[0]}" "${OBJ_ARGS[@]}" \

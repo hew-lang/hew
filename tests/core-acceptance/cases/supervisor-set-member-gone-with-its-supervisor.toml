@@ -4,7 +4,7 @@ intent = "A set member is gone as soon as its supervisor starts to end, and does
 source = "cases/supervisor-set-member-gone-with-its-supervisor.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = """

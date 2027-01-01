@@ -8,7 +8,7 @@ fn big_items() -> value.Value {
 }
 
 // Each actor runs at its exact limit and traps one byte below it, with the
-// same number on native, WASI, and VM.
+// same number on native and WASI.
 
 #[max_heap(1980)]
 actor ArrStrRecvExact {

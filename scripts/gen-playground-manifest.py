@@ -14,7 +14,6 @@ from typing import TypedDict
 
 class Capabilities(TypedDict):
     browser: str
-    sandbox: str
     wasi: str
 
 
@@ -59,8 +58,7 @@ EXAMPLE_ORDER = {
         "counter_actor",
         "supervisor",
     ),
-    # Construct-coverage snippets backing the sandbox parity ratchet
-    # (hew-wasm/tests/sandbox_parity.rs).
+    # Construct-coverage snippets.
     "language": (
         "arithmetic_operators",
         "array_indexing",
@@ -93,65 +91,14 @@ EXAMPLE_ORDER = {
     ),
 }
 
-# Capability contract for the browser/sandbox/WASI manifest slice.
+# Capability contract for the browser/WASI manifest slice.
 #
 # browser: always "analysis-only" — hew-wasm exposes lex/parse/typecheck only.
-# sandbox: "runnable"                — the example compiles to sandbox bytecode.
-#          "unsupported_native_only" — the example is native-only.
 # wasi:    "runnable"   — the example compiles and runs under
 #                         hew build --target=wasm32-wasi.
 #          "unsupported" — the example uses features the checker rejects or
 #                          warns about on WASM32 (see
 #                          docs/wasm-capability-matrix.md).
-#
-# Entries omitted from SANDBOX_CAPABILITY default to "unsupported_native_only".
-SANDBOX_CAPABILITY: dict[str, str] = {
-    "basics/hello_world": "runnable",
-    "basics/fibonacci": "runnable",
-    "basics/float_arithmetic": "runnable",
-    "basics/float_division": "runnable",
-    "basics/float_nonfinite_compare": "runnable",
-    "basics/mixed_numeric": "runnable",
-    "basics/stmt_control_flow": "runnable",
-    "basics/stmt_if": "runnable",
-    "basics/stmt_if_let": "runnable",
-    "basics/stmt_match": "runnable",
-    "basics/string_interpolation": "runnable",
-    "basics/if_let_value": "runnable",
-    "types/pattern_matching": "runnable",
-    "concurrency/counter_actor": "runnable",
-    "concurrency/actor_pipeline": "runnable",
-    "concurrency/async_await": "runnable",
-    "machines/traffic_light": "runnable",
-    "concurrency/supervisor": "runnable",
-    "basics/higher_order_functions": "runnable",
-    "types/collections": "runnable",
-    "types/record_types": "runnable",
-    "types/field_shorthand": "runnable",
-    "types/wire_types": "runnable",
-    "types/structural_bounds": "runnable",
-    "language/arithmetic_operators": "runnable",
-    "language/array_indexing": "runnable",
-    "language/string_slicing": "runnable",
-    "language/while_loop": "runnable",
-    "language/wildcard_match": "runnable",
-    "language/match_guard": "runnable",
-    "language/compound_assign": "runnable",
-    "language/f64_nonfinite_render": "runnable",
-    "language/f64_finite_render": "runnable",
-    "basics/clone_value": "runnable",
-    "types/record_equality": "runnable",
-    "types/tuple_values": "runnable",
-    "types/generic_aggregate_eq": "runnable",
-    "types/option_result_methods": "runnable",
-    "basics/display_scalars": "runnable",
-    "types/vec_operations": "runnable",
-    "types/vec_f64_nonfinite_contains": "runnable",
-    "types/vec_inclusive_slice": "runnable",
-    "types/record_clone": "runnable",
-    "types/fn_field_call": "runnable",
-    "types/method_clone": "runnable",
-}
 
 
 def load_wasi_capabilities() -> dict[str, str]:
@@ -309,9 +256,6 @@ def build_manifest_entries() -> list[ManifestEntry]:
                 "expected_path": expected_path.relative_to(PLAYGROUND_DIR).as_posix(),
                 "capabilities": {
                     "browser": "analysis-only",
-                    "sandbox": SANDBOX_CAPABILITY.get(
-                        entry_id, "unsupported_native_only"
-                    ),
                     "wasi": wasi_capability,
                 },
             }
@@ -367,7 +311,6 @@ def check_manifest(rendered: str) -> int:
 
 def _verify_capability_fields(entries: list[ManifestEntry], rel_output: str) -> int:
     """Verify every entry carries well-formed capability metadata."""
-    valid_sandbox = {"runnable", "unsupported_native_only"}
     valid_wasi = {"runnable", "unsupported"}
     errors: list[str] = []
 
@@ -384,12 +327,6 @@ def _verify_capability_fields(entries: list[ManifestEntry], rel_output: str) -> 
             errors.append(
                 f"  {entry_id}: capabilities.browser must be 'analysis-only', "
                 f"got {caps.get('browser')!r}"
-            )
-        sandbox = caps.get("sandbox")
-        if sandbox not in valid_sandbox:
-            errors.append(
-                f"  {entry_id}: capabilities.sandbox must be one of "
-                f"{sorted(valid_sandbox)}, got {sandbox!r}"
             )
         wasi = caps.get("wasi")
         if wasi not in valid_wasi:

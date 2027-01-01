@@ -5,7 +5,7 @@ not_starved = "`main` has to return within a restart delay of 50 ms."
 source = "cases/supervisor-terminated-child-returns-after-main.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = """

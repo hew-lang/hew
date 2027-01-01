@@ -2109,24 +2109,17 @@ fn vec_push_nested_tuple_with_inner_vec_is_accepted() {
 }
 
 #[test]
-fn vec_push_nested_tuple_with_function_stays_rejected() {
+fn vec_push_nested_tuple_with_function_accepted() {
     let output = typecheck(
         r"
         fn f() -> i64 { return 1; }
         fn main() {
-            let v: Vec<((fn() -> i64, i64), bool)> = Vec.new();
+            var v: Vec<((fn() -> i64, i64), bool)> = Vec.new();
             v.push(((f, 1), true));
         }
         ",
     );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| e.kind == TypeErrorKind::CollectionElement),
-        "nested tuple with function field must stay rejected, got errors: {:?}",
-        output.errors
-    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
 }
 
 #[test]

@@ -4,7 +4,7 @@ intent = "wired_to sets a plain spawn field as it does an init parameter: in a g
 source = "cases/supervisor-wired-plain-field.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 
 [case.expected]

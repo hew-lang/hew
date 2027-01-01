@@ -4,7 +4,7 @@ intent = "Beside a function named `none`, `stop: none` sets no limit, while `sto
 source = "cases/supervisor-stop-none-beside-a-function.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "open flushed\nmain done\n"

@@ -4,7 +4,7 @@ intent = "A live fork holds the program open while its actor observes Close."
 source = "cases/program-end-observer-with-live-fork.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = ""
 
 [case.expected]

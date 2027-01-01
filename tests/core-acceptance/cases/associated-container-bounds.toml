@@ -4,7 +4,7 @@ intent = "A container of an associated type meets the bounds its trait declares 
 source = "cases/associated-container-bounds.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 exit = 0

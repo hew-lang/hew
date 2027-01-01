@@ -4,7 +4,7 @@ intent = "An actor body that ends in return or panic on every path is checked at
 source = "cases/actor-state-unreachable-end.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """eat 1

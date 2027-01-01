@@ -1,0 +1,11 @@
+[[case]]
+id = "option-some-none"
+intent = "A match reads Some's payload and takes the None arm."
+source = "cases/option-some-none.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "5\n0\n"
+exit = 0

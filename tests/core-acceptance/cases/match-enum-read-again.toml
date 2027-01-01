@@ -4,7 +4,7 @@ intent = "A match on an enum that is read again copies only the payloads its arm
 source = "cases/match-enum-read-again.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

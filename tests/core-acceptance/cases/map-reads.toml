@@ -1,0 +1,11 @@
+[[case]]
+id = "map-reads"
+intent = "A map answers a present key, a missing key and a membership test."
+source = "cases/map-reads.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "2\ntrue\nfalse\n36\n-1\n"
+exit = 0

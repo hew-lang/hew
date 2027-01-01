@@ -4,7 +4,7 @@ intent = "A declared child's replacement whose init waits on a member start of i
 source = "cases/supervisor-restart-init-starts-member-stall.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [4]
 
 [case.expected]

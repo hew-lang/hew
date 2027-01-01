@@ -999,10 +999,6 @@ fn declared_actor_outputs_require_send_at_the_call() {
             "receive gen fn next() -> Generator<i64, ()> { yield gen { yield 7; }; }",
             "stream item",
         ),
-        (
-            "receive gen fn next() -> Rc<i64> { yield Rc.new(7); }",
-            "stream item",
-        ),
     ] {
         let source = format!(
             "actor Source {{ {declaration} }} fn main() {{ let source = spawn Source; let _ = source.next(); }}"

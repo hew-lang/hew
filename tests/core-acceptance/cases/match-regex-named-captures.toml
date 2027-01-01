@@ -4,7 +4,7 @@ intent = "Only the match object enters the guard and arm scope. Its fields leave
 source = "cases/match-regex-named-captures.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 35
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "[] outer\nouter\nHello, Zoë 🦀!\nskip\nno greeting\nÉté: none\nÉté: some []\nÉté: some [fin]\nnone / none / []\nsome [a] / some [8] / [xx]\n"

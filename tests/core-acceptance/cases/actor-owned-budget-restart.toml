@@ -4,7 +4,7 @@ intent = "Supervised restart starts a fresh incarnation account after terminal c
 source = "cases/actor-owned-budget-restart.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [2]
 
 [case.expected]

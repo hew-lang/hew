@@ -4,7 +4,7 @@ intent = "A record may hold itself through its own associated type when a heap c
 source = "cases/projection-recursive-record.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "false\n1\n4\n5\n"

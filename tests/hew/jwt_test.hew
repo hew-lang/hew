@@ -231,7 +231,7 @@ fn test_verified_decode_rejects_future_not_before_without_leeway() {
 
 #[test]
 fn test_jwt_error_display_formats_each_variant() {
-    assert(to_string(JwtError.AlgorithmUnsupported("")) == "JWT algorithm is not supported");
-    assert(to_string(JwtError.TokenMalformed("")) == "JWT payload or token is malformed");
-    assert(to_string(JwtError.ClaimsInvalid("missing 'exp'")) == "JWT required claims are missing or invalid: missing 'exp'");
+    assert(to_string(JwtError.AlgorithmUnsupported("")) == "AlgorithmUnsupported");
+    assert(to_string(JwtError.TokenMalformed("")) == "TokenMalformed");
+    assert(to_string(JwtError.ClaimsInvalid("missing 'exp'")) == "ClaimsInvalid: missing 'exp'");
 }

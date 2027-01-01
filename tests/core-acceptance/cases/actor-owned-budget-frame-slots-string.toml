@@ -4,7 +4,7 @@ intent = "A handler taking a string parameter runs at the same max_heap edge on 
 source = "cases/actor-owned-budget-frame-slots-string.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [2]
 
 [case.expected]

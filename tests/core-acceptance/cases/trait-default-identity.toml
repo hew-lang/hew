@@ -4,7 +4,7 @@ intent = "Defaults of two traits with a same-named method each call their own, a
 source = "cases/trait-default-identity.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "AB\nrrrr\ns4\ntrue\nfalse\n"

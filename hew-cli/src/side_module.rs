@@ -12,6 +12,7 @@ pub(crate) use wasmparser::ExternalKind;
 /// What a side module needs from, or records about, the runtime module.
 #[derive(Debug, Default)]
 pub(crate) struct ModuleFacts {
+    pub max_locals: u32,
     pub identity: Option<String>,
     pub exports: BTreeMap<String, ExternalKind>,
     /// `(module, name, kind)` for every import.
@@ -53,6 +54,14 @@ pub(crate) fn module_facts(bytes: &[u8]) -> Result<ModuleFacts, String> {
     let mut facts = ModuleFacts::default();
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
         match payload.map_err(|e| format!("cannot parse wasm module: {e}"))? {
+            wasmparser::Payload::CodeSectionEntry(body) => {
+                let mut count = 0u32;
+                for group in body.get_locals_reader().map_err(|e| e.to_string())? {
+                    let (n, _) = group.map_err(|e| e.to_string())?;
+                    count = count.saturating_add(n);
+                }
+                facts.max_locals = facts.max_locals.max(count);
+            }
             wasmparser::Payload::ImportSection(reader) => {
                 for import in reader.into_imports() {
                     let import = import.map_err(|e| format!("cannot parse wasm import: {e}"))?;
@@ -132,6 +141,19 @@ mod tests {
     use super::*;
 
     const EMPTY_MODULE: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+    #[test]
+    fn probe_width_counts_all_local_groups_in_the_widest_body() {
+        let mut bytes = EMPTY_MODULE.to_vec();
+        bytes.extend([
+            1, 4, 1, 0x60, 0, 0, // () -> ()
+            3, 3, 2, 0, 0, // two functions
+            10, 13, 2, // code section
+            6, 2, 3, 0x7f, 4, 0x7e, 0x0b, // three i32 and four i64
+            4, 1, 6, 0x7f, 0x0b, // six i32
+        ]);
+        assert_eq!(module_facts(&bytes).unwrap().max_locals, 7);
+    }
 
     #[test]
     fn appended_identity_reads_back() {

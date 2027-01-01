@@ -41,26 +41,10 @@ pub enum MsgpackError {
 impl Display for MsgpackError {
     fn fmt(self) -> string {
         match self {
-            MsgpackError.InvalidJson(reason) => if reason.starts_with("msgpack:") {
-                reason
-            } else {
-                f"msgpack: invalid JSON: {reason}"
-            }
-            MsgpackError.UnsupportedValue(reason) => if reason.starts_with("msgpack:") {
-                reason
-            } else {
-                f"msgpack: unsupported value: {reason}"
-            }
-            MsgpackError.InvalidMsgpack(reason) => if reason.starts_with("msgpack:") {
-                reason
-            } else {
-                f"msgpack: invalid MessagePack: {reason}"
-            }
-            MsgpackError.CodecFailed(reason) => if reason.starts_with("msgpack:") {
-                reason
-            } else {
-                f"msgpack: codec failed: {reason}"
-            }
+            MsgpackError.InvalidJson(reason) => f"InvalidJson: {reason}",
+            MsgpackError.UnsupportedValue(reason) => f"UnsupportedValue: {reason}",
+            MsgpackError.InvalidMsgpack(reason) => f"InvalidMsgpack: {reason}",
+            MsgpackError.CodecFailed(reason) => f"CodecFailed: {reason}",
         }
     }
 }

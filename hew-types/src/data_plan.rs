@@ -509,7 +509,7 @@ impl<A, V> DataPlan<A, V> {
     }
 }
 
-/// Project the checked codec walk into the shared generator and VM value vocabulary.
+/// Project the checked codec walk into the shared generator value vocabulary.
 /// Platform-sized integers use the consumer's target pointer width.
 ///
 /// # Errors

@@ -446,9 +446,9 @@ fn test_csv_error_display_formatting() {
     let unescaped = csv.CsvError.UnescapedQuote { row: 2, column: 5 };
     let after = csv.CsvError.TextAfterQuote { row: 3, column: 4 };
     let unterminated = csv.CsvError.UnterminatedQuote { row: 1, column: 2 };
-    assert(f"{unescaped}" == "csv: unescaped quote at line 2, column 5");
-    assert(f"{after}" == "csv: unexpected text after closing quote at line 3, column 4");
-    assert(f"{unterminated}" == "csv: unterminated quoted field starting at line 1, column 2");
+    assert(f"{unescaped}" == "UnescapedQuote: line 2, column 5");
+    assert(f"{after}" == "TextAfterQuote: line 3, column 4");
+    assert(f"{unterminated}" == "UnterminatedQuote: the field starts at line 1, column 2");
 }
 
 #[test]

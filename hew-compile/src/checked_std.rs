@@ -17,7 +17,6 @@ use crate::{FrontendOptions, SourceSet};
 enum Mode {
     Native,
     Wasm,
-    Sandbox,
 }
 
 /// A static source table has one identity for the lifetime of the process.
@@ -169,8 +168,6 @@ impl FrontendOptions {
             width: self.target.pointer_width(),
             mode: if self.target.is_wasm_target() {
                 Mode::Wasm
-            } else if self.target.sandbox {
-                Mode::Sandbox
             } else {
                 Mode::Native
             },

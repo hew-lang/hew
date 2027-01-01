@@ -4,7 +4,7 @@ intent = "A cache stays usable and never returns another key's value after a ref
 source = "cases/keyed-cache-after-faults.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

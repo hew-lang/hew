@@ -1,0 +1,11 @@
+[[case]]
+id = "option-take"
+intent = "take() moves the value out of a var Option and leaves None, on a local and on a record field."
+source = "cases/option-take.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "job\ntrue\nfield\nnone\n"
+exit = 0

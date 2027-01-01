@@ -4,7 +4,7 @@ intent = "A stalled member blocks supervisor shutdown. The runtime reports the s
 source = "cases/program-end-stuck-stop-of-pool-member.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = ""
 
 [case.expected]

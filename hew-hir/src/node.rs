@@ -479,8 +479,7 @@ pub enum WhereOrigin {
     WhereClause(Span),
 }
 
-/// A `record` declaration. Tuple-form records have empty `fields`; their
-/// payload is in `positional_field_tys`.
+/// A `record` declaration. Unnamed fields are called `0`, `1`, … in order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirRecordDecl {
     pub id: ItemId,
@@ -492,9 +491,6 @@ pub struct HirRecordDecl {
     /// [`HirActorDecl::defining_module`].
     pub defining_module: Option<String>,
     pub type_params: Vec<hew_types::ParamHead>,
-    /// Payload of a tuple-form record (`record Pair(i64, string)`), kept apart
-    /// from [`Self::fields`] so tuple records gain no named-field access.
-    pub positional_field_tys: Vec<ResolvedTy>,
     pub fields: Vec<HirField>,
     pub span: Span,
 }

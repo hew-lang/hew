@@ -4,7 +4,7 @@ intent = "ActorError.outcome() reports Ran for an interceptor refusal, a declare
 source = "cases/actor-error-outcome.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "refused: ran\ndeclared error: ran\ntrap: ran\nended actor: unknown\nrestarting role: not run\n"

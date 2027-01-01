@@ -4,7 +4,7 @@ intent = "User methods on numbers remain callable alongside prelude operators an
 source = "cases/arithmetic-primitive-methods.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "1007\n-3\n7\n"

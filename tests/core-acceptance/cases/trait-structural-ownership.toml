@@ -4,7 +4,7 @@ intent = "A trait default on a tuple borrows or consumes a resource it holds exa
 source = "cases/trait-structural-ownership.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "size 5\nfinish\nclose 1\n5\nsize 6\nfinish\nclose 2\n6\nsize 5\nsize 5\nfinish\n5\nleft\nright\noption\nvec of strings\nvec of numbers\n"

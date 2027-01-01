@@ -119,5 +119,5 @@ pub use wire::{
     SemWireTable,
 };
 
-/// Structural polls per scheduling slice, shared by native and sandbox execution.
+/// Structural polls per scheduling slice.
 pub const SAFEPOINT_BUDGET: u32 = 4000;

@@ -4,7 +4,7 @@ intent = "A type whose only Clone is the one written for it can be cloned throug
 source = "cases/clone-authored-only-generic.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "clone 1\n2 11\nclone 2\nclone 3\n3 12 4 13\n1 10\nclone 1\n2\nclone 1\n2\nclone wrap\nclone 5\n15\nclone tagged\ns\nclone 8\n9\n7\n2\n"

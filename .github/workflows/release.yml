@@ -30,7 +30,7 @@
 # whose deployment policy admits only v* tags.
 #
 # npm trusted publishing names THIS file (release.yml) and environment `release`
-# for @hew-lang/wasm, @hew-lang/sandbox-vm, @hew-lang/browser-compiler and @hew-lang/wasm-host; publish-npm
+# for @hew-lang/wasm, @hew-lang/browser-compiler and @hew-lang/wasm-host; publish-npm
 # must stay in this file. The GitHub Packages mirror authenticates with
 # GITHUB_TOKEN.
 #
@@ -1175,7 +1175,7 @@ jobs:
           if-no-files-found: error
 
   # ─────────────────────────────────────────────────────────────────────────
-  # npm packages — @hew-lang/wasm (hew-wasm), @hew-lang/sandbox-vm and
+  # npm packages — @hew-lang/wasm (hew-wasm),
   # @hew-lang/browser-compiler and @hew-lang/wasm-host, built, executed and packed once; the publish jobs
   # upload these exact tarballs.
   # ─────────────────────────────────────────────────────────────────────────
@@ -1243,7 +1243,7 @@ jobs:
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
           import { readFileSync } from 'node:fs';
-          for (const name of ['wasm', 'sandbox-vm', 'wasm-host', 'browser-compiler']) {
+          for (const name of ['wasm', 'wasm-host', 'browser-compiler']) {
             const pkg = JSON.parse(readFileSync(`target/npm/@hew-lang/${name}/package.json`, 'utf8'));
             assert.equal(pkg.version, process.env.RELEASE_TAG.slice(1));
             assert.equal(pkg.hewSource.commit, process.env.GITHUB_SHA);
@@ -1255,14 +1255,14 @@ jobs:
       - name: Pack tarballs
         run: |
           mkdir -p dist/npm
-          for pkg in wasm sandbox-vm wasm-host browser-compiler; do
+          for pkg in wasm wasm-host browser-compiler; do
             npm pack "target/npm/@hew-lang/${pkg}" --pack-destination dist/npm
           done
           ls -l dist/npm
 
       - name: Check the tarballs publish
         run: |
-          for pkg in wasm sandbox-vm wasm-host browser-compiler; do
+          for pkg in wasm wasm-host browser-compiler; do
             npm publish "./dist/npm/hew-lang-${pkg}-${RELEASE_TAG#v}.tgz" --dry-run --ignore-scripts --access public --tag next
           done
 
@@ -1687,7 +1687,7 @@ jobs:
           fi
 
   # ─────────────────────────────────────────────────────────────────────────
-  # npm — @hew-lang/wasm, @hew-lang/sandbox-vm, @hew-lang/browser-compiler and @hew-lang/wasm-host. npmjs
+  # npm — @hew-lang/wasm, @hew-lang/browser-compiler and @hew-lang/wasm-host. npmjs
   # is the primary registry (OIDC trusted publishing with provenance, bound to
   # release.yml and environment `release`); GitHub Packages is an independent
   # mirror. Prereleases take dist-tag `next`, finals `latest`. Existing versions

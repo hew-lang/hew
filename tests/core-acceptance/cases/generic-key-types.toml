@@ -4,7 +4,7 @@ intent = "isize, usize, unit and records of them are map keys and set elements, 
 source = "cases/generic-key-types.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [2]
 
 [case.expected]

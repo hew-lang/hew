@@ -26,7 +26,10 @@ import std.net;
 pub enum Trust {
     /// The Mozilla root programme compiled into Hew.
     Bundled;
-    /// Only the CA certificates in this PEM document.
+    /// Only the CA certificates in this PEM document. The server needs a
+    /// certificate that one of them issued, or a self-signed one that is not
+    /// marked as an authority: `openssl req -x509` marks its certificates so
+    /// unless you pass `-addext basicConstraints=critical,CA:FALSE`.
     Pem(bytes);
 }
 

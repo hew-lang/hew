@@ -4,7 +4,7 @@ intent = "A container of a Clone parameter is Clone as a trait argument, a funct
 source = "cases/clone-container-bounds.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "2\nr\n1\ntrue\nz\n2\nq\n1\ntrue\n"

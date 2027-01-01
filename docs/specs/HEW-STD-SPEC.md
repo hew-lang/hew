@@ -59,13 +59,13 @@ Commonly used functions:
 | `std.net.http.server` | `http.listen`, server `.incoming()`/`.accept()`/`.port()`, `.stop_accepting()`, `.cancel_connections()`, request accessors and consuming `.respond()`/`.respond_stream()` methods |
 | `std.fs`           | `fs.read`, `fs.write`, `fs.append`, `fs.exists`, `fs.delete`, `fs.size`                                                                                     |
 | `std.io`           | `io.read_line`, `io.lines`, `io.write`, `io.write_err`, `io.read_all`                                                                                       |
-| `std.os`           | `os.args_count`, `os.args`, `os.env`, `os.set_env`, `os.has_env`, `os.cwd`, `os.home_dir`, `os.hostname`, `os.pid`                                          |
+| `std.os`           | `os.args`, `os.env`, `os.set_env`, `os.has_env`, `os.cwd`, `os.home_dir`, `os.hostname`, `os.pid`                                          |
 | `std.net`          | `net.listen`, `net.connect`, `net.parse_endpoint`; `Connection.recv/send/finish/split/close` (§4.5)                               |
-| `std.text.regex`   | `regex.new`, `regex.is_match`, `regex.find`, `regex.replace`                                                                                                |
+| `std.text.regex`   | `regex.new`; `Pattern.is_match/find/replace/captures`                                                                                               |
 | `std.net.mime`     | `mime.from_path`, `mime.from_ext`, `mime.kind`                                                                                                              |
 | `std.process`      | `process.run`, `process.run_argv`, `process.command`, `process.start`                                                                                        |
 
-Predicate functions (`fs.exists`, `regex.is_match`,
+Predicate functions (`fs.exists`, `Pattern.is_match`,
 `os.has_env`) return `bool`.
 
 ## 2. Conventions
@@ -132,7 +132,13 @@ its variant first, then the detail, separated by `": "` — for example
 `Partition: the route to the monitored peer is unavailable or the peer is suspect`.
 A log line or a JSON error body is then searchable by the same name the
 program matches on in a `match`. Prose-only text that omits the variant name
-is not conforming.
+is not conforming. The `Display` the compiler supplies for an enum (language
+spec §3.10.2) already has this form, so an error writes its own only to add
+detail.
+
+One kind of error is exempt: one whose text a program shows to the people who
+run it, who never see its variants. `cli.ParseError` is the only one in `std`;
+it prints ``unknown option `--colour` ``.
 
 Each module defines its own error enum, as `std.fs` does:
 
@@ -709,18 +715,14 @@ reads, line decoding, EOF and `select`. As on native targets, construction
 restrictions and generator policy apply independently of the host's filesystem
 grants.
 
-On WASI and in the browser VM, `std.os.temp_dir()` reads the guest's `TMPDIR`,
+On WASI, `std.os.temp_dir()` reads the guest's `TMPDIR`,
 defaulting to `/tmp` when absent or empty. Naming a directory confers no
 permission to read or write it.
 
-A browser host can supply origin-private filesystem (OPFS) directory handles
-through its execution options. The browser grants no directory authority by
-default. Both hosts use the ordinary `ReadDir`, `WriteDir` and child file
-APIs. Browser picker-backed directories are refused because their symlink
-confinement is not standardized. Browser file writes are visible before
-returning, and cancellation drains or aborts pending host operations before
-releasing their borrowed resources. WASI preview1 host syscalls are
-synchronous and cannot be interrupted after entry.
+A web page supplies its files through the host's execution options, and a
+program has no other files by default. The page and other WASI hosts use the
+ordinary `ReadDir`, `WriteDir` and child file APIs. WASI preview1 host syscalls
+are synchronous and cannot be interrupted after entry.
 
 ## 6. HTTP and WebSocket servers
 

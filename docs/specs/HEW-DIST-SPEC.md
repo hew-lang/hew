@@ -214,7 +214,7 @@ pub enum ConfigError {
 ```
 
 `ConfigError` implements `Display` and `Error`; for example,
-`hew.toml: cluster.seeds: expected an array of strings`. Loading configuration
+`InvalidValue: hew.toml: cluster.seeds: expected an array of strings`. Loading configuration
 does not start a node, create keys or advance a session. Runtime admission
 continues to report `NodeError` through `Node.start`, `Node.connect` and
 `Node.peer`.
@@ -909,7 +909,7 @@ later calls return `ActorError.Dead`, submissions are rejected with their
 request, and `stopped` completes at once. The issuer's actor, its export
 record and other grants for it are unchanged.
 
-Service acquisition and remote service calls are native-only; sandbox targets
+Service acquisition and remote service calls are native-only; WebAssembly targets
 report the distributed-platform refusal at source.
 
 ## 8. Messaging and asks

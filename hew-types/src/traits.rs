@@ -188,6 +188,7 @@ struct MarkerDerivation<'a> {
     pending: VecDeque<QueryId>,
     current: Option<QueryId>,
     spawn: bool,
+    registry: &'a TraitRegistry,
     type_param_bound: &'a dyn Fn(&Ty, MarkerTrait) -> bool,
 }
 
@@ -203,13 +204,17 @@ fn marker_type_contains(ty: &Ty, needle: &Ty) -> bool {
 }
 
 impl<'a> MarkerDerivation<'a> {
-    fn new(type_param_bound: &'a dyn Fn(&Ty, MarkerTrait) -> bool) -> Self {
+    fn new(
+        registry: &'a TraitRegistry,
+        type_param_bound: &'a dyn Fn(&Ty, MarkerTrait) -> bool,
+    ) -> Self {
         Self {
             ids: HashMap::default(),
             queries: Vec::new(),
             pending: VecDeque::new(),
             current: None,
             spawn: false,
+            registry,
             type_param_bound,
         }
     }
@@ -268,6 +273,7 @@ impl<'a> MarkerDerivation<'a> {
                             .iter()
                             .zip(args)
                             .all(|(old, actual)| marker_type_contains(actual, old))
+                        && self.registry.instantiation_grows(*head)
                     {
                         growing = true;
                         break;
@@ -447,11 +453,15 @@ impl TraitRegistry {
         marker: MarkerTrait,
         type_param_bound: &dyn Fn(&Ty, MarkerTrait) -> bool,
     ) -> bool {
-        self.derive_marker(ty, marker, &mut MarkerDerivation::new(type_param_bound))
+        self.derive_marker(
+            ty,
+            marker,
+            &mut MarkerDerivation::new(self, type_param_bound),
+        )
     }
 
     pub(crate) fn spawn_transfer(&self, ty: &Ty, bound: &dyn Fn(&Ty, MarkerTrait) -> bool) -> bool {
-        let mut visiting = MarkerDerivation::new(bound);
+        let mut visiting = MarkerDerivation::new(self, bound);
         visiting.spawn = true;
         self.derive_marker(ty, MarkerTrait::Send, &mut visiting)
     }
@@ -460,7 +470,7 @@ impl TraitRegistry {
     /// Follow only the members Send actually requires, never a callable's
     /// parameter types or a generator's yielded values.
     pub(crate) fn send_requires_written_generator(&self, ty: &Ty) -> bool {
-        let mut proof = MarkerDerivation::new(&|_, _| false);
+        let mut proof = MarkerDerivation::new(self, &|_, _| false);
         !self.derive_marker(ty, MarkerTrait::Send, &mut proof)
             && proof.queries.iter().any(|query| {
                 query.marker == MarkerTrait::Send
@@ -987,6 +997,55 @@ impl TraitRegistry {
         self.implements_marker(ty, MarkerTrait::Sync)
     }
 
+    /// Whether a use of `root` can reach ever larger instances: some
+    /// parameter's argument is wrapped on its way back to the same parameter.
+    /// A larger constant argument, or a parameter moved to another's place,
+    /// reaches finitely many. A projection can stand for any use, so it counts.
+    fn instantiation_grows(&self, root: crate::TypeHead) -> bool {
+        let mut flows: HashMap<_, HashSet<_>> = HashMap::default();
+        let mut wraps = Vec::new();
+        let mut seen = HashSet::from_iter([root]);
+        let mut heads = vec![root];
+        while let Some(head) = heads.pop() {
+            let own = self.type_params.get(&head).map_or(&[][..], Vec::as_slice);
+            let mut parts: Vec<&Ty> = self.type_fields.get(&head).into_iter().flatten().collect();
+            while let Some(part) = parts.pop() {
+                part.for_each_child(&mut |child| parts.push(child));
+                let (used, args) = match part {
+                    Ty::AssocType { .. } => return true,
+                    Ty::Named { head, args } => (*head, args),
+                    _ => continue,
+                };
+                if seen.insert(used) {
+                    heads.push(used);
+                }
+                for (from, parameter) in own.iter().enumerate() {
+                    let parameter = Ty::param(*parameter);
+                    for (to, arg) in args.iter().enumerate() {
+                        if marker_type_contains(arg, &parameter) {
+                            flows.entry((head, from)).or_default().insert((used, to));
+                            if *arg != parameter {
+                                wraps.push(((head, from), (used, to)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        wraps.into_iter().any(|(from, to)| {
+            let mut reached = HashSet::from_iter([to]);
+            let mut pending = vec![to];
+            while let Some(place) = pending.pop() {
+                for next in flows.get(&place).into_iter().flatten() {
+                    if reached.insert(*next) {
+                        pending.push(*next);
+                    }
+                }
+            }
+            reached.contains(&from)
+        })
+    }
+
     /// Substitute declaration-owned binders before proving member markers.
     fn check_structural_fields(
         &self,
@@ -1015,8 +1074,9 @@ impl TraitRegistry {
 
 #[cfg(test)]
 mod tests {
+    mod derivation_properties;
+
     use super::*;
-    use crate::ty::TraitObjectBound;
 
     fn vector(element: Ty) -> Ty {
         Ty::builtin_named(BuiltinType::Vec, vec![element])
@@ -1054,71 +1114,30 @@ mod tests {
     }
 
     #[test]
-    fn marker_recursive_members_do_not_cache_provisional_success() {
-        let mut registry = TraitRegistry::new();
-        let first = Ty::user_for_test("MarkerCycleFirst", vec![]);
-        let second = Ty::user_for_test("MarkerCycleSecond", vec![]);
-        registry.register_type(
-            first.head().unwrap(),
-            vec![vector(second.clone()), Ty::rc(Ty::I64)],
-        );
-        registry.register_type(second.head().unwrap(), vec![vector(first.clone())]);
-        assert!(!registry.is_send(&Ty::Tuple(vec![second.clone(), first.clone()])));
-        registry.register_type(first.head().unwrap(), vec![vector(second.clone()), Ty::I64]);
-        assert!(registry.is_send(&first));
-        assert!(registry.is_sync(&second));
-    }
-
-    #[test]
-    fn marker_nested_generic_instances_preserve_substituted_members() {
-        let mut registry = TraitRegistry::new();
-        let head = Ty::user_for_test("MarkerHolder", vec![]).head().unwrap();
-        let parameter = crate::ParamHead::for_test("MarkerT");
-        registry.register_type_params(head, vec![parameter]);
-        registry.register_type(head, vec![vector(Ty::param(parameter))]);
-        let holder = |ty| Ty::named_head(head, vec![ty]);
-        let safe = holder(holder(Ty::I64));
-        let unsafe_value = holder(holder(Ty::rc(Ty::I64)));
-        assert!(registry.is_send(&safe));
-        assert!(!registry.is_send(&unsafe_value));
-        assert!(!registry.is_sync(&Ty::Tuple(vec![safe, unsafe_value])));
-    }
-
-    #[test]
-    fn marker_callable_clone_proof_uses_its_later_alternative() {
-        let registry = TraitRegistry::new();
-        let closure = Ty::Closure {
-            capabilities: crate::CallableCapabilities {
-                clone: true,
-                ..crate::CallableCapabilities::default()
-            },
+    fn only_a_use_that_keeps_growing_loses_its_markers() {
+        let head = Ty::user_for_test("Chain", vec![]).head().unwrap();
+        let params = ["A", "B"].map(crate::ParamHead::for_test);
+        let [a, b] = params.map(Ty::param);
+        let chain =
+            |first: &Ty, second: &Ty| Ty::named_head(head, vec![first.clone(), second.clone()]);
+        let pair = Ty::Tuple(vec![Ty::I64, Ty::I64]);
+        let wrapped = Ty::Function {
+            capabilities: crate::CallableCapabilities::default(),
             params: Vec::new(),
-            ret: Box::new(Ty::I64),
-            captures: vec![Ty::String],
-            identity: crate::ty::EffectBody::Closure(crate::check::SpanKey::default()),
+            ret: Box::new(a.clone()),
         };
-        assert!(registry.implements_marker(&closure, MarkerTrait::Clone));
-        assert!(!registry.implements_marker(&closure, MarkerTrait::Copy));
-    }
-
-    #[test]
-    fn marker_growing_generic_members_terminate_without_granting_a_proof() {
-        for stored in [false, true] {
+        for (rest, finite) in [
+            (chain(&b, &b), true),
+            (chain(&pair, &b), true),
+            (chain(&vector(b.clone()), &pair), true),
+            (chain(&vector(b.clone()), &a), false),
+            (chain(&wrapped, &b), false),
+        ] {
             let mut registry = TraitRegistry::new();
-            let head = Ty::user_for_test("MarkerGrow", vec![]).head().unwrap();
-            let parameter = crate::ParamHead::for_test("GrowT");
-            registry.register_type_params(head, vec![parameter]);
-            let larger = Ty::Function {
-                capabilities: crate::CallableCapabilities::default(),
-                params: Vec::new(),
-                ret: Box::new(Ty::param(parameter)),
-            };
-            let mut fields = vec![vector(Ty::named_head(head, vec![larger]))];
-            if stored {
-                fields.push(Ty::param(parameter));
-            }
-            registry.register_type(head, fields);
-            assert!(!registry.is_send(&Ty::named_head(head, vec![Ty::I64])));
+            registry.register_type_params(head, params.to_vec());
+            registry.register_type(head, vec![a.clone(), b.clone(), vector(rest.clone())]);
+            let used = chain(&Ty::I64, &pair);
+            assert_eq!(registry.is_send(&used), finite, "holding {rest:?}");
         }
     }
 
@@ -1143,887 +1162,6 @@ mod tests {
         ));
         assert!(!registry.is_send(&callable));
     }
-
-    #[test]
-    fn test_primitives_are_send() {
-        let registry = TraitRegistry::new();
-        assert!(registry.is_send(&Ty::I32));
-        assert!(registry.is_send(&Ty::Bool));
-        assert!(registry.is_send(&Ty::F64));
-    }
-
-    #[test]
-    fn test_string_is_send() {
-        let registry = TraitRegistry::new();
-        assert!(registry.is_send(&Ty::String));
-    }
-
-    #[test]
-    fn test_tuple_send_if_all_elements_send() {
-        let registry = TraitRegistry::new();
-        let tuple = Ty::Tuple(vec![Ty::I32, Ty::Bool]);
-        assert!(registry.is_send(&tuple));
-    }
-
-    #[test]
-    fn test_named_type_with_fields() {
-        let mut registry = TraitRegistry::new();
-        registry.register_type(
-            crate::Ty::user_for_test("Point", vec![]).head().unwrap(),
-            vec![Ty::I32, Ty::I32],
-        );
-        let point = Ty::named_for_test("Point", vec![]);
-        assert!(registry.is_send(&point));
-        assert!(registry.implements_marker(&point, MarkerTrait::Copy));
-    }
-
-    #[test]
-    fn affine_declarations_are_not_copy_even_with_copy_fields() {
-        let mut registry = TraitRegistry::new();
-        for name in ["ResourceHandle", "LinearHandle"] {
-            registry.register_type(
-                Ty::user_for_test(name, vec![]).head().unwrap(),
-                vec![Ty::I64],
-            );
-        }
-        registry.register_resource_type(crate::NominalId::for_test("ResourceHandle"));
-        registry.register_linear_type(crate::NominalId::for_test("LinearHandle"));
-
-        for name in [
-            "ResourceHandle",
-            "module.ResourceHandle",
-            "LinearHandle",
-            "module.LinearHandle",
-        ] {
-            let ty = Ty::named_for_test(name, vec![]);
-            assert!(
-                !registry.implements_marker(&ty, MarkerTrait::Copy),
-                "affine declaration `{name}` must move despite its scalar representation"
-            );
-        }
-    }
-
-    #[test]
-    fn test_negative_impl() {
-        let mut registry = TraitRegistry::new();
-        registry.register_type(
-            crate::Ty::user_for_test("Handle", vec![]).head().unwrap(),
-            vec![Ty::I32],
-        );
-        registry.register_negative_impl(
-            crate::Ty::user_for_test("Handle", vec![]).head().unwrap(),
-            MarkerTrait::Send,
-        );
-        let handle = Ty::named_for_test("Handle", vec![]);
-        assert!(!registry.is_send(&handle));
-    }
-
-    #[test]
-    fn test_floats_eq_and_hash_but_not_ord() {
-        // Floats satisfy Eq and Hash under bitwise/total semantics, but Ord
-        // stays IEEE-partial (PartialOrd only).
-        let registry = TraitRegistry::new();
-        assert!(registry.implements_marker(&Ty::F64, MarkerTrait::Eq));
-        assert!(registry.implements_marker(&Ty::F32, MarkerTrait::Hash));
-        assert!(registry.implements_marker(&Ty::F64, MarkerTrait::PartialOrd));
-        assert!(!registry.implements_marker(&Ty::F64, MarkerTrait::Ord));
-    }
-
-    #[test]
-    fn test_option_derives_from_inner() {
-        // The production path never registers Option via register_type, so a
-        // plain TraitRegistry::new() exercises the real builtin arm; registering
-        // "Option" here would mask a bug.
-        let registry = TraitRegistry::new();
-        let option_i32 = Ty::option(Ty::I32);
-        assert!(registry.is_send(&option_i32));
-        assert!(registry.implements_marker(&option_i32, MarkerTrait::Copy));
-    }
-
-    #[test]
-    fn test_erased_function_does_not_guarantee_send() {
-        let registry = TraitRegistry::new();
-        let fn_ty = Ty::Function {
-            capabilities: crate::CallableCapabilities::default(),
-            params: vec![crate::CallableParameter::borrowed(Ty::I32)],
-            ret: Box::new(Ty::Bool),
-        };
-        assert!(!registry.is_send(&fn_ty));
-    }
-
-    #[test]
-    fn test_primitives_are_sync() {
-        let registry = TraitRegistry::new();
-        assert!(registry.is_sync(&Ty::I32));
-        assert!(registry.is_sync(&Ty::Bool));
-        assert!(registry.is_sync(&Ty::F64));
-        assert!(registry.is_sync(&Ty::String));
-    }
-
-    #[test]
-    fn test_struct_with_send_fields_is_sync() {
-        let mut registry = TraitRegistry::new();
-        registry.register_type(
-            crate::Ty::user_for_test("Point", vec![]).head().unwrap(),
-            vec![Ty::I32, Ty::I32],
-        );
-        let point = Ty::named_for_test("Point", vec![]);
-        assert!(registry.is_sync(&point));
-    }
-
-    #[test]
-    fn test_pointer_is_not_sync() {
-        let registry = TraitRegistry::new();
-        let ptr = Ty::Pointer {
-            pointee: Box::new(Ty::I32),
-            is_mutable: false,
-        };
-        assert!(!registry.is_sync(&ptr));
-    }
-
-    /// §4e: an immutable borrow `&T` is `Copy` but NOT `Send` — sending a
-    /// borrow across an actor boundary must be rejected. The rejection flows
-    /// through the dedicated `Ty::Borrow` marker arm (borrow-specific), so it
-    /// is distinguishable from the accidental `*const T` pointer rejection.
-    #[test]
-    fn test_borrow_is_copy_not_send() {
-        let registry = TraitRegistry::new();
-        let borrow = Ty::Borrow {
-            pointee: Box::new(Ty::String),
-        };
-        // Copy: a borrow is freely copyable (it is just a reference).
-        assert!(registry.implements_marker(&borrow, MarkerTrait::Copy));
-        // NOT Send: a borrow must not cross an actor boundary.
-        assert!(!registry.is_send(&borrow));
-        assert!(!registry.implements_marker(&borrow, MarkerTrait::Send));
-    }
-
-    #[test]
-    fn test_vec_is_send_when_element_is_send() {
-        let registry = TraitRegistry::new();
-        let vec_i32 = Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::Vec),
-            args: vec![Ty::I32],
-        };
-        assert!(registry.is_send(&vec_i32));
-        assert!(registry.is_sync(&vec_i32));
-        assert!(registry.implements_marker(&vec_i32, MarkerTrait::Clone));
-        assert!(!registry.implements_marker(&vec_i32, MarkerTrait::Copy));
-    }
-
-    #[test]
-    fn test_hashmap_is_send_when_elements_are_send() {
-        let registry = TraitRegistry::new();
-        let map = Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::HashMap),
-            args: vec![Ty::String, Ty::I32],
-        };
-        assert!(registry.is_send(&map));
-        assert!(!registry.implements_marker(&map, MarkerTrait::Copy));
-    }
-
-    #[test]
-    fn test_hashset_is_send_when_element_is_send() {
-        let registry = TraitRegistry::new();
-        let set = Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::HashSet),
-            args: vec![Ty::String],
-        };
-        assert!(registry.is_send(&set));
-        assert!(registry.is_sync(&set));
-        assert!(registry.implements_marker(&set, MarkerTrait::Clone));
-        assert!(!registry.implements_marker(&set, MarkerTrait::Copy));
-    }
-
-    #[test]
-    fn test_hashset_not_send_when_element_not_send() {
-        let registry = TraitRegistry::new();
-        let ptr = Ty::Pointer {
-            pointee: Box::new(Ty::I32),
-            is_mutable: false,
-        };
-        let set_ptr = Ty::named_for_test("HashSet", vec![ptr]);
-        assert!(!registry.is_send(&set_ptr));
-    }
-
-    #[test]
-    fn test_hashset_rc_element_is_not_send() {
-        // Rc<T> is explicitly non-Send (single-threaded ref-count). HashSet<Rc<T>>
-        // must remain non-Send even after the HashSet Send-marker fix, exercising
-        // the element-propagation path with Rc rather than a raw pointer.
-        let registry = TraitRegistry::new();
-        let rc_i32 = Ty::named_for_test("Rc", vec![Ty::I32]);
-        let set_rc = Ty::named_for_test("HashSet", vec![rc_i32]);
-        assert!(!registry.is_send(&set_rc));
-        assert!(!registry.is_sync(&set_rc));
-    }
-
-    #[test]
-    fn range_value_markers_derive_from_the_element() {
-        let registry = TraitRegistry::new();
-        let range = |element| Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::Range),
-            args: vec![element],
-        };
-        for element in [Ty::I8, Ty::I64, Ty::U64] {
-            for marker in [
-                MarkerTrait::Send,
-                MarkerTrait::Sync,
-                MarkerTrait::Copy,
-                MarkerTrait::Clone,
-            ] {
-                assert!(registry.implements_marker(&range(element.clone()), marker));
-            }
-        }
-        let local = Ty::named_for_test("Rc", vec![Ty::I64]);
-        assert!(!registry.is_send(&range(local.clone())));
-        assert!(!registry.is_sync(&range(local.clone())));
-        assert!(!registry.implements_marker(&range(local), MarkerTrait::Copy));
-        let borrowed = Ty::Borrow {
-            pointee: Box::new(Ty::I64),
-        };
-        assert!(!registry.is_send(&range(borrowed)));
-        let parameter = crate::ParamHead::for_test("RangeElement");
-        let abstract_range = range(Ty::param(parameter));
-        for marker in [MarkerTrait::Send, MarkerTrait::Copy, MarkerTrait::Clone] {
-            assert!(!registry.implements_marker(&abstract_range, marker));
-            assert!(registry.implements_marker_with_bounds(
-                &abstract_range,
-                marker,
-                &|leaf, required| *leaf == Ty::param(parameter) && required == marker
-            ));
-        }
-    }
-
-    #[test]
-    fn range_send_does_not_make_affine_elements_copyable() {
-        let registry = TraitRegistry::new();
-        let range = Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::Range),
-            args: vec![Ty::named_for_test("Stream", vec![Ty::I64])],
-        };
-        assert!(registry.is_send(&range));
-        let authored_range = Ty::user_for_test("Range", vec![Ty::I64]);
-        for marker in [MarkerTrait::Copy, MarkerTrait::Clone] {
-            assert!(!registry.implements_marker(&range, marker));
-            assert!(!registry.implements_marker(&authored_range, marker));
-        }
-        assert!(!registry.is_send(&authored_range));
-    }
-
-    #[test]
-    fn marker_derivation_terminates_on_vec_indirected_recursive_enum() {
-        // The marker derivation must be total on a recursive type graph
-        // reachable through a collection: without the recursion guard, a
-        // `Vec<Self>`-bearing enum overflows the stack. The enum is NOT Copy (heap-owning Vec field) but
-        // the derivation must terminate to report that.
-        let mut registry = TraitRegistry::new();
-        let reply = Ty::named_for_test("RedisReply", vec![]);
-        let vec_of_reply = Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::Vec),
-            args: vec![reply.clone()],
-        };
-        registry.register_type(
-            crate::Ty::user_for_test("RedisReply", vec![])
-                .head()
-                .unwrap(),
-            vec![vec_of_reply],
-        );
-
-        // Terminates (no overflow) and a Vec-bearing enum is not Copy.
-        assert!(!registry.implements_marker(&reply, MarkerTrait::Copy));
-    }
-
-    #[test]
-    fn test_closure_with_send_captures_is_send() {
-        let registry = TraitRegistry::new();
-        let closure = Ty::Closure {
-            identity: crate::ty::EffectBody::Closure(crate::check::SpanKey {
-                start: 0,
-                end: 0,
-                module_idx: 0,
-            }),
-            capabilities: crate::CallableCapabilities::default(),
-            params: vec![crate::CallableParameter::borrowed(Ty::I32)],
-            ret: Box::new(Ty::Bool),
-            captures: vec![Ty::I32, Ty::String],
-        };
-        assert!(registry.is_send(&closure));
-        assert!(registry.is_sync(&closure));
-    }
-
-    #[test]
-    fn test_closure_with_non_send_capture_is_not_send() {
-        let registry = TraitRegistry::new();
-        let ptr = Ty::Pointer {
-            pointee: Box::new(Ty::I32),
-            is_mutable: false,
-        };
-        let closure = Ty::Closure {
-            identity: crate::ty::EffectBody::Closure(crate::check::SpanKey {
-                start: 0,
-                end: 0,
-                module_idx: 0,
-            }),
-            capabilities: crate::CallableCapabilities::default(),
-            params: vec![crate::CallableParameter::borrowed(Ty::I32)],
-            ret: Box::new(Ty::Bool),
-            captures: vec![Ty::I32, ptr],
-        };
-        assert!(!registry.is_send(&closure));
-    }
-
-    #[test]
-    fn test_closure_not_copy() {
-        let registry = TraitRegistry::new();
-        let closure = Ty::Closure {
-            identity: crate::ty::EffectBody::Closure(crate::check::SpanKey {
-                start: 0,
-                end: 0,
-                module_idx: 0,
-            }),
-            capabilities: crate::CallableCapabilities::FUNCTION_ITEM,
-            params: vec![],
-            ret: Box::new(Ty::Unit),
-            captures: vec![Ty::I32],
-        };
-        assert!(!registry.implements_marker(&closure, MarkerTrait::Copy));
-        assert!(registry.implements_marker(&closure, MarkerTrait::Clone));
-    }
-
-    /// RI-01: the `TraitRegistry` is the single source of truth for the
-    /// user-declared `#[resource]` fact. After the unify the checker keeps no
-    /// parallel allowlist — a resource type is recognized ONLY because it was
-    /// registered here, via the registry's own `is_resource` query.
-    #[test]
-    fn registry_is_sole_authority_for_resource_types() {
-        let mut registry = TraitRegistry::new();
-        // Unregistered type is not a resource.
-        assert!(!registry.is_resource(crate::NominalId::for_test("Child")));
-
-        registry.register_resource_type(crate::NominalId::for_test("Child"));
-        // Registered bare name resolves through the registry alone.
-        assert!(registry.is_resource(crate::NominalId::for_test("Child")));
-        // A qualified declaration is a different nominal; no leaf retry is
-        // permitted at the registry boundary.
-        assert!(!registry.is_resource(crate::NominalId::for_test("process.Child")));
-        // Nor is an unrelated qualified type admitted.
-        assert!(!registry.is_resource(crate::NominalId::for_test("process.Parent")));
-    }
-
-    #[test]
-    fn test_vec_not_send_when_element_not_send() {
-        let registry = TraitRegistry::new();
-        let ptr = Ty::Pointer {
-            pointee: Box::new(Ty::I32),
-            is_mutable: false,
-        };
-        let vec_ptr = Ty::named_for_test("Vec", vec![ptr]);
-        assert!(!registry.is_send(&vec_ptr));
-    }
-
-    // =========================================================================
-    // Stream/Sink: Send/Sync iff the element is Send; Sink alone is Clone
-    // =========================================================================
-
-    fn stream_of(elem: Ty) -> Ty {
-        Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::Stream),
-            args: vec![elem],
-        }
-    }
-
-    fn sink_of(elem: Ty) -> Ty {
-        Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::Sink),
-            args: vec![elem],
-        }
-    }
-
-    /// `Stream<T>`/`Sink<T>` are Send/Sync iff `T: Send` — a pipe handle
-    /// crosses actor boundaries carrying its element type with it.
-    #[test]
-    fn stream_and_sink_are_send_sync_iff_element_is_send() {
-        let registry = TraitRegistry::new();
-        let stream_i64 = stream_of(Ty::I64);
-        let sink_i64 = sink_of(Ty::I64);
-        assert!(registry.is_send(&stream_i64), "Stream<i64> must be Send");
-        assert!(registry.is_sync(&stream_i64), "Stream<i64> must be Sync");
-        assert!(registry.is_send(&sink_i64), "Sink<i64> must be Send");
-        assert!(registry.is_sync(&sink_i64), "Sink<i64> must be Sync");
-
-        let rc_i64 = Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::Rc),
-            args: vec![Ty::I64],
-        };
-        let stream_rc = stream_of(rc_i64.clone());
-        let sink_rc = sink_of(rc_i64);
-        assert!(
-            !registry.is_send(&stream_rc),
-            "Stream<Rc<i64>> must NOT be Send — Rc is not Send"
-        );
-        assert!(
-            !registry.is_send(&sink_rc),
-            "Sink<Rc<i64>> must NOT be Send — Rc is not Send"
-        );
-    }
-
-    /// `Sink<T>` is Clone (adds a producer, EOF on the last one finishing);
-    /// `Stream<T>` is not (one consumer).
-    #[test]
-    fn only_sink_is_clone() {
-        let registry = TraitRegistry::new();
-        assert!(registry.implements_marker(&sink_of(Ty::I64), MarkerTrait::Clone));
-        assert!(!registry.implements_marker(&stream_of(Ty::I64), MarkerTrait::Clone));
-    }
-
-    /// Both handles are resources with a `Debug` impl; neither is Copy,
-    /// Eq, Hash or Display.
-    #[test]
-    fn stream_and_sink_marker_inventory() {
-        let registry = TraitRegistry::new();
-        for handle in [stream_of(Ty::I64), sink_of(Ty::I64)] {
-            assert!(registry.implements_marker(&handle, MarkerTrait::Resource));
-            assert!(registry.implements_marker(&handle, MarkerTrait::Debug));
-            assert!(!registry.implements_marker(&handle, MarkerTrait::Copy));
-            assert!(!registry.implements_marker(&handle, MarkerTrait::Eq));
-            assert!(!registry.implements_marker(&handle, MarkerTrait::Hash));
-            assert!(!registry.implements_marker(&handle, MarkerTrait::Display));
-        }
-    }
-
-    /// A user struct that holds a `Stream` field must NOT be Send when the
-    /// element type is not Send — the not-Send-ness propagates structurally
-    /// to its container. Load-bearing negative guard: sending a struct
-    /// containing a pipe handle over non-Send elements to an actor is refused.
-    #[test]
-    fn struct_holding_stream_of_rc_is_not_send() {
-        let mut registry = TraitRegistry::new();
-        let rc_i64 = Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::Rc),
-            args: vec![Ty::I64],
-        };
-        let stream_rc = stream_of(rc_i64);
-        // type Worker { half: Stream<Rc<i64>>; id: i64 }
-        registry.register_type(
-            crate::Ty::user_for_test("Worker", vec![]).head().unwrap(),
-            vec![stream_rc, Ty::I64],
-        );
-        let worker = Ty::named_for_test("Worker", vec![]);
-        assert!(
-            !registry.is_send(&worker),
-            "Worker holding Stream<Rc<i64>> must NOT be Send"
-        );
-    }
-
-    // =========================================================================
-    // dyn Trait + Send resolves as Send (ghost-registry fix)
-    // =========================================================================
-
-    /// `dyn Trait + Send` carries an explicit Send bound: the marker derivation
-    /// must recognize it and return true for Send.
-    #[test]
-    fn dyn_trait_plus_send_is_send() {
-        let registry = TraitRegistry::new();
-        let dyn_send = Ty::TraitObject {
-            traits: vec![
-                TraitObjectBound {
-                    trait_name: "Handler".to_string(),
-                    trait_id: None,
-                    args: vec![],
-                    assoc_bindings: vec![],
-                },
-                TraitObjectBound {
-                    trait_name: "Send".to_string(),
-                    trait_id: Some(crate::DefTable::predicate(crate::Predicate::Send)),
-                    args: vec![],
-                    assoc_bindings: vec![],
-                },
-            ],
-        };
-        assert!(
-            registry.is_send(&dyn_send),
-            "dyn Handler + Send must be Send"
-        );
-    }
-
-    /// `dyn Trait` without `+ Send` must NOT be Send — the control case.
-    #[test]
-    fn dyn_trait_without_send_is_not_send() {
-        let registry = TraitRegistry::new();
-        let dyn_no_send = Ty::TraitObject {
-            traits: vec![TraitObjectBound {
-                trait_name: "Handler".to_string(),
-                trait_id: None,
-                args: vec![],
-                assoc_bindings: vec![],
-            }],
-        };
-        assert!(
-            !registry.is_send(&dyn_no_send),
-            "dyn Handler (no +Send) must NOT be Send"
-        );
-    }
-
-    // =========================================================================
-    // User-defined generic types derive Send from type args
-    // =========================================================================
-
-    /// Positive: `Box<T> { v: T }` with `T = i64` IS Send.
-    /// Spec §4.1.2: "A type T satisfies Send if all its variant payload / field
-    /// types satisfy Send." With T instantiated to i64 (which IS Send), Box<i64>
-    /// must be Send.
-    #[test]
-    fn user_generic_struct_with_send_arg_is_send() {
-        let mut registry = TraitRegistry::new();
-        registry.register_type_params(
-            Ty::user_for_test("Box", vec![]).head().unwrap(),
-            vec![crate::ParamHead::for_test("T")],
-        );
-        // Simulates: type Box<T> { v: T }
-        // Registration stores the field as Ty::Named { name: "T" } — the type
-        // parameter placeholder.
-        let t_param = Ty::param(crate::ParamHead::for_test("T"));
-        registry.register_type(
-            crate::Ty::user_for_test("Box", vec![]).head().unwrap(),
-            vec![t_param],
-        );
-
-        // Box<i64> — T instantiated to i64
-        let box_i64 = Ty::named_for_test("Box", vec![Ty::I64]);
-        assert!(
-            registry.is_send(&box_i64),
-            "Box<i64> must be Send (T = i64 is Send)"
-        );
-    }
-
-    /// Positive: `enum Tree<T> { Leaf(T); Empty }` with `T = i64` IS Send.
-    /// Variant payloads are stored as structural members alongside field types.
-    #[test]
-    fn user_generic_enum_with_send_arg_is_send() {
-        let mut registry = TraitRegistry::new();
-        registry.register_type_params(
-            Ty::user_for_test("Tree", vec![]).head().unwrap(),
-            vec![crate::ParamHead::for_test("T")],
-        );
-        // Simulates: enum Tree<T> { Leaf(T); Empty }
-        let t_param = Ty::param(crate::ParamHead::for_test("T"));
-        registry.register_type(
-            crate::Ty::user_for_test("Tree", vec![]).head().unwrap(),
-            vec![t_param],
-        );
-
-        let tree_i64 = Ty::named_for_test("Tree", vec![Ty::I64]);
-        assert!(
-            registry.is_send(&tree_i64),
-            "Tree<i64> must be Send (T = i64 is Send)"
-        );
-    }
-
-    /// Positive: `Msg<T> { payload: T; id: i64 }` — struct with both a type-param
-    /// field and a concrete field.  With T = i64 the whole struct IS Send.
-    #[test]
-    fn user_generic_struct_with_concrete_and_param_fields_is_send() {
-        let mut registry = TraitRegistry::new();
-        registry.register_type_params(
-            Ty::user_for_test("Msg", vec![]).head().unwrap(),
-            vec![crate::ParamHead::for_test("T")],
-        );
-        let t_param = Ty::param(crate::ParamHead::for_test("T"));
-        // type Msg<T> { payload: T; id: i64 }
-        registry.register_type(
-            crate::Ty::user_for_test("Msg", vec![]).head().unwrap(),
-            vec![t_param, Ty::I64],
-        );
-
-        let msg_i64 = Ty::named_for_test("Msg", vec![Ty::I64]);
-        assert!(registry.is_send(&msg_i64), "Msg<i64> must be Send");
-    }
-
-    /// NEGATIVE GUARD — load-bearing fail-open prevention:
-    /// `Box<T>` with `T = Rc<i64>` must NOT be Send.
-    ///
-    /// Rc<T> is NOT Send (single-threaded ref-count). Any container whose type
-    /// argument is Rc must remain not-Send — admitting it would constitute an
-    /// over-grant soundness hole (a Rc value crossing an actor boundary → data
-    /// race).
-    #[test]
-    fn user_generic_struct_with_rc_arg_is_not_send() {
-        let mut registry = TraitRegistry::new();
-        let t_param = Ty::param(crate::ParamHead::for_test("T"));
-        registry.register_type(
-            crate::Ty::user_for_test("Box", vec![]).head().unwrap(),
-            vec![t_param],
-        );
-
-        // Box<Rc<i64>> — Rc is explicitly not-Send
-        let rc_i64 = Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::Rc),
-            args: vec![Ty::I64],
-        };
-        let box_rc = Ty::named_for_test("Box", vec![rc_i64]);
-        assert!(
-            !registry.is_send(&box_rc),
-            "Box<Rc<i64>> must NOT be Send — Rc is not Send"
-        );
-    }
-
-    /// NEGATIVE GUARD: `Box<T>` with `T = Stream<Rc<i64>>` must NOT be Send.
-    ///
-    /// A pipe handle over a not-Send element is not-Send (see
-    /// `stream_and_sink_are_send_sync_iff_element_is_send`). Wrapping it in a
-    /// user generic container must not launder it into something sendable.
-    #[test]
-    fn user_generic_struct_with_stream_arg_is_not_send() {
-        let mut registry = TraitRegistry::new();
-        let t_param = Ty::param(crate::ParamHead::for_test("T"));
-        registry.register_type(
-            crate::Ty::user_for_test("Box", vec![]).head().unwrap(),
-            vec![t_param],
-        );
-
-        let rc_i64 = Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::Rc),
-            args: vec![Ty::I64],
-        };
-        let box_stream = Ty::named_for_test("Box", vec![stream_of(rc_i64)]);
-        assert!(
-            !registry.is_send(&box_stream),
-            "Box<Stream<Rc<i64>>> must NOT be Send — the element is not Send"
-        );
-    }
-
-    /// NEGATIVE GUARD: a concrete user struct that DIRECTLY holds a `Stream`
-    /// field over a not-Send element (non-generic) must stay not-Send.
-    #[test]
-    fn concrete_struct_holding_stream_of_rc_is_not_send() {
-        let mut registry = TraitRegistry::new();
-        let rc_i64 = Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::Rc),
-            args: vec![Ty::I64],
-        };
-        // type Holder { half: Stream<Rc<i64>>; value: i64 }
-        registry.register_type(
-            crate::Ty::user_for_test("Holder", vec![]).head().unwrap(),
-            vec![stream_of(rc_i64), Ty::I64],
-        );
-        let holder = Ty::named_for_test("Holder", vec![]);
-        assert!(
-            !registry.is_send(&holder),
-            "Holder (Stream<Rc<i64>> field) must NOT be Send"
-        );
-    }
-
-    /// Regression guard: non-generic concrete structs whose fields are all Send
-    /// must still be Send after the generic-derivation change.
-    #[test]
-    fn concrete_struct_with_all_send_fields_still_send_after_generic_fix() {
-        let mut registry = TraitRegistry::new();
-        registry.register_type(
-            crate::Ty::user_for_test("Point", vec![]).head().unwrap(),
-            vec![Ty::I64, Ty::I64],
-        );
-        let point = Ty::named_for_test("Point", vec![]);
-        assert!(
-            registry.is_send(&point),
-            "Point (i64 fields) must remain Send"
-        );
-    }
-
-    // =========================================================================
-    // Regression for the placeholder over-grant soundness fix
-    // =========================================================================
-
-    /// Regression for the placeholder over-grant soundness hole:
-    /// `type Wrapper<T> { hidden: NoSend; value: T }` — `NoSend` has an explicit
-    /// negative Send fact via `register_negative_impl`.  `Wrapper<i64>` must NOT
-    /// be Send even though the only type arg (`i64`) is Send.
-    ///
-    /// `NoSend` looks like a type-param placeholder (no builtin, no args, no
-    /// `type_fields` entry); skipping it would let the args sweep see only
-    /// `i64` and grant Send to the whole type, a soundness hole.
-    #[test]
-    fn negative_impl_field_not_laundered_by_generic_wrapper() {
-        let mut registry = TraitRegistry::new();
-        registry.register_type_params(
-            Ty::user_for_test("PureWrapper", vec![]).head().unwrap(),
-            vec![crate::ParamHead::for_test("T")],
-        );
-        let t_param = Ty::param(crate::ParamHead::for_test("T"));
-        let no_send = Ty::named_for_test("NoSend", vec![]);
-        // NoSend is a concrete type explicitly opted out of Send.
-        registry.register_negative_impl(
-            crate::Ty::user_for_test("NoSend", vec![]).head().unwrap(),
-            MarkerTrait::Send,
-        );
-        // type Wrapper<T> { hidden: NoSend; value: T }
-        registry.register_type(
-            crate::Ty::user_for_test("Wrapper", vec![]).head().unwrap(),
-            vec![no_send, t_param],
-        );
-
-        let wrapper_i64 = Ty::named_for_test("Wrapper", vec![Ty::I64]);
-        assert!(
-            !registry.is_send(&wrapper_i64),
-            "Wrapper<i64> must NOT be Send: it holds a NoSend field (registered negative impl)"
-        );
-        // Positive control: a wrapper with a genuine param field only IS Send.
-        let t_only = Ty::param(crate::ParamHead::for_test("T"));
-        registry.register_type(
-            crate::Ty::user_for_test("PureWrapper", vec![])
-                .head()
-                .unwrap(),
-            vec![t_only],
-        );
-        let pure_i64 = Ty::named_for_test("PureWrapper", vec![Ty::I64]);
-        assert!(
-            registry.is_send(&pure_i64),
-            "PureWrapper<i64> (no NoSend field) must remain Send"
-        );
-    }
-
-    /// A generic type containing a concrete field with a negative marker fact
-    /// for a marker OTHER than Send must also fail that specific marker while
-    /// remaining Send-able (the negative fact is marker-scoped, not global).
-    #[test]
-    fn negative_impl_is_marker_scoped_not_global() {
-        let mut registry = TraitRegistry::new();
-        let t_param = Ty::param(crate::ParamHead::for_test("T"));
-        let bad_sync = Ty::named_for_test("BadSync", vec![]);
-        // BadSync has a negative Sync fact but NOT a negative Send fact.
-        registry.register_negative_impl(
-            crate::Ty::user_for_test("BadSync", vec![]).head().unwrap(),
-            MarkerTrait::Sync,
-        );
-        // type Container<T> { bad: BadSync; item: T }
-        registry.register_type(
-            crate::Ty::user_for_test("Container", vec![])
-                .head()
-                .unwrap(),
-            vec![bad_sync, t_param],
-        );
-
-        let container_i64 = Ty::named_for_test("Container", vec![Ty::I64]);
-        // Must fail Sync (BadSync has negative Sync fact, must not be skipped).
-        assert!(
-            !registry.implements_marker(&container_i64, MarkerTrait::Sync),
-            "Container<i64> must NOT be Sync: BadSync field has negative Sync fact"
-        );
-    }
-
-    // =========================================================================
-    // register_type_params: authoritative placeholder detection
-    // =========================================================================
-
-    /// POSITIVE: `Envelope<T> { id: i64; payload: T }` with `T = String` IS Send.
-    ///
-    /// Uses `register_type_params` so the placeholder check takes the
-    /// authoritative path (declared-param list) rather than the heuristic.
-    /// The concrete field `i64` must be checked directly; the type-param field
-    /// `T` is deferred to the args sweep which checks `String` → Send.
-    #[test]
-    fn register_type_params_positive_all_send_fields() {
-        let mut registry = TraitRegistry::new();
-        let t_param = Ty::param(crate::ParamHead::for_test("T"));
-        // type Envelope<T> { id: i64; payload: T }
-        registry.register_type(
-            crate::Ty::user_for_test("Envelope", vec![]).head().unwrap(),
-            vec![Ty::I64, t_param],
-        );
-        registry.register_type_params(
-            crate::Ty::user_for_test("Envelope", vec![]).head().unwrap(),
-            vec![crate::ParamHead::for_test("T")],
-        );
-
-        let env_string = Ty::named_for_test("Envelope", vec![Ty::String]);
-        assert!(
-            registry.is_send(&env_string),
-            "Envelope<String> must be Send: i64 and String are both Send"
-        );
-    }
-
-    /// NEGATIVE GUARD: `Envelope<T> { id: i64; payload: T }` with `T = Rc<i64>`
-    /// must NOT be Send.
-    ///
-    /// With `register_type_params` registered, the placeholder check uses the
-    /// authoritative param list. `T` is a placeholder (deferred to args sweep);
-    /// the args sweep checks `Rc<i64>` → NOT Send → whole type is NOT Send.
-    #[test]
-    fn register_type_params_negative_non_send_arg() {
-        let mut registry = TraitRegistry::new();
-        let t_param = Ty::param(crate::ParamHead::for_test("T"));
-        registry.register_type(
-            crate::Ty::user_for_test("Envelope", vec![]).head().unwrap(),
-            vec![Ty::I64, t_param],
-        );
-        registry.register_type_params(
-            crate::Ty::user_for_test("Envelope", vec![]).head().unwrap(),
-            vec![crate::ParamHead::for_test("T")],
-        );
-
-        let rc_i64 = Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::Rc),
-            args: vec![Ty::I64],
-        };
-        let env_rc = Ty::named_for_test("Envelope", vec![rc_i64]);
-        assert!(
-            !registry.is_send(&env_rc),
-            "Envelope<Rc<i64>> must NOT be Send: Rc is not Send"
-        );
-    }
-
-    /// NEGATIVE GUARD (fail-closed): with `register_type_params`, a concrete
-    /// field whose name is NOT in the declared param list must be checked
-    /// directly, NOT skipped as a placeholder.
-    ///
-    /// Setup:
-    ///   - `ConcreteBad` is a REAL type registered with a non-Send field (`Rc<i64>`).
-    ///   - `Wrapper<T>` has `ConcreteBad` as a field alongside type param `T`.
-    ///   - `ConcreteBad` does NOT appear in the declared param list for `Wrapper`.
-    ///
-    /// Without `register_type_params`, `ConcreteBad` would pass the heuristic
-    /// placeholder check (no `type_fields` entry at the time of check — if e.g.
-    /// registration order is reversed) and be skipped. With the authoritative
-    /// param list, `ConcreteBad` is correctly identified as concrete and checked
-    /// directly, firing the non-Send derivation.
-    #[test]
-    fn register_type_params_concrete_field_not_skipped_as_placeholder() {
-        let mut registry = TraitRegistry::new();
-
-        // ConcreteBad has a Rc<i64> field — NOT Send.
-        registry.register_type(
-            crate::Ty::user_for_test("ConcreteBad", vec![])
-                .head()
-                .unwrap(),
-            vec![Ty::Named {
-                head: crate::TypeHead::Builtin(BuiltinType::Rc),
-                args: vec![Ty::I64],
-            }],
-        );
-
-        let t_param = Ty::param(crate::ParamHead::for_test("T"));
-        let concrete_bad = Ty::named_for_test("ConcreteBad", vec![]);
-        // type Wrapper<T> { bad: ConcreteBad; item: T }
-        registry.register_type(
-            crate::Ty::user_for_test("Wrapper", vec![]).head().unwrap(),
-            vec![concrete_bad, t_param],
-        );
-        // Declare T as the only type parameter; ConcreteBad is NOT a param.
-        registry.register_type_params(
-            crate::Ty::user_for_test("Wrapper", vec![]).head().unwrap(),
-            vec![crate::ParamHead::for_test("T")],
-        );
-
-        let wrapper_i64 = Ty::named_for_test("Wrapper", vec![Ty::I64]);
-        assert!(
-            !registry.is_send(&wrapper_i64),
-            "Wrapper<i64> must NOT be Send: ConcreteBad field holds Rc<i64> (not Send)"
-        );
-    }
-
-    // =========================================================================
-    // Cross-module name-collision regression (lockstep write policy)
-    // =========================================================================
 
     #[test]
     fn same_spelling_declarations_keep_distinct_marker_fields() {

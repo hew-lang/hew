@@ -17,6 +17,14 @@ pub const MAX_TARBALL_SIZE: usize = 10 * 1024 * 1024;
 /// Maximum cumulative number of bytes extracted from a tarball.
 pub const MAX_UNPACKED_TARBALL_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Maximum size of the tar stream itself, which also holds a header for each
+/// file. The limit on file contents does not see long names and other metadata.
+const MAX_ARCHIVE_BYTES: u64 = 2 * MAX_UNPACKED_TARBALL_BYTES;
+
+/// Maximum total length of the file and directory paths in a tarball. Every
+/// parent directory counts, so a short archive cannot name a huge tree.
+const MAX_ARCHIVE_PATH_BYTES: u64 = 32 * 1024 * 1024;
+
 /// Errors from tarball operations.
 #[derive(Debug)]
 pub enum TarballError {
@@ -141,7 +149,11 @@ pub(crate) fn pack_files(
     let mut tar_data = Vec::new();
     {
         let mut builder = tar::Builder::new(&mut tar_data);
+        let mut paths = ArchivePaths::default();
         for file in files {
+            let (path, canonical_path) = normalize_archive_path(Path::new(&file.path))?;
+            reject_reserved_package_path(&path)?;
+            paths.register(&path, &canonical_path, false)?;
             let mut header = tar::Header::new_gnu();
             header.set_size(file.contents.len() as u64);
             header.set_mode(0o644);
@@ -170,6 +182,38 @@ pub(crate) fn pack_files(
         checksum: crate::package_fs::sha256_prefixed(&compressed),
         data: compressed,
     })
+}
+
+/// A reader that fails, rather than ends, after `left` more bytes.
+pub(crate) struct Limited<R> {
+    inner: R,
+    left: u64,
+}
+
+impl<R: Read> Read for Limited<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buffer)?;
+        self.left = self.left.checked_sub(read as u64).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("archive expands to more than {MAX_ARCHIVE_BYTES} bytes"),
+            )
+        })?;
+        Ok(read)
+    }
+}
+
+/// Open a compressed tarball from an untrusted source for reading.
+///
+/// The tar library keeps an entry's long name and extended header whole in
+/// memory and reads past skipped entries, so the stream itself has a limit.
+pub(crate) fn open(data: &[u8]) -> io::Result<tar::Archive<Limited<impl Read + '_>>> {
+    let decoder = zstd::Decoder::new(data)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(tar::Archive::new(Limited {
+        inner: decoder,
+        left: MAX_ARCHIVE_BYTES,
+    }))
 }
 
 /// Unpack a compressed tarball into a target directory.
@@ -203,9 +247,7 @@ fn unpack_with_limit(data: &[u8], target: &Path, max_bytes: u64) -> Result<(), T
         active: !target_existed,
     };
 
-    let decoder = zstd::Decoder::new(std::io::Cursor::new(data))
-        .map_err(|e| TarballError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?;
-    let mut archive = tar::Archive::new(decoder);
+    let mut archive = open(data)?;
     let mut total_bytes = 0_u64;
     let mut found_manifest = false;
     let mut paths = ArchivePaths::default();
@@ -272,9 +314,7 @@ fn unpack_with_limit(data: &[u8], target: &Path, max_bytes: u64) -> Result<(), T
 pub(crate) fn unpacked_tree_checksum(data: &[u8]) -> Result<String, TarballError> {
     use std::collections::BTreeMap;
 
-    let decoder = zstd::Decoder::new(std::io::Cursor::new(data))
-        .map_err(|e| TarballError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?;
-    let mut archive = tar::Archive::new(decoder);
+    let mut archive = open(data)?;
     let mut files = BTreeMap::<String, Vec<u8>>::new();
     let mut total_bytes = 0_u64;
     let mut found_manifest = false;
@@ -332,14 +372,13 @@ pub(crate) fn unpacked_tree_checksum(data: &[u8]) -> Result<String, TarballError
 
 fn reject_reserved_package_path(path: &Path) -> Result<(), TarballError> {
     let has_skipped_directory = path.components().any(|component| {
-        component
-            .as_os_str()
-            .to_str()
-            .is_some_and(crate::package_fs::is_skipped_package_dir)
+        component.as_os_str().to_str().is_some_and(|name| {
+            crate::package_fs::is_skipped_package_dir(&name.to_ascii_lowercase())
+        })
     });
     let is_cache_file = path.file_name().is_some_and(|name| {
-        name == std::ffi::OsStr::new(CACHE_METADATA_FILE)
-            || name == std::ffi::OsStr::new(CACHE_ARCHIVE_FILE)
+        name.eq_ignore_ascii_case(CACHE_METADATA_FILE)
+            || name.eq_ignore_ascii_case(CACHE_ARCHIVE_FILE)
     });
     if has_skipped_directory || is_cache_file {
         Err(TarballError::InvalidPath(path.to_path_buf()))
@@ -354,27 +393,33 @@ fn is_windows_reserved_name(component: &str) -> bool {
         .next()
         .unwrap_or(component)
         .trim_end_matches(' ');
-    let bytes = stem.as_bytes();
-    if bytes.len() == 3 {
-        bytes.eq_ignore_ascii_case(b"CON")
-            || bytes.eq_ignore_ascii_case(b"PRN")
-            || bytes.eq_ignore_ascii_case(b"AUX")
-            || bytes.eq_ignore_ascii_case(b"NUL")
-    } else if bytes.len() == 4 {
-        matches!(bytes[3], b'1'..=b'9')
-            && (bytes[..3].eq_ignore_ascii_case(b"COM") || bytes[..3].eq_ignore_ascii_case(b"LPT"))
-    } else {
-        false
+    let stem = stem.to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
     }
+    // Windows reads the superscript digits as port numbers too.
+    stem.strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|port| {
+            let mut port = port.chars();
+            matches!(port.next(), Some('0'..='9' | '¹' | '²' | '³')) && port.next().is_none()
+        })
 }
 
 fn normalize_archive_path(path: &Path) -> Result<(PathBuf, String), TarballError> {
     let raw = path
         .to_str()
         .ok_or_else(|| TarballError::InvalidPath(path.to_path_buf()))?;
-    // Reject backslashes and ASCII control characters before calling
-    // `path.components()` so Windows does not split `a\b` into two components.
-    if raw.bytes().any(|b| b == b'\\' || b.is_ascii_control()) {
+    // Reject the characters that Windows cannot store before calling
+    // `path.components()`: it splits `a\b` into two components and reads `a:b`
+    // as a drive or as a second stream of the file `a`.
+    if raw
+        .bytes()
+        .any(|b| br#"\:<>"|?*"#.contains(&b) || b.is_ascii_control())
+    {
         return Err(TarballError::InvalidPath(path.to_path_buf()));
     }
 
@@ -411,6 +456,8 @@ struct ArchivePaths {
     explicit: BTreeSet<String>,
     files: BTreeSet<String>,
     directories: BTreeSet<String>,
+    /// Total length of the paths above.
+    bytes: u64,
 }
 
 impl ArchivePaths {
@@ -421,6 +468,7 @@ impl ArchivePaths {
         is_directory: bool,
     ) -> Result<(), TarballError> {
         let folded = canonical_path.to_lowercase();
+        self.count(&folded)?;
         if !self.explicit.insert(folded.clone()) {
             return Err(TarballError::InvalidPath(path.to_path_buf()));
         }
@@ -430,9 +478,12 @@ impl ArchivePaths {
             if self.files.contains(parent) {
                 return Err(TarballError::InvalidPath(path.to_path_buf()));
             }
-            if !self.directories.contains(parent) {
-                self.directories.insert(parent.to_owned());
+            // A known directory's own parents were checked when it was added.
+            if self.directories.contains(parent) {
+                break;
             }
+            self.count(parent)?;
+            self.directories.insert(parent.to_owned());
             ancestor = parent;
         }
 
@@ -446,6 +497,17 @@ impl ArchivePaths {
                 return Err(TarballError::InvalidPath(path.to_path_buf()));
             }
             self.files.insert(folded);
+        }
+        Ok(())
+    }
+
+    fn count(&mut self, path: &str) -> Result<(), TarballError> {
+        self.bytes += path.len() as u64;
+        if self.bytes > MAX_ARCHIVE_PATH_BYTES {
+            return Err(TarballError::TooLarge {
+                size: self.bytes,
+                max: MAX_ARCHIVE_PATH_BYTES,
+            });
         }
         Ok(())
     }
@@ -593,7 +655,7 @@ mod tests {
             tar_data.extend(std::iter::repeat_n(0, padding));
         }
         tar_data.extend([0_u8; 1024]);
-        zstd::encode_all(tar_data.as_slice(), 22).unwrap()
+        zstd::encode_all(tar_data.as_slice(), 3).unwrap()
     }
 
     #[test]
@@ -877,6 +939,52 @@ mod tests {
         );
     }
 
+    /// The tar library keeps a long entry name whole in memory, so the limit
+    /// on file contents alone does not stop it.
+    #[test]
+    fn an_endless_long_name_is_refused() {
+        let manifest = b"[package]\nname=\"x\"\nversion=\"1.0.0\"\n";
+        let name = vec![b'a'; usize::try_from(MAX_ARCHIVE_BYTES).unwrap()];
+        let tarball = compressed_raw_tar_with_types(&[
+            (b"hew.toml", manifest, b'0'),
+            (b"long", &name, b'L'),
+            (b"file", b"", b'0'),
+        ]);
+        assert!(tarball.len() < 100_000);
+
+        let target = tempfile::tempdir().unwrap();
+        for error in [
+            unpack(&tarball, &target.path().join("package")).unwrap_err(),
+            unpacked_tree_checksum(&tarball).unwrap_err(),
+        ] {
+            assert!(
+                error.to_string().contains("expands to more than"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_with_too_many_directories_is_refused() {
+        let manifest = b"[package]\nname=\"x\"\nversion=\"1.0.0\"\n";
+        let path = "a/".repeat(50_000) + "b";
+        let tarball = compressed_raw_tar_with_types(&[
+            (b"hew.toml", manifest, b'0'),
+            (b"long", path.as_bytes(), b'L'),
+            (b"file", b"", b'0'),
+        ]);
+        let target = tempfile::tempdir().unwrap();
+        for error in [
+            unpack(&tarball, &target.path().join("package")).unwrap_err(),
+            unpacked_tree_checksum(&tarball).unwrap_err(),
+        ] {
+            assert!(
+                matches!(error, TarballError::TooLarge { max, .. } if max == MAX_ARCHIVE_PATH_BYTES),
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     fn normalize_rejects_backslash_and_control_characters() {
         let manifest = b"[package]\nname=\"x\"\nversion=\"1.0.0\"\n";
@@ -885,6 +993,8 @@ mod tests {
             b"bad\x01.hew".as_slice(),
             b"bad\n.hew".as_slice(),
             b"bad\x7f.hew".as_slice(),
+            b"what?.hew".as_slice(),
+            b"a<b.hew".as_slice(),
         ] {
             let tarball = compressed_raw_tar(&[(b"hew.toml", manifest), (bad, b"x")]);
             let dst = tempfile::tempdir().unwrap();
@@ -944,7 +1054,7 @@ mod tests {
             "console.hew",
             "control.hew",
             "com10.hew",
-            "lpt0.hew",
+            "lpt.hew",
             "auxiliary.hew",
             "nullable.hew",
             "printf.hew",
@@ -954,6 +1064,25 @@ mod tests {
                 unpacked_tree_checksum(&tarball).is_ok(),
                 "expected {allowed:?} to be accepted"
             );
+        }
+    }
+
+    #[test]
+    fn packing_refuses_what_unpacking_would() {
+        let file = |path: &str| crate::package_fs::PackageFile {
+            path: path.to_string(),
+            contents: Vec::new(),
+        };
+        assert!(pack_files(&[file("hew.toml"), file("src/lib.hew")]).is_ok());
+        for files in [
+            [file("hew.toml"), file("aux.hew")],
+            [file("hew.toml"), file("Hew.toml")],
+            [file("hew.toml"), file("Target/x.hew")],
+        ] {
+            assert!(matches!(
+                pack_files(&files),
+                Err(TarballError::InvalidPath(_))
+            ));
         }
     }
 

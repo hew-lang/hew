@@ -4,7 +4,7 @@ intent = "A declared error that no caller receives faults its actor with the err
 source = "cases/actor-one-way-failure-text.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "wasi", "vm"]
+engines = ["driver", "wasi"]
 
 [case.expected]
 stdout = "Failed: wrench is missing\nlease 1 closed\n"

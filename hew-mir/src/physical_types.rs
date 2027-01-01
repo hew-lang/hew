@@ -1834,6 +1834,7 @@ impl PhysicalDebug {
             .sites
             .values()
             .map(|site| site.offset)
+            .chain([function.decl])
             .chain(function.returned)
             .filter_map(|offset| {
                 self.fault_site_id(hew_sir::SemSourceSite {
@@ -1977,6 +1978,28 @@ pub struct PhysicalDebugFunction {
     /// Source byte of the last value the body returns, where a refused reply
     /// is located. A debugger stops at the closing brace instead.
     pub returned: Option<u32>,
+}
+
+impl PhysicalDebugFunction {
+    /// An exhausted call fails at its declaration, before the first
+    /// statement. Keep that fault position out of the debugger's line table.
+    #[must_use]
+    pub fn terminator_fault_site(&self, block: &PhysicalBlock) -> Option<SemSourceSite> {
+        let offset = match block.terminator {
+            PhysicalTerminator::StackCheck { .. }
+            | PhysicalTerminator::Safepoint {
+                checks_stack: true, ..
+            } => self.decl,
+            _ => {
+                let index = super::index_key(block.ops.len());
+                self.sites.get(&(block.id, index))?.offset
+            }
+        };
+        Some(SemSourceSite {
+            file: self.file,
+            offset,
+        })
+    }
 }
 
 /// One position in the body's file and its lexical block, if any.

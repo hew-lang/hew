@@ -4,7 +4,7 @@ intent = "A main that requests shutdown finishes its own calls and sends."
 source = "cases/program-end-main-calls-after-its-own-request.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "sent\nran\nanswered\nstopped\n"

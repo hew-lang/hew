@@ -5,7 +5,7 @@ source = "cases/debug-fixed-array.hew"
 suites = ["acceptance"]
 kind = "run"
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

@@ -4,7 +4,7 @@ intent = "Encoding a value nested deeper than a document may be fails in every f
 source = "cases/codec-encode-depth.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

@@ -4,7 +4,7 @@ intent = "A trait's own parameters take the impl's trait arguments in its defaul
 source = "cases/trait-default-trait-parameters.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "d2\nx\ny\n7\nagain\n6\n"

@@ -268,6 +268,7 @@ impl ModulePlan<'_> {
         if locals.len() > 50000 {
             return Err("function exceeds wasm local limit".into());
         }
+        self.max_locals = self.max_locals.max(params as usize + locals.len());
         if stack > 1024 * 1024 {
             return Err(format!(
                 "frame of {stack} bytes exceeds the WASI shadow stack"

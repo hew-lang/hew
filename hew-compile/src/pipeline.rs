@@ -83,25 +83,23 @@ impl TypeCheckResult {
             .map_err(|error| crate::session_error_to_frontend(error, &self.sources))?;
         // The tag budget is independent of pointer width. Check instantiated
         // enums only, so an unused declaration needs no representation.
-        if !output.target().sandbox {
-            for shape in &output.semantics().module.variant_shapes {
-                hew_mir::physical::variant_tag_bits(
-                    shape.variants.len(),
-                    shape.is_indirect,
-                    &shape.enum_ty,
-                )
-                .map_err(|error| {
-                    vec![FrontendDiagnostic::stage_message(
-                        "E_LIMIT_LAYOUT",
-                        hew_types::error::DiagChannel::Limitation,
-                        crate::diagnostics::DiagnosticSource::Frontend,
-                        error.message,
-                        None,
-                        Vec::new(),
-                        Vec::new(),
-                    )]
-                })?;
-            }
+        for shape in &output.semantics().module.variant_shapes {
+            hew_mir::physical::variant_tag_bits(
+                shape.variants.len(),
+                shape.is_indirect,
+                &shape.enum_ty,
+            )
+            .map_err(|error| {
+                vec![FrontendDiagnostic::stage_message(
+                    "E_LIMIT_LAYOUT",
+                    hew_types::error::DiagChannel::Limitation,
+                    crate::diagnostics::DiagnosticSource::Frontend,
+                    error.message,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                )]
+            })?;
         }
         Ok(Some(output.with_sources(Arc::clone(&self.sources))))
     }
@@ -270,8 +268,6 @@ fn typecheck_in_mode(
     checker.set_pointer_width(options.target.pointer_width());
     if options.target.is_wasm_target() {
         checker.enable_wasm_target();
-    } else if options.target.sandbox {
-        checker.enable_sandbox_target();
     }
     if options.repl_fragment {
         checker.set_repl_fragment();

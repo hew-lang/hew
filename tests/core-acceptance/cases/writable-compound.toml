@@ -4,7 +4,7 @@ intent = "Nested compound writes check each target before evaluating the right o
 source = "cases/writable-compound.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "row\nelement\nvalue\nbounds\nzero\nwhole\n"

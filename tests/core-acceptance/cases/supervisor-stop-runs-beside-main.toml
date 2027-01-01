@@ -4,7 +4,7 @@ intent = "stop(sup) publishes the tree's teardown and returns at once; the teard
 source = "cases/supervisor-stop-runs-beside-main.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 

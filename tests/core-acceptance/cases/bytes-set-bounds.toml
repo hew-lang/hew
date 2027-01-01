@@ -1,0 +1,11 @@
+[[case]]
+id = "bytes-set-bounds"
+intent = "A store inside a bytes buffer updates it, and a store past the end faults after its cleanup releases the buffer."
+source = "cases/bytes-set-bounds.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "7 8 3\nreleased 3 bytes\n9\nreleased 3 bytes\n"
+exit = 1

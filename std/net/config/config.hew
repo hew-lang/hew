@@ -24,18 +24,18 @@ pub enum ConfigError {
 impl Display for ConfigError {
     fn fmt(self) -> string {
         match self {
-            ConfigError.Io { source, cause } => f"{source}: {cause}",
-            ConfigError.Parse { source, detail } => f"{source}: {detail}",
-            ConfigError.UnknownField { source, field } => f"{source}: {field}: unknown field",
+            ConfigError.Io { source, cause } => f"Io: {source}: {cause}",
+            ConfigError.Parse { source, detail } => f"Parse: {source}: {detail}",
+            ConfigError.UnknownField { source, field } => f"UnknownField: {source}: {field}",
             ConfigError.InvalidValue { source, field, expected } => {
                 if field.is_empty() {
-                    f"{source}: expected {expected}"
+                    f"InvalidValue: {source}: expected {expected}"
                 } else {
-                    f"{source}: {field}: expected {expected}"
+                    f"InvalidValue: {source}: {field}: expected {expected}"
                 }
             }
             ConfigError.MissingRequired { source, field } => {
-                f"{source}: {field}: missing required field"
+                f"MissingRequired: {source}: {field}"
             }
         }
     }

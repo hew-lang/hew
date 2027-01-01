@@ -332,9 +332,7 @@ impl Checker {
 
     /// Reject calls with no implementation on wasm32 before code generation.
     pub(super) fn reject_wasm_feature(&mut self, span: &Span, feature: WasmUnsupportedFeature) {
-        if !(self.wasm_target
-            || (self.sandbox_target && feature == WasmUnsupportedFeature::Distributed))
-        {
+        if !self.wasm_target {
             return;
         }
         let key = (SpanKey::in_module(span, self.current_module_idx), feature);
@@ -347,13 +345,8 @@ impl Checker {
             kind: TypeErrorKind::PlatformLimitation,
             span: span.clone(),
             message: format!(
-                "{} are not supported on {} — {}",
+                "{} are not supported on WASM32 — {}",
                 feature.label(),
-                if self.sandbox_target {
-                    "the sandbox VM"
-                } else {
-                    "WASM32"
-                },
                 feature.reason()
             ),
             notes: vec![],

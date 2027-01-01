@@ -1,7 +1,7 @@
 [[case]]
 id = "variant-edges"
 intent = "`?` and `return error` wrap an error in the one variant of the target enum that carries it alone, nested patterns reach the wrapped error, and a declared `From` takes precedence."
-source = "../../examples/sandbox-graduation/variant_edges.hew"
+source = "cases/variant-edges.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
 

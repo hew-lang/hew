@@ -4,7 +4,7 @@ intent = "A remote immutable alias forces old plus final capacity reservation be
 source = "cases/actor-owned-budget-remote-cow.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [2]
 
 [case.expected]

@@ -8,5 +8,5 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 code = "E_NOT_SEND"
-line = 15
-column = 21
+line = 7
+column = 29

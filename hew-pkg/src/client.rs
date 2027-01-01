@@ -352,7 +352,17 @@ impl RegistryClient {
             token: None,
             http: Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(30))
-                .timeout(std::time::Duration::from_mins(5))
+                .timeout(std::time::Duration::from_mins(30))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    let from = attempt.previous().last().map_or("", |url| url.as_str());
+                    if attempt.previous().len() >= 10 {
+                        attempt.error("too many redirects")
+                    } else if let Err(error) = validate_download_url(from, attempt.url().as_str()) {
+                        attempt.error(error.to_string())
+                    } else {
+                        attempt.follow()
+                    }
+                }))
                 .build(),
         }
     }

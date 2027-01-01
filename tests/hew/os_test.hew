@@ -45,9 +45,9 @@ fn test_set_env_rejects_nul_in_value_as_invalid_value() {
 #[test]
 fn test_env_error_display_names_the_rejected_name() {
     let err = EnvError.InvalidName("HEW=INVALID");
-    assert(to_string(err) == "invalid environment variable name: `HEW=INVALID`");
+    assert(to_string(err) == "InvalidName: `HEW=INVALID`");
     let bad_val = EnvError.InvalidValue("API_KEY");
-    assert(to_string(bad_val) == "invalid environment variable value for `API_KEY`: contains NUL");
+    assert(to_string(bad_val) == "InvalidValue: the value for `API_KEY` contains NUL");
 }
 
 #[test]

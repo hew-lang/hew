@@ -4,7 +4,7 @@ intent = "A var self call writes back to a variable, parameter, field, element, 
 source = "cases/var-self-place-forms.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

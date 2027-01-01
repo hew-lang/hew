@@ -12,11 +12,8 @@ fn main() {
     println(f"first:  {v[0]}");
     println(f"third:  {v[2]}");
     var total = 0;
-    // Sum by index: the sandbox VM iterates ranges but not collection values
-    // directly, so indexing is intentional here.
-    // hew:allow(needless_range_loop)
-    for i in 0..v.len() {
-        total = total + v[i];
+    for x in v {
+        total += x;
     }
     println(f"sum:    {total}");
 }

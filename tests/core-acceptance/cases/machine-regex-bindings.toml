@@ -4,7 +4,7 @@ intent = "Each generated evaluator gives regex bindings in the guard and body th
 source = "cases/machine-regex-bindings.hew"
 suites = ["acceptance"]
 timeout_seconds = 35
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "Idle\nab\n"

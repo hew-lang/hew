@@ -21,9 +21,9 @@ pub enum RouteConfigError {
 impl Display for RouteConfigError {
     fn fmt(self) -> string {
         match self {
-            .InvalidMethod(method) => f"invalid HTTP method: `{method}`",
-            .InvalidPattern(reason) => f"invalid route pattern: {reason}",
-            .DuplicateRoute(method, pattern) => f"duplicate route: {method} {pattern}",
+            .InvalidMethod(method) => f"InvalidMethod: `{method}`",
+            .InvalidPattern(reason) => f"InvalidPattern: {reason}",
+            .DuplicateRoute(method, pattern) => f"DuplicateRoute: {method} {pattern}",
         }
     }
 }
@@ -43,10 +43,10 @@ pub enum RouteError {
 impl Display for RouteError {
     fn fmt(self) -> string {
         match self {
-            .InvalidPath(reason) => f"invalid request path: {reason}",
-            .InvalidEncoding(error) => f"invalid request path encoding: {error}",
-            .NotFound => "route not found",
-            .MethodNotAllowed(methods) => "method not allowed; expected " + methods.join(", "),
+            .InvalidPath(reason) => f"InvalidPath: {reason}",
+            .InvalidEncoding(error) => f"InvalidEncoding: {error}",
+            .NotFound => "NotFound: no route matches",
+            .MethodNotAllowed(methods) => "MethodNotAllowed: expected " + methods.join(", "),
         }
     }
 }
@@ -64,9 +64,9 @@ pub enum ExtractError {
 impl Display for ExtractError {
     fn fmt(self) -> string {
         match self {
-            .Missing(name) => f"missing path parameter `{name}`",
-            .Number(name, error) => f"path parameter `{name}`: {error}",
-            .Boolean(name, value) => f"path parameter `{name}`: expected true or false, got `{value}`",
+            .Missing(name) => f"Missing: path parameter `{name}`",
+            .Number(name, error) => f"Number: path parameter `{name}`: {error}",
+            .Boolean(name, value) => f"Boolean: path parameter `{name}`: expected true or false, got `{value}`",
         }
     }
 }

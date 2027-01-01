@@ -4,7 +4,7 @@ intent = "Checked vector detach, mutation, slice, append and escaping nested cop
 source = "cases/actor-owned-budget-vector-operations.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [2]
 
 [case.expected]

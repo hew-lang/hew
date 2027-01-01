@@ -4,7 +4,7 @@ intent = "Closure and lambda actor bodies see an enclosing impl's type parameter
 source = "cases/lambda-actor-enclosing-bounds.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "5 1\nw 2\nitem 4 3\n"

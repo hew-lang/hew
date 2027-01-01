@@ -52,9 +52,9 @@ impl Display for UrlError {
             }
             .Resolve { path, base, reason } => {
                 if reason.is_empty() {
-                    f"url.resolve: cannot resolve `{path}` against `{base}`"
+                    f"Resolve: cannot resolve `{path}` against `{base}`"
                 } else {
-                    f"url.resolve: cannot resolve `{path}` against `{base}` ({reason})"
+                    f"Resolve: cannot resolve `{path}` against `{base}` ({reason})"
                 }
             }
         }
@@ -75,8 +75,8 @@ pub enum DecodeError {
 impl Display for DecodeError {
     fn fmt(self) -> string {
         match self {
-            .MalformedEscape(offset) => f"malformed percent escape at byte {offset}",
-            .InvalidUtf8(error) => f"decoded URL component: {error}",
+            .MalformedEscape(offset) => f"MalformedEscape: at byte {offset}",
+            .InvalidUtf8(error) => f"InvalidUtf8: {error}",
         }
     }
 }

@@ -1,0 +1,11 @@
+[[case]]
+id = "bytes-ops"
+intent = "Every bytes operation prints its value: construction, reads, ranges, mutation, equality, concatenation and run tests; a read past the end faults."
+source = "cases/bytes-ops.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "[1 2 3] 3 false true false\n7 2 0\n[2 3] [7 2] [2] [7 2 3]\n[10 11 7 2 3]\ntrue true\n3 4\n0 true\n[72 69 87 7 2 0 255]\ntrue false true true\n[72 69 87 33] [72 69 87]\n[72 69 87 63] [60 72 69 87] [1 2]\n"
+exit = 1

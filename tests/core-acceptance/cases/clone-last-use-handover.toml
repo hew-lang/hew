@@ -4,7 +4,7 @@ intent = "A last use that hands a value holding an Rc to a consume parameter, a 
 source = "cases/clone-last-use-handover.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

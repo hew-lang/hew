@@ -880,7 +880,7 @@ fn a_typed_value_is_refused_past_the_depth_its_document_may_have() {
             hew_codec::typed::encode(&shape, format, &chain(limit + 1)),
             Err(DecodeError::Invalid { reason, .. }) if reason.contains("nesting exceeds the limit")
         ));
-        // The VM leaves out the container that has no room.
+        // A decoder leaves out the container that has no room.
         let cut = (0..hew_codec::MAX_DEPTH).fold(Bridge::Null, |next, _| json!([[next]]));
         assert!(matches!(
             hew_codec::typed::encode(&shape, format, &cut),

@@ -4,7 +4,7 @@ intent = "A generic function forks, selects on, or sends to an actor a generator
 source = "cases/generator-send-fork-instances.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 [case.expected]
 stdout = "1\n2\n4\n5\n6\n7\n9\n10\n11\n12\n13\n"
 exit = 0

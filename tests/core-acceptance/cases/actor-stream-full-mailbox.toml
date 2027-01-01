@@ -4,7 +4,7 @@ intent = "A first pull waits for capacity behind an accepted message, even when 
 source = "cases/actor-stream-full-mailbox.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

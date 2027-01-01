@@ -1,0 +1,11 @@
+[[case]]
+id = "shift-out-of-range"
+intent = "A shift by the operand's width or more faults with ShiftOutOfRange."
+source = "cases/shift-out-of-range.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = ""
+exit = 1

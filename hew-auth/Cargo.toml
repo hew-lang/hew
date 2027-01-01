@@ -3,7 +3,7 @@ name = "hew-auth"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Shared JWT and password operations for Hew hosts and the browser VM"
+description = "Shared JWT and password operations for Hew hosts"
 repository = "https://github.com/hew-lang/hew"
 publish = false
 

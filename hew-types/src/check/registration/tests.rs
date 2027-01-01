@@ -174,7 +174,7 @@ mod failure_surface_lockstep_tests {
         }
     }
 
-    /// Native and sandbox crash projections address these fields by position.
+    /// Crash projections address these fields by position.
     #[test]
     fn embedded_crash_info_matches_runtime_field_order() {
         let parsed = hew_parser::parse(FAILURE_HEW);

@@ -272,7 +272,7 @@ pub fn suggest_module_import(path: &str) -> bool {
 /// checkout's `std/` as its shipped std; any other std is selected with
 /// `HEW_STD`.
 ///
-/// A host with no filesystem (the browser sandbox) serves the std compiled
+/// A host with no filesystem (a web page) serves the std compiled
 /// into it at its shipped spelling, `./std/...`, so its root is `.`.
 #[must_use]
 pub fn stdlib_search_paths() -> Vec<PathBuf> {

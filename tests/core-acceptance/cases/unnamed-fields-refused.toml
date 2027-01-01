@@ -1,0 +1,57 @@
+[[case]]
+id = "unnamed-fields-refused"
+intent = "Brackets, a missing position, the wrong number of fields, the wrong form of pattern and a pattern that can fail are each refused once on a type with unnamed fields."
+source = "cases/unnamed-fields-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_INDEXABLE"
+line = 15
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_INDEXABLE"
+line = 16
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_INDEXABLE"
+line = 17
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_INDEXABLE"
+line = 18
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_UNDEFINED_FIELD"
+line = 19
+column = 18
+
+[[case.expected.diagnostics]]
+code = "E_ARGUMENT_COUNT"
+line = 20
+column = 9
+
+[[case.expected.diagnostics]]
+code = "E_PATH_KIND_MISMATCH"
+line = 21
+column = 9
+
+[[case.expected.diagnostics]]
+code = "E_PATH_KIND_MISMATCH"
+line = 22
+column = 9
+
+[[case.expected.diagnostics]]
+code = "E_REFUTABLE_LET"
+line = 23
+column = 9
+
+[[case.expected.diagnostics]]
+code = "E_NON_EXHAUSTIVE_MATCH"
+line = 24
+column = 5

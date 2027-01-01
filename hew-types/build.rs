@@ -323,11 +323,10 @@ fn render_builtin_enums(enums: &[authority_codegen::DerivedBuiltinEnum]) -> Stri
         let variant_names_const = format!("{upper}_VARIANT_NAMES");
         writeln!(
             output,
-            "    BuiltinMonomorphicEnum {{ owner: {:?}, name: {:?}, canonical_name: {:?}, variants: {variants_const}, variant_names: {variant_names_const}, suppress_from_sandbox_emit: {} }},",
+            "    BuiltinMonomorphicEnum {{ owner: {:?}, name: {:?}, canonical_name: {:?}, variants: {variants_const}, variant_names: {variant_names_const} }},",
             enum_fact.owner,
             enum_fact.name,
-            enum_fact.canonical_name,
-            enum_fact.suppress_from_sandbox_emit
+            enum_fact.canonical_name
         )
         .unwrap();
     }

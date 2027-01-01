@@ -4,7 +4,7 @@ intent = "A nested child and two set members stall in their stop hooks. Each rel
 source = "cases/program-end-close-never-returns-nested.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "main done\nouter last stop\ninner last stop\nholder stop\nlease finish begins\nlease closed\ninner first stop\nlease finish begins\nlease closed\nlease finish begins\nlease closed\nouter first stop\n"

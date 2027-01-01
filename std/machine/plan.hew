@@ -42,10 +42,10 @@ pub enum CommitError {
 impl Display for CommitError {
     fn fmt(self) -> string {
         match self {
-            .Stale => "proposal belongs to another owner or revision",
-            .Exhausted => "revision exhausted",
-            .Invalid => "invariant rejected candidate",
-            .Step(error) => f"step failed: {error}",
+            .Stale => "Stale: the proposal belongs to another owner or revision",
+            .Exhausted => "Exhausted: no revision numbers are left",
+            .Invalid => "Invalid: an invariant rejected the candidate",
+            .Step(error) => f"Step: {error}",
         }
     }
 }

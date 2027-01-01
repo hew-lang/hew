@@ -4,7 +4,7 @@ intent = "The deterministic driver runs the read-then-write race to the same bal
 source = "cases/driver-lost-update.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["driver", "wasi", "vm"]
+engines = ["driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

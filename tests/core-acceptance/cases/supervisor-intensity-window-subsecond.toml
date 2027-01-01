@@ -4,7 +4,7 @@ intent = "A supervisor evaluates its limits once and recovers its restart budget
 source = "cases/supervisor-intensity-window-subsecond.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "budget\nwindow\n1\n1\n"

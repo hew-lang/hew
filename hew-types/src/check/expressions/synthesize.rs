@@ -2124,6 +2124,15 @@ impl Checker {
                     }
                 }
 
+                if self
+                    .type_def_view()
+                    .of(*head)
+                    .is_some_and(TypeDef::has_unnamed_fields)
+                {
+                    self.report_positional_index(object, &resolved_obj, index, span);
+                    return Ty::Error;
+                }
+
                 self.check_numeric_index(&index.0, &index.1);
                 // Bracket indexing via a named type's `.get()` method is no longer
                 // supported. Use the explicit method call instead.
@@ -2173,6 +2182,10 @@ impl Checker {
                 self.check_numeric_index(&index.0, &index.1);
                 (**elem).clone()
             }
+            Ty::Tuple(_) => {
+                self.report_positional_index(object, &resolved_obj, index, span);
+                Ty::Error
+            }
             other => {
                 self.check_numeric_index(&index.0, &index.1);
                 if *other != Ty::Error {
@@ -2185,6 +2198,47 @@ impl Checker {
                 Ty::Error
             }
         }
+    }
+
+    /// Refuse `s[0]` and `s[i]` on a tuple or a type with unnamed fields. Each
+    /// position has its own type, so it is written after a dot.
+    fn report_positional_index(
+        &mut self,
+        object: &Spanned<Expr>,
+        ty: &Ty,
+        index: &Spanned<Expr>,
+        span: &Span,
+    ) {
+        self.check_numeric_index(&index.0, &index.1);
+        let shown = ty.user_facing();
+        let mut error = if let Expr::Literal(Literal::Integer { value, .. }) = &index.0 {
+            TypeError::new(
+                TypeErrorKind::NotIndexable,
+                span.clone(),
+                format!("`[]` does not read a field of `{shown}`"),
+            )
+            .with_suggestion(format!("write the position after a dot: `.{value}`"))
+            .with_fix(hew_parser::diagnostic::DiagnosticFix::replace(
+                format!("Use `.{value}`"),
+                object.1.end..span.end,
+                format!(".{value}"),
+                hew_parser::diagnostic::Applicability::MachineApplicable,
+            ))
+        } else {
+            TypeError::new(
+                TypeErrorKind::NotIndexable,
+                span.clone(),
+                format!(
+                    "the position of a field of `{shown}` must be known when the program compiles"
+                ),
+            )
+            .with_suggestion(
+                "write it after a dot, as in `.0`; to pick an element while the program runs, \
+                 use an array, and to tell the fields apart, give them names",
+            )
+        };
+        error.source_module.clone_from(&self.current_module);
+        self.errors.push(error);
     }
 
     fn report_trait_index_assignment(&mut self, span: &Span) {
@@ -2276,9 +2330,6 @@ impl Checker {
         span: &Span,
     ) -> Ty {
         let lhs_ty = self.synthesize(&lhs.0, &lhs.1);
-        if let Some(rhs_ty) = self.resolve_is_type_pattern(&rhs.0) {
-            return self.synthesize_is_type_pattern(lhs, &lhs_ty, rhs, &rhs_ty, span);
-        }
         let rhs_ty = self.synthesize(&rhs.0, &rhs.1);
         let lhs_resolved = self.subst.resolve(&lhs_ty);
         let rhs_resolved = self.subst.resolve(&rhs_ty);

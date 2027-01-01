@@ -93,7 +93,8 @@ fn ip_parsing_and_classification() {
     assert(ipnet.is_private("fe80::1"));
     assert(ipnet.is_private("febf::1"));
     assert(!ipnet.is_private("fe7f::1"));
-    assert(!ipnet.is_private("fec0::1"));
+    assert(ipnet.is_private("fec0::1"));
+    assert(!ipnet.is_private("ff02::1"));
     assert(ipnet.is_private("::ffff:10.0.0.1"));
     assert(ipnet.is_private("::ffff:192.168.1.1"));
     assert(ipnet.is_private("::ffff:172.16.0.1"));
@@ -101,6 +102,24 @@ fn ip_parsing_and_classification() {
     assert(!ipnet.is_private("::ffff:8.8.8.8"));
     assert(!ipnet.is_private("::ffff:127.0.0.1"));
     assert(!ipnet.is_private("::1"));
+    for reserved in [
+        "0.0.0.0", "0.1.2.3", "100.64.0.1", "100.127.255.255", "192.0.0.8", "198.18.0.1", "198.19.255.255",
+        "::", "::10.0.0.1", "64:ff9b::a00:1", "64:ff9b:1::1", "2002:a00:1::", "2002:c0a8:101::1",
+    ] {
+        assert(ipnet.is_private(reserved));
+        assert(!ipnet.is_loopback(reserved));
+    }
+    for public in [
+        "1.0.0.1", "100.63.255.255", "100.128.0.0", "192.0.1.1", "198.17.255.255", "198.20.0.0",
+        "::8.8.8.8", "64:ff9b::808:808", "2002:808:808::", "2606:4700::1111",
+    ] {
+        assert(!ipnet.is_private(public));
+        assert(!ipnet.is_loopback(public));
+    }
+    for loopback in ["::127.0.0.1", "64:ff9b::7f00:1", "2002:7f00:1::"] {
+        assert(ipnet.is_loopback(loopback));
+        assert(!ipnet.is_private(loopback));
+    }
 }
 
 #[test]

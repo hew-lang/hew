@@ -4,7 +4,7 @@ intent = "A recursion that wraps its callback at each call runs from a Display h
 source = "cases/recursive-callback-hook.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 [case.expected]
 stdout = "4\n10\n4\n"
 exit = 0

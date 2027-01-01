@@ -16,16 +16,15 @@
   `WorkLimit::Host` now rejects extreme Argon2 parameters (`m_cost > 1 GiB`,
   `t_cost > 100`, `p_cost > 16`) before allocating, and `hew_password_*`
   operations offload onto the blocking pool.
-- **`std.net.ipnet` SSRF-safe classification.** `is_private()` now covers
-  IPv4 link-local (`169.254.0.0/16`), IPv6 unique local (`fc00::/7`), and IPv6
-  link-local (`fe80::/10`), and both `is_private()` and `is_loopback()` unwrap
-  IPv4-mapped IPv6 addresses (`::ffff:0:0/96`).
+- **`std.net.ipnet` address classification.** `is_private()` covers every range
+  that the public internet doesn't route, and both `is_private()` and
+  `is_loopback()` look at the IPv4 address inside an IPv6 address.
 - **`std.text.template` recursion depth limit.** Added a maximum nesting depth
   (`64`) for `{{if}}` and `{{range}}` blocks, returning
   `TemplateError.MaxDepthExceeded` instead of overflowing the stack.
-- **`std.log` field-key sanitization.** `log.field` sanitizes whitespace, `=`,
-  quotes, and control characters in keys so structured fields cannot inject
-  extra fields or break the wire format.
+- **`std.log` keeps messages, keys and values apart.** `log.field` replaces
+  whitespace, `=`, quotes and control characters in keys, a message can no
+  longer add fields, and each entry stays on one line.
 - **`hew live` reload control peer verification.** `hew_reload_start` now
   verifies control socket ownership/permissions and kernel peer credentials
   (`SO_PEERCRED` / `getpeereid`) before accepting `dlopen` patch paths.

@@ -95,13 +95,6 @@ filter = "binary(wasi_run_e2e)"
 test-group = "subprocess-intensive"
 
 [[profile.ci.overrides]]
-# These visit every ordering of small supervision trees and never wait. The
-# longest takes 105 s on a fast machine, and a slow Linux runner takes three
-# times as long.
-filter = "package(hew-runtime) and test(/^supervision::explore::/)"
-slow-timeout = { period = "300s", terminate-after = 3 }
-
-[[profile.ci.overrides]]
 # The Intel macOS release-gate runner is roughly three times slower than the
 # other supported runners: its release build alone takes 28.8 minutes, versus
 # about 7 minutes on Linux. The per-test ceiling exists to catch hung tests, so

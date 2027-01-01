@@ -2528,21 +2528,7 @@ mod tests {
             code_owner: std::ptr::null(),
             managed: &raw const metadata,
         };
-        let sink_metadata = hew_cabi::managed::HewManagedValueDescriptor {
-            slot_bytes: 8,
-            visit: Some(super::super::sender::hew_managed_visit_sink),
-        };
-        let sink_layout = HewValueLayout {
-            size: size_of::<*mut super::super::HewSink>(),
-            align: align_of::<*mut super::super::HewSink>(),
-            ownership_kind: HewTypeOwnershipKind::LayoutManaged,
-            release_flags: 0,
-            clone_fn: None,
-            drop_fn: None,
-            release_start: None,
-            code_owner: std::ptr::null(),
-            managed: &raw const sink_metadata,
-        };
+        let sink_layout = sink_layout();
         let mut sink = std::ptr::null_mut();
         // SAFETY: fresh pipe, cloned endpoint, and invocation live through cleanup.
         unsafe {

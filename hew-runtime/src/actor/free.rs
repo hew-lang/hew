@@ -511,13 +511,9 @@ pub(crate) unsafe fn cleanup_all_actors() {
 
 /// Free an actor's resources without untracking.
 ///
-/// Typed state teardown is decided only by the incarnation's explicit
-/// provenance and one-shot `state_drop_consumed` authority. Supervisor restart
-/// context is not evidence that state was consumed: init thunks and clone
-/// callbacks produce fresh independently-owned state, ordinary stops never open
-/// crash escrow, and a crash can occur before escrow takes ownership. Every
-/// free route therefore converges here and atomically consumes whichever owned
-/// authority remains; shallow-template borrowers never acquire one.
+/// The state is dropped here unless `state_drop_consumed` says it already was.
+/// Neither a crash nor a supervisor restart says so: a crash leaves the state
+/// with the actor, and a restart builds its own.
 ///
 /// # Safety
 ///
@@ -564,10 +560,8 @@ pub(crate) unsafe fn free_actor_resources(actor: *mut HewActor) {
         return;
     }
 
-    // Lifecycle state is not drop authority: an actor can be marked Crashed
-    // before any escrow touched its state, and in-dispatch recovery sets
-    // `state_drop_consumed` only after taking the escrow. That atomic bit is
-    // the once-only authority.
+    // A crashed actor still owns its state; only `state_drop_consumed` says
+    // that it was already dropped.
     //
     // `state_drop_fn` never runs on `a.init_state`: it is a byte copy of the
     // same wrapper as `a.state`, so its field pointers alias `a.state`'s and
@@ -1662,18 +1656,8 @@ pub(crate) unsafe fn actor_send_pinned_reply(
     // policy-drop, must stay caller-visible — a silently dropped ask would
     // leave the caller waiting forever for a reply that will never arrive.
     // SAFETY: the pin keeps the mailbox live; reply_channel is non-null and valid.
-    // Suspending asks must not park a scheduler worker while waiting for
-    // bounded `Block` capacity. A pending ask stays suspended on its reply
-    // channel; mailbox admission transfers its queued node to the actor FIFO.
     let result = unsafe {
-        mailbox::mailbox_send_with_reply_cooperative(
-            mb,
-            msg_type,
-            data,
-            size,
-            reply_channel,
-            caller,
-        )
+        mailbox::mailbox_send_with_reply(mb, msg_type, data, size, reply_channel, caller)
     };
     if result != 0 {
         return result;
@@ -2901,8 +2885,6 @@ pub(crate) fn install_hew_panic_hook() {
 /// This function never returns.
 #[no_mangle]
 pub extern "C-unwind" fn hew_panic() {
-    crate::cont::abort_if_crash_cleanup_finalizer_trap("Hew panic");
-
     {
         // The stamp publishes the crash code to the actor the scheduler is about
         // to transition to Crashed. Outside an actor it is a no-op read of a

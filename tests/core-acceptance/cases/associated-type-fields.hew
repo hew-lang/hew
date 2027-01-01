@@ -1,0 +1,50 @@
+trait Step {
+    type Next;
+    fn next(self) -> Self.Next;
+}
+
+type Pair<T: Step> {
+    value: T;
+    rest: Vec<T.Next>;
+}
+
+type Pairs<T: Step> = Vec<Pair<T>>;
+
+impl Step for i64 {
+    type Next = string;
+    fn next(self) -> string {
+        f"<{self}>"
+    }
+}
+
+impl<T: Step> Step for Vec<T> {
+    type Next = Vec<(i64, T)>;
+    fn next(self) -> Vec<(i64, T)> {
+        var out: Vec<(i64, T)> = [];
+        for item in self {
+            out.push((out.len(), item));
+        }
+        out
+    }
+}
+
+type Point {
+    x: i64;
+}
+
+impl Step for Point {
+    type Next = Pair<Point>;
+    fn next(self) -> Pair<Point> {
+        Pair { value: self, rest: [] }
+    }
+}
+
+fn main() {
+    let numbers: Pair<Vec<i64>> = Pair { value: [4, 5], rest: [[4, 5].next()] };
+    println(f"{numbers.rest:?}");
+    let same = numbers.clone();
+    println(same == numbers);
+    let pairs: Pairs<i64> = [Pair { value: 7, rest: [7.next()] }];
+    println(f"{pairs[0].rest:?}");
+    println(Point { x: 3 }.next().value.x);
+}

@@ -521,15 +521,10 @@ impl SourceSet {
             // Document keys are normalized on insertion. All descendants of
             // a directory are adjacent, so a peer lookup stays local.
             let dir = compile_time::normalize(dir);
-            return std::iter::once(&self.sources)
-                .chain(self.embedded.iter().map(|embedded| &embedded.files))
-                .flat_map(|files| {
-                    files
-                        .range(dir.clone()..)
-                        .take_while(|(path, _)| path.starts_with(&dir))
-                })
-                .filter(|(path, _)| path.parent() == Some(&dir))
-                .map(|(path, _)| path.clone())
+            return self
+                .documents_below(&dir)
+                .filter(|path| path.parent() == Some(&dir))
+                .map(Path::to_path_buf)
                 .collect();
         }
         let cwd = std::env::current_dir().unwrap_or_default();
@@ -541,6 +536,32 @@ impl SourceSet {
             })
             .map(|path| dir.join(path.file_name().expect("a source file has a name")))
             .collect()
+    }
+
+    /// The names of the directories inside `dir` that hold documents, for a
+    /// host without a filesystem.
+    pub(crate) fn directories_in(&self, dir: &Path) -> Vec<String> {
+        let dir = compile_time::normalize(dir);
+        let names: BTreeSet<String> = self
+            .documents_below(&dir)
+            .filter_map(|path| {
+                let mut below = path.strip_prefix(&dir).ok()?.iter();
+                let name = below.next()?.to_str()?;
+                below.next().map(|_| name.to_string())
+            })
+            .collect();
+        names.into_iter().collect()
+    }
+
+    fn documents_below<'a>(&'a self, dir: &'a Path) -> impl Iterator<Item = &'a Path> {
+        std::iter::once(&self.sources)
+            .chain(self.embedded.iter().map(|embedded| &embedded.files))
+            .flat_map(move |files| {
+                files
+                    .range(dir.to_path_buf()..)
+                    .map(|(path, _)| path.as_path())
+                    .take_while(move |path| path.starts_with(dir))
+            })
     }
 
     /// The recorded content of `path`, under its given or canonical spelling.

@@ -1,0 +1,12 @@
+[[case]]
+id = "associated-type-fields"
+intent = "Fields typed by an associated type compare, clone and render at each instance, including one whose impl names a type bounded by that impl and one reached through an alias."
+source = "cases/associated-type-fields.hew"
+engines = ["threads", "wasi"]
+suites = ["acceptance"]
+kind = "run"
+timeout_seconds = 60
+
+[case.expected]
+stdout = "[[(0, 4), (1, 5)]]\ntrue\n[<7>]\n3\n"
+exit = 0

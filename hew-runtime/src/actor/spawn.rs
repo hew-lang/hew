@@ -98,7 +98,6 @@ struct ActorSpawnConfig<'a> {
     /// no stop request can observe an actor without its hooks.
     terminate_fn: Option<unsafe extern "C-unwind" fn(*mut c_void)>,
     state_drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
-    state_clone_fn: Option<HewStateCloneFn>,
     state: *mut c_void,
     state_size: usize,
     dispatch: Option<HewDispatchFn>,
@@ -112,14 +111,7 @@ struct ActorSpawnConfig<'a> {
         reason = "receiver-side ABI bit is staged for the Machine Lane B cycle-detection consumer"
     )]
     cycle_capable: bool,
-    /// When true, `spawn_actor_internal` adopts `state` as a pre-built
-    /// `malloc`-compatible clone (set by [`hew_actor_spawn_opts_adopt`]) and
-    /// skips the second `deep_copy_state` that would create `init_state`.
-    /// The actor's `init_state` slot is left null: the supervisor's spec
-    /// holds the source-of-truth clone template, and direct-spawn restart
-    /// paths must re-allocate via `state_clone_fn` rather than reading
-    /// `actor.init_state`. Required to avoid byte-aliasing the cloned
-    /// wrapper's owned fields with a sibling `init_state` byte-copy.
+    /// Take `state` as it is, with no byte copy of it in `init_state`.
     adopt: bool,
     /// Runs with the actor's id before its `spawn` event, for a supervisor's
     /// own actor, which is named by its id.
@@ -233,7 +225,6 @@ fn build_spawned_actor(
     init_state: *mut c_void,
 ) -> Box<HewActor> {
     Box::new(HewActor {
-        sched_link_next: AtomicPtr::new(ptr::null_mut()),
         id: identity.id,
         state: config.state,
         state_size: config.state_size,
@@ -246,7 +237,6 @@ fn build_spawned_actor(
         coalesce_match_fn: config.coalesce_match_fn,
         terminate_fn: config.terminate_fn,
         state_drop_fn: config.state_drop_fn,
-        state_clone_fn: config.state_clone_fn,
         terminate_called: AtomicBool::new(false),
         terminate_finished: AtomicBool::new(false),
         dispatch_active: AtomicBool::new(false),
@@ -318,10 +308,6 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
             // Initialize the complete semantic identity before publishing liveness.
             // SAFETY: raw is owned by this unpublished spawn and fully initialized.
             (*raw).local_pid_id = token;
-            // A cancellation or rollback can admit a parked sender while
-            // the receiver is idle, even before its first capacity poll.
-            let mailbox = &*(*raw).mailbox.cast::<HewMailbox>();
-            mailbox.bind_wait_receiver(live_actors::ActorIncarnation::of(raw));
             #[cfg(all(test, not(target_arch = "wasm32")))]
             run_spawn_publication_hook();
             // The reserved slot belongs to this spawn, so tracking cannot collide.
@@ -346,12 +332,6 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
 /// - `config.state` must be a deep-copied allocation (or null for zero-sized state).
 /// - `config.mailbox` must be a valid mailbox pointer (already configured).
 unsafe fn spawn_actor_internal(mut config: ActorSpawnConfig<'_>) -> *mut HewActor {
-    // Adopt-state path (set by hew_actor_spawn_opts_adopt): `config.state` is
-    // already an independently-owned deep clone (state_clone_fn output); skip
-    // the second `deep_copy_state` and leave `init_state` null so the spec's
-    // clone-template is the sole source-of-truth for future restarts. Avoids
-    // byte-aliasing the cloned wrapper's owned fields with a sibling
-    // `init_state` byte-copy.
     let init_state = if config.adopt {
         ptr::null_mut()
     } else {
@@ -457,7 +437,6 @@ pub unsafe extern "C" fn hew_actor_spawn(
             rejected_state_release: ptr::null_mut(),
             terminate_fn: None,
             state_drop_fn: None,
-            state_clone_fn: None,
             state: actor_state,
             state_size,
             dispatch,
@@ -489,7 +468,6 @@ pub(crate) fn spawn_supervisor_actor(
             rejected_state_release: ptr::null_mut(),
             terminate_fn: None,
             state_drop_fn: None,
-            state_clone_fn: None,
             state: ptr::null_mut(),
             state_size: 0,
             dispatch: None,
@@ -561,7 +539,6 @@ pub unsafe extern "C" fn hew_actor_spawn_opts(opts: *const HewActorOpts) -> *mut
             rejected_state_release: ptr::null_mut(),
             terminate_fn: None,
             state_drop_fn: None,
-            state_clone_fn: None,
             state: actor_state,
             state_size: opts.state_size,
             dispatch: opts.dispatch,
@@ -571,108 +548,6 @@ pub unsafe extern "C" fn hew_actor_spawn_opts(opts: *const HewActorOpts) -> *mut
             coalesce_match_fn: opts.coalesce_match_fn,
             cycle_capable: opts.cycle_capable != 0,
             adopt: false,
-            name: None,
-        })
-    }
-}
-
-/// Spawn a new actor that adopts a pre-built deep-clone of its initial state.
-///
-/// Companion to [`hew_actor_spawn_opts`] for supervisor-restart and other
-/// clone-aware spawn paths. The caller passes a freshly heap-allocated state
-/// wrapper (`cloned_state`) — typically the return value of the actor's
-/// codegen-emitted [`HewStateCloneFn`] — and this function consumes ownership
-/// of that allocation, wiring it directly into the new actor's `state` slot
-/// **without** an additional `deep_copy_state` (which would byte-alias the
-/// cloned wrapper's owned fields) and **without**
-/// allocating an `init_state` byte-copy alongside it.
-///
-/// `opts.init_state` is ignored on this path; the runtime reads only the
-/// scalar opts (`state_size`, `dispatch`, mailbox/overflow/coalesce/budget,
-/// cycle bit) and the adopted `cloned_state`.
-///
-/// **Ownership / failure**: on success, the returned actor owns
-/// `cloned_state` (released via `state_drop_fn` + `buf_free` at teardown).
-/// On failure (null return), this function performs a `buf_free` of
-/// `cloned_state`. The caller's `state_drop_fn` is **not** invoked on the
-/// failure path, so any owned heap fields inside the wrapper are leaked. The
-/// supervisor restart path tolerates this because spawn failure here implies
-/// system-wide OOM and the supervisor escalates.
-///
-/// Chosen over an `adopt_state: bool` field on `HewActorOpts` because the
-/// LLVM codegen at `hew-codegen-rs/src/llvm.rs` builds the opts struct as a
-/// fixed-shape 10-field literal — appending an `adopt_state` bit would read
-/// uninitialized stack pad from codegen-emitted callers and spuriously
-/// consume their borrowed `init_state` pointer (UAF). A separate ABI entry
-/// is forward-compatible without touching codegen.
-///
-/// # Safety
-///
-/// - `opts` must be a valid pointer to a [`HewActorOpts`].
-/// - `cloned_state` must be either null (when `state_size == 0`) or a
-///   `malloc`-compatible heap allocation of exactly `opts.state_size` bytes
-///   whose owned fields are independent deep clones (the
-///   [`HewStateCloneFn`] contract).
-/// - After this call returns, the caller MUST NOT free or otherwise touch
-///   `cloned_state`; ownership has transferred.
-pub unsafe extern "C" fn hew_actor_spawn_opts_adopt(
-    opts: *const HewActorOpts,
-    cloned_state: *mut c_void,
-) -> *mut HewActor {
-    if opts.is_null() {
-        // Caller still owns `cloned_state`; we have no way to release it
-        // safely (no state_drop_fn in scope), so we must not free it here.
-        // Returning null with the pointer retained matches the precondition.
-        return ptr::null_mut();
-    }
-    // SAFETY: Caller guarantees `opts` is valid.
-    let opts = unsafe { &*opts };
-
-    let mailbox = if opts.mailbox_capacity > 0 {
-        let capacity = usize::try_from(opts.mailbox_capacity).unwrap_or(usize::MAX);
-        let policy = parse_overflow_policy(opts.overflow);
-        // SAFETY: this function hands the mailbox to the new actor.
-        unsafe { mailbox::hew_mailbox_new_with_policy(capacity, policy) }
-    } else {
-        // SAFETY: this function hands the mailbox to the new actor.
-        unsafe { mailbox::hew_mailbox_new() }
-    };
-    let coalesce_fallback = parse_overflow_policy(opts.coalesce_fallback);
-    // SAFETY: mailbox pointer is valid.
-    unsafe {
-        mailbox::hew_mailbox_set_coalesce_config(
-            mailbox,
-            opts.coalesce_match_fn,
-            coalesce_fallback,
-        );
-        mailbox::hew_mailbox_set_message_drop_fn(mailbox, opts.message_drop_fn);
-    }
-
-    let budget = if opts.budget > 0 {
-        opts.budget
-    } else {
-        HEW_MSG_BUDGET
-    };
-
-    // SAFETY: cloned_state ownership has been transferred to us; mailbox is valid.
-    unsafe {
-        spawn_actor_internal(ActorSpawnConfig {
-            initial_state: HewActorState::Idle,
-            native: None,
-            native_state_release: None,
-            rejected_state_release: ptr::null_mut(),
-            terminate_fn: None,
-            state_drop_fn: None,
-            state_clone_fn: None,
-            state: cloned_state,
-            state_size: opts.state_size,
-            dispatch: opts.dispatch,
-            sys_dispatch: None,
-            mailbox: mailbox.cast(),
-            budget,
-            coalesce_match_fn: opts.coalesce_match_fn,
-            cycle_capable: opts.cycle_capable != 0,
-            adopt: true,
             name: None,
         })
     }
@@ -693,7 +568,7 @@ pub struct HewNativePeriodicHandler {
 ///
 /// # Safety
 /// State is a unique malloc allocation of `size` bytes, with initialized
-/// fields described by `state_drop` and `state_clone`. Callbacks and dispatch
+/// fields described by `state_drop`. Callbacks and dispatch
 /// remain valid for the actor's lifetime. The function consumes state on every
 /// outcome. `stop_release` is null or the generated `#[on(stop)]` sequence,
 /// which terminal cleanup runs once on the live state after a cooperative
@@ -711,7 +586,6 @@ pub unsafe extern "C" fn hew_actor_construct_native(
     size: usize,
     dispatch: HewDispatchFn,
     state_drop: unsafe extern "C" fn(*mut c_void),
-    state_clone: HewStateCloneFn,
     stop_release: Option<hew_cabi::value::HewValueReleaseStart>,
     capacity: i32,
     waiters: i32,
@@ -823,7 +697,6 @@ pub unsafe extern "C" fn hew_actor_construct_native(
             rejected_state_release,
             terminate_fn: None,
             state_drop_fn: Some(state_drop),
-            state_clone_fn: Some(state_clone),
             state,
             state_size: size,
             dispatch: Some(dispatch),
@@ -1644,7 +1517,6 @@ pub unsafe extern "C" fn hew_actor_spawn_bounded(
             rejected_state_release: ptr::null_mut(),
             terminate_fn: None,
             state_drop_fn: None,
-            state_clone_fn: None,
             state: actor_state,
             state_size,
             dispatch,

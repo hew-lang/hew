@@ -9,8 +9,8 @@ checks the caller's side of spec §5.10.3:
 - every call is answered.
 
 What the supervisor itself decides is not modelled here. The decision function
-the runtime calls (`hew-runtime/src/supervision`) is explored directly, in
-every ordering of small trees, by the `supervision::explore` tests.
+the runtime calls (`hew-supervision`) is explored directly, in every
+ordering of small trees, by its `explore` tests.
 
 ## Running
 

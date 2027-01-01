@@ -1,0 +1,77 @@
+// The program ends while a supervisor and one below it both rebuild. Ending the
+// outer restart takes the inner supervisor down, and the inner restart with it.
+actor Gate {
+    var tries: i64 = 0;
+
+    receive fn attempt() -> i64 {
+        tries += 1;
+        tries
+    }
+
+    receive fn attempts() -> i64 {
+        tries
+    }
+}
+
+actor First {
+    receive fn boom() {
+        panic("first");
+    }
+}
+
+actor Slow {
+    // The shutdown cancels its first replacement here.
+    init(gate: Gate) {
+        if gate.attempt().expect("gate") == 2 {
+            sleep(1h);
+        }
+    }
+}
+
+actor Leaf {
+    init(gate: Gate) {
+        if gate.attempt().expect("gate") == 3 {
+            sleep(1h);
+        }
+    }
+
+    receive fn boom() {
+        panic("leaf");
+    }
+}
+
+supervisor Inner(leaves: Gate) {
+    intensity: 5 within 60s;
+    child leaf: Leaf { gate: leaves };
+}
+
+supervisor Outer(leaves: Gate, slow: Gate) {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+    child first: First;
+    child inner: Inner { leaves: leaves };
+    child last: Slow { gate: slow };
+}
+
+fn wait_for(gate: Gate, tries: i64) {
+    while gate.attempts().expect("gate") < tries {
+        sleep(1ms);
+    }
+}
+
+fn main() {
+    let leaves = spawn Gate;
+    let slow = spawn Gate;
+    let outer = spawn Outer { leaves: leaves, slow: slow };
+    let _ = outer.first.boom();
+    wait_for(slow, 2);
+    println("the outer supervisor rebuilds");
+    let _ = outer.inner.leaf.boom();
+    wait_for(leaves, 3);
+    println("the inner one too");
+    let _ = outer.first.boom();
+    // The outer supervisor learns of the second crash.
+    sleep(50ms);
+    shutdown();
+    println("main returns");
+}

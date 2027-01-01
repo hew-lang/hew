@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-fault-repeats"
+intent = "A generator read again after its fault was handled reports the same fault, and closing it adds none."
+source = "cases/generator-fault-repeats.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "first 0\nhelper 0: Fault: generator failed\nhelper 1: Fault: generator failed\nhelper 2: Fault: generator failed\ndirect: Fault: generator failed\ntry: Fault: generator failed\nplain 0\nplain 0: Fault: generator failed\nplain 1: Fault: generator failed\nend\n"
+exit = 0

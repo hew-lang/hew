@@ -544,7 +544,6 @@ mod tests {
             pattern_plans: HashMap::default(),
             lang_items: hew_types::LangItemRegistry::new(),
             resolved_calls: HashMap::default(),
-            user_clone_record_seeds: vec![],
             import_type_name_aliases: HashMap::default(),
             ..TypeCheckOutput::default()
         }
@@ -1040,7 +1039,6 @@ trait Neat { /// Trait tidy.
             pattern_plans: HashMap::default(),
             lang_items: hew_types::LangItemRegistry::new(),
             resolved_calls: HashMap::default(),
-            user_clone_record_seeds: vec![],
             import_type_name_aliases: HashMap::default(),
             ..TypeCheckOutput::default()
         };
@@ -1145,7 +1143,6 @@ trait Neat { /// Trait tidy.
             pattern_plans: HashMap::default(),
             lang_items: hew_types::LangItemRegistry::new(),
             resolved_calls: HashMap::default(),
-            user_clone_record_seeds: vec![],
             import_type_name_aliases: HashMap::default(),
             ..TypeCheckOutput::default()
         };
@@ -1265,7 +1262,6 @@ trait Neat { /// Trait tidy.
             pattern_plans: HashMap::default(),
             lang_items: hew_types::LangItemRegistry::new(),
             resolved_calls: HashMap::default(),
-            user_clone_record_seeds: vec![],
             import_type_name_aliases: HashMap::default(),
             ..TypeCheckOutput::default()
         };

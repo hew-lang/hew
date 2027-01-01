@@ -784,18 +784,6 @@ pub struct TypeCheckOutput {
     pub indexed_place_operations: HashMap<SpanKey, WritableIndex>,
     pub errors: Vec<TypeError>,
     pub warnings: Vec<TypeError>,
-    /// Canonical record names (unqualified, matching the codegen thunk naming
-    /// convention) that appear as `clone` call sites in user code and are NOT
-    /// already seeded via actor-state or owned-Vec paths.
-    ///
-    /// Populated by the checker when it accepts a `RecordCloneInplace` rewrite.
-    /// Codegen consumes this via `IrPipeline::user_clone_record_seeds` to seed
-    /// `emit_state_clone_drop_synthesis` so the
-    /// `__hew_record_clone_inplace_<R>` body is emitted for records first
-    /// cloned at user-code call sites.
-    ///
-    /// Duplicates are harmless (the seed collector deduplicates).
-    pub user_clone_record_seeds: Vec<String>,
     pub type_defs: crate::LayeredMap<crate::NominalId, TypeDef>,
     /// Fully expanded alias targets keyed by their source declaration.
     pub resolved_type_aliases: HashMap<crate::DefId, TypeAliasDef>,
@@ -4054,8 +4042,6 @@ pub struct Checker {
     pub(super) module_registry: ModuleRegistry,
     pub(super) errors: Vec<TypeError>,
     pub(super) warnings: Vec<TypeError>,
-    /// Checker-side accumulator for [`TypeCheckOutput::user_clone_record_seeds`].
-    pub(super) user_clone_record_seeds: Vec<String>,
     pub(super) expr_types: HashMap<SpanKey, Ty>,
     pub(super) binding_types: HashMap<TypeBindingId, (Ty, Option<String>)>,
     pub(super) annotation_types: HashMap<SpanKey, (Ty, Option<String>)>,
@@ -4958,6 +4944,8 @@ pub struct Checker {
     /// Independent of [`Self::pointer_width`]: `wasm_target` governs only
     /// wasm32 capability gates, not the width of `isize`/`usize`.
     pub(super) wasm_target: bool,
+    /// The program is a side module, so its host may supply more than WASI.
+    pub(super) wasm_module_host: bool,
     /// Language pointer width governing `isize` and `usize`.
     pub(super) pointer_width: crate::PointerWidth,
     /// Whether the program under check is a synthetic `hew eval` REPL fragment.
@@ -5241,7 +5229,6 @@ impl Checker {
             module_registry,
             errors: Vec::new(),
             warnings: Vec::new(),
-            user_clone_record_seeds: Vec::new(),
             expr_types: HashMap::default(),
             binding_types: HashMap::default(),
             annotation_types: HashMap::default(),
@@ -5525,6 +5512,7 @@ impl Checker {
             impl_alias_scopes: Vec::new(),
             current_trait_for_self_projection: None,
             wasm_target: false,
+            wasm_module_host: false,
             pointer_width: crate::PointerWidth::Bits64,
             repl_fragment: false,
             is_stdlib_source: false,
@@ -5578,6 +5566,12 @@ impl Checker {
     /// to select the width of `isize` and `usize`.
     pub fn enable_wasm_target(&mut self) {
         self.wasm_target = true;
+    }
+
+    /// Admit the operations that a wasm module's host supplies. A program
+    /// linked with its own runtime runs under plain WASI, which has none.
+    pub fn enable_wasm_module_host(&mut self) {
+        self.wasm_module_host = true;
     }
 
     /// Set the language pointer width governing `isize` and `usize`.

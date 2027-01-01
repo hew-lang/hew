@@ -66,10 +66,10 @@ pub mod url;
 // net
 #[cfg(not(target_family = "wasm"))]
 pub mod dns;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
 pub mod http;
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
 mod bind_addr;
 #[cfg(not(target_family = "wasm"))]
 mod network_runtime;

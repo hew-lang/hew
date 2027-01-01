@@ -19,26 +19,16 @@ macro_rules! cabi_guard {
     };
 }
 
-#[cfg(any(feature = "await_race", feature = "read_slot"))]
-#[path = "../../../hew-runtime/src/await_cancel.rs"]
-mod await_cancel;
-#[cfg(all(kani, any(feature = "await", feature = "read_slot")))]
-#[path = "../../../hew-runtime/src/await_state.rs"]
-mod await_state;
 #[cfg(feature = "managed_budget")]
 #[path = "../../../hew-runtime/src/owned_value_budget/budget_limit.rs"]
 mod budget_limit;
-#[cfg(any(feature = "read_slot", feature = "vector"))]
+#[cfg(feature = "vector")]
 #[path = "../../../hew-runtime/src/bytes_value.rs"]
 mod bytes_value;
 #[cfg(feature = "cancellation")]
 #[path = "../../../hew-runtime/src/cancel_state.rs"]
 mod cancel_state;
-#[cfg(any(
-    feature = "cancellation_delivery",
-    feature = "await_race",
-    feature = "read_slot"
-))]
+#[cfg(feature = "cancellation_delivery")]
 #[path = "../../../hew-runtime/src/cancel_token.rs"]
 mod cancel_token;
 #[cfg(feature = "sleep_teardown")]
@@ -77,65 +67,9 @@ mod models;
 #[cfg(feature = "supervisor")]
 #[path = "../../../hew-runtime/src/lifetime/pin_state.rs"]
 mod pin_state;
-#[cfg(feature = "read_slot")]
-#[path = "../../../hew-runtime/src/read_slot.rs"]
-mod read_slot;
-#[cfg(all(
-    not(kani),
-    any(
-        feature = "cancellation_delivery",
-        feature = "await_race",
-        feature = "read_slot"
-    )
-))]
+#[cfg(feature = "cancellation_delivery")]
 #[path = "../../../hew-runtime/src/recycle.rs"]
 mod recycle;
-#[cfg(all(kani, feature = "read_slot"))]
-mod recycle {
-    // Kani 0.68.0 panics when lowering `std::panicking::catch_unwind` pulled in
-    // by `thread_local!` drop glue (`BoxCache::drop` / `ArcCache::drop`).
-    // `recycle.rs` documents that every recycled block keeps the exact `Box<T>`
-    // or `Arc<T>` layout and may always fall back directly to the allocator;
-    // this drop-free host stand-in keeps `cancel_token.rs` on that exact
-    // allocator contract under Kani.
-    use std::marker::PhantomData;
-    use std::sync::Arc;
-    use std::thread::LocalKey;
-
-    pub(crate) struct BoxCache<T: 'static>(PhantomData<T>);
-
-    impl<T: 'static> BoxCache<T> {
-        pub(crate) const fn new() -> Self {
-            Self(PhantomData)
-        }
-    }
-
-    pub(crate) struct ArcCache<T: 'static>(PhantomData<T>);
-
-    impl<T: 'static> ArcCache<T> {
-        pub(crate) const fn new() -> Self {
-            Self(PhantomData)
-        }
-    }
-
-    pub(crate) fn boxed<T: 'static>(_: &'static LocalKey<BoxCache<T>>, value: T) -> *mut T {
-        Box::into_raw(Box::new(value))
-    }
-
-    pub(crate) unsafe fn free_boxed<T: 'static>(_: &'static LocalKey<BoxCache<T>>, ptr: *mut T) {
-        if !ptr.is_null() {
-            drop(unsafe { Box::from_raw(ptr) });
-        }
-    }
-
-    pub(crate) fn arc<T: 'static>(_: &'static LocalKey<ArcCache<T>>, value: T) -> Arc<T> {
-        Arc::new(value)
-    }
-
-    pub(crate) fn release_arc<T: 'static>(_: &'static LocalKey<ArcCache<T>>, arc: Arc<T>) {
-        drop(arc);
-    }
-}
 #[cfg(feature = "semaphore")]
 #[path = "../../../hew-runtime/src/semaphore.rs"]
 mod semaphore;
@@ -143,8 +77,6 @@ mod semaphore;
     feature = "deadline",
     feature = "sleep_teardown",
     feature = "timer",
-    feature = "await_race",
-    feature = "read_slot",
     feature = "semaphore",
     feature = "reactor",
     feature = "periodic_loom"
@@ -162,9 +94,7 @@ mod runtime_sync;
 mod timer_kernel;
 #[cfg(any(
     feature = "timer",
-    feature = "await_race",
     feature = "sleep_teardown",
-    feature = "read_slot",
     feature = "semaphore",
     feature = "reactor_loom",
     feature = "periodic_loom"
@@ -175,8 +105,6 @@ mod timer_wheel;
 mod wake;
 #[cfg(not(any(feature = "executor", feature = "periodic_loom")))]
 use environment::actor;
-#[cfg(feature = "read_slot")]
-use environment::bytes;
 use environment::edges;
 #[cfg(all(
     any(feature = "semaphore", feature = "vector"),
@@ -189,18 +117,14 @@ use environment::observe;
 use environment::pid;
 #[cfg(any(
     feature = "timer",
-    feature = "await_race",
     feature = "sleep_teardown",
-    feature = "read_slot",
     feature = "semaphore",
     feature = "reactor_loom"
 ))]
 use environment::timer_periodic;
 #[cfg(feature = "vector")]
 use environment::trap_code;
-use environment::{
-    clock, coro_state, execution_context, fault, lifetime, platform, resume, tracing, util,
-};
+use environment::{clock, coro_state, execution_context, fault, lifetime, platform, tracing, util};
 #[cfg(feature = "executor")]
 use executor::{actor, cont, internal};
 #[cfg(feature = "executor")]

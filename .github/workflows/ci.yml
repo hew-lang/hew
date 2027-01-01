@@ -1255,6 +1255,12 @@ jobs:
           jq -s 'add | sort_by(.id)' build/wasm-host-cases/cases-*.json > build/wasm-host-cases/cases.json
           make -o wasm-host-cases wasm-host-browser-test WASM_HOST_BROWSERS="chromium webkit" \
             WASM_HOST_NODE="docker run --rm --init --shm-size=1g -v ${PWD}:${PWD}:ro -w $PWD $BROWSER_IMAGE node"
+      - name: Run the HTTP cases in Firefox
+        run: |
+          jq '[.[] | select(.id | contains("http"))]' build/wasm-host-cases/cases.json > build/wasm-host-cases/http.json
+          docker run --rm --init --shm-size=1g -e HOME=/root -v "${PWD}:${PWD}:ro" -w "$PWD" "$BROWSER_IMAGE" \
+            node hew-wasm-host/test/browser.mjs --runtime target/wasm32-wasip1/debug/hew_runtime.wasm \
+            --cases build/wasm-host-cases/http.json --browser firefox
 
   wasm-host-node:
     name: Node host

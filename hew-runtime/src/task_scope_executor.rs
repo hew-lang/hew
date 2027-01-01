@@ -201,7 +201,11 @@ impl TaskExecution {
                 {
                     driver.actor_turn = binding.actor_turn;
                     driver.rc_owner = binding.rc_owner;
+                    // A wait that began in another turn has not registered in
+                    // this one. The poll after the transfer registers it.
+                    self.wait.wake();
                     wait_graph::rehome(&self.wait, binding.actor_turn);
+                    self.phase.notify();
                 }
             }
         }

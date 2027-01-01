@@ -450,7 +450,6 @@ pub(crate) unsafe fn trap_with_code(code: i32, reported: bool) {
     if !reported {
         crate::fault::raise_trap(code);
     }
-    crate::cont::abort_if_crash_cleanup_finalizer_trap(trap_kind_name(code));
     let actor_stamped = crate::trap_code::stamp_current_actor_error_code(code);
     if actor_stamped && crate::execution_context::current_context_can_unwind() {
         std::panic::panic_any(crate::actor::HewPanic { code });
@@ -475,20 +474,6 @@ pub(crate) unsafe fn trap_with_code(code: i32, reported: bool) {
     // process termination without asking Rust's unwinder to cross foreign or
     // process-entry frames. Synchronous lifecycle contexts arrive here with an
     // actor stamped but intentionally return for that same generated fallback.
-}
-
-/// Map a trap code to a human-readable trap kind name.
-///
-/// Delegates to the canonical [`ExitReason`] naming so every registered trap
-/// code (including additions) prints its real name here — the local table this
-/// replaces had drifted, printing bare "Trap" for codes 207+. A raw signal
-/// number (not a registered trap code) stays "Trap": this diagnostic names
-/// codegen-emitted trap kinds, not hardware signals.
-fn trap_kind_name(code: i32) -> &'static str {
-    match ExitReason::from_error_code(code) {
-        ExitReason::Signal(_) | ExitReason::Normal => "Trap",
-        reason => reason.trap_kind_name(),
-    }
 }
 
 /// Readiness survives mailbox closure so the unique teardown owner can drain
@@ -1038,7 +1023,7 @@ use tree::Orders;
 pub(crate) use tree::Tree;
 pub(crate) use tree::{
     cut_restarts, delayed_returns, program_end, reset as reset_trees, restarting_faults,
-    resume_restarts, write_reports, Membership,
+    resume_restarts, write_reports, CutRestarts, Membership,
 };
 
 pub use child::*;

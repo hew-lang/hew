@@ -164,11 +164,6 @@ pub(crate) fn spin_waiter(ready: impl FnMut() -> bool) -> bool {
 }
 
 #[inline]
-pub(crate) fn publish_crash_cleanup_drain_to_signal_handler(active: bool) {
-    crate::signal::set_crash_cleanup_drain_active(active);
-}
-
-#[inline]
 pub(crate) fn local_route_slot() -> u16 {
     crate::runtime::rt_current_opt().map_or(0, |rt| rt.node.local_route_slot())
 }
@@ -227,6 +222,7 @@ pub(crate) unsafe fn fault_trap_bridge(code: std::ffi::c_int, reported: bool) {
 /// runtime itself failed.
 pub(crate) fn drain_to_quiescence() -> i32 {
     let _ = crate::shutdown::finish_program();
+    crate::shutdown_signal::program_done();
     crate::scheduler::hew_runtime_cleanup_after_main();
     crate::shutdown_signal::end_as_signalled();
     0

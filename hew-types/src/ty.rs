@@ -2332,6 +2332,17 @@ impl Ty {
         }
     }
 
+    /// How many types `self` is made of.
+    pub(crate) fn size(&self) -> usize {
+        let mut size = 0;
+        let mut pending = vec![self];
+        while let Some(ty) = pending.pop() {
+            size += 1;
+            ty.for_each_child(&mut |child| pending.push(child));
+        }
+        size
+    }
+
     /// Visit direct children without cloning or rebuilding their type trees.
     pub(crate) fn for_each_child<'a>(&'a self, f: &mut impl FnMut(&'a Ty)) {
         let _ = self.try_for_each_child(&mut |child| {

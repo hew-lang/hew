@@ -283,6 +283,8 @@ struct ModulePlan<'a> {
     helpers: HashMap<String, u32>,
     callback: u32,
     max_locals: usize,
+    /// The program runs on a stack that the host's probe cannot see.
+    suspends: bool,
 }
 fn reserve(p: &mut u32, n: u32, align: u32) -> EmitResult<u32> {
     if align > 16 || !align.is_power_of_two() {
@@ -352,6 +354,7 @@ impl Module<'_> {
             helpers: HashMap::default(),
             callback,
             max_locals: 0,
+            suspends: false,
         };
         let mut m = w::Module::new();
         let mut imports = w::ImportSection::new();
@@ -481,6 +484,10 @@ impl Module<'_> {
             p.helpers.insert(name, count);
             count += 1;
         }
+        p.suspends = p
+            .helpers
+            .keys()
+            .any(|name| hew_cabi::wasm_side::uses_net(name));
         let mut definitions = vec![];
         let mut table = vec![];
         let mut entry = false;

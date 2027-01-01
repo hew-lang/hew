@@ -947,7 +947,6 @@ mod tests {
     /// meet a real actor's.
     fn create_test_actor(n: u64) -> HewActor {
         HewActor {
-            sched_link_next: AtomicPtr::new(std::ptr::null_mut()),
             id: crate::lifetime::live_actors::never_issued_actor_id_for_test(n),
             state: std::ptr::null_mut(),
             state_size: 0,
@@ -960,7 +959,6 @@ mod tests {
             coalesce_match_fn: None,
             terminate_fn: None,
             state_drop_fn: None,
-            state_clone_fn: None,
             terminate_called: AtomicBool::new(false),
             terminate_finished: AtomicBool::new(false),
             dispatch_active: AtomicBool::new(false),

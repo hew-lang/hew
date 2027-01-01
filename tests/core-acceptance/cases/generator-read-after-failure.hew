@@ -1,0 +1,55 @@
+// Each read after a generator's failure reports it again. A body that its
+// reader's own cancellation or deadline ended is finished: a later read finds
+// no item, and the reader goes on.
+import std.stream;
+
+gen fn fails(label: string) -> i64 {
+    defer println(f"{label}: closed");
+    yield 1;
+    panic("no more");
+}
+
+gen fn spin(label: string) -> i64 {
+    defer println(f"{label}: closed");
+    yield 1;
+    var sum = 0;
+    loop {
+        sum = (sum + 1) % 1000;
+    }
+}
+
+fn main() {
+    let panics = fails("panics");
+    println(panics.next() ?? 0);
+    scope {
+        let _ = panics.next();
+    } handle _ {
+        println("panics: failed");
+    };
+    scope {
+        let _ = panics.next();
+    } handle _ {
+        println("panics: failed again");
+    };
+    let loops = spin("loops");
+    println(loops.next() ?? 0);
+    scope within 50ms {
+        let _ = loops.next();
+    } handle _ {
+        println("loops: out of time");
+    };
+    println(loops.next() ?? 0);
+    let items = stream.from_generator(fails("stream"));
+    println(items.recv() ?? 0);
+    scope {
+        let _ = items.recv();
+    } handle _ {
+        println("stream: failed");
+    };
+    scope {
+        let _ = items.recv();
+    } handle _ {
+        println("stream: failed again");
+    };
+    println("end");
+}

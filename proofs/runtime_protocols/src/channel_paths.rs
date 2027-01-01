@@ -1,6 +1,6 @@
 //! Order, backpressure, delivery and closure over every way into and out of a
-//! content channel: the native polls, the read-slot wait, the non-blocking
-//! calls and the blocking call of each end. Queues hold two messages, so an
+//! content channel: the native polls, the non-blocking calls and the blocking
+//! call of each end. Queues hold two messages, so an
 //! order defect shows, and an end comes with messages queued or with two
 //! waiters, so a partial one does.
 //!
@@ -10,11 +10,8 @@
 //! channel's lock is a deadlock too.
 
 use super::{consume, descriptor, envelope, new_core, refused, wake, Audit, Wake};
-use crate::channel_core::{ChannelCore, STREAM_AWAIT_READY, STREAM_AWAIT_SUSPEND};
+use crate::channel_core::ChannelCore;
 use crate::models::{model, Model};
-use crate::read_slot::{hew_read_slot_cancel, read_slot_refs_for_test, HewReadSlot, ReadStatus};
-use crate::read_slot::{hew_read_slot_free, hew_read_slot_new, hew_read_slot_status};
-use crate::resume::WAKES;
 use crate::runtime_sync::AtomicBool;
 use crate::wake::OwnedWaker;
 use hew_cabi::sink::TrySendResult;
@@ -29,16 +26,9 @@ enum Entry {
     Poll,
     Observed,
     Try,
-    Slot,
     Blocking,
 }
-const ENTRIES: [Entry; 5] = [
-    Entry::Poll,
-    Entry::Observed,
-    Entry::Try,
-    Entry::Slot,
-    Entry::Blocking,
-];
+const ENTRIES: [Entry; 4] = [Entry::Poll, Entry::Observed, Entry::Try, Entry::Blocking];
 
 /// How a receiver takes a message that is there.
 #[derive(Clone, Copy, Debug)]
@@ -63,26 +53,19 @@ enum Reader {
     Poll,
     Observed,
     Ready,
-    Slot,
     Blocking,
     BlockingReady,
 }
-const READERS: [Reader; 6] = [
+const READERS: [Reader; 5] = [
     Reader::Poll,
     Reader::Observed,
     Reader::Ready,
-    Reader::Slot,
     Reader::Blocking,
     Reader::BlockingReady,
 ];
 /// Every two receivers the channel keeps at once: one read slot, one native
 /// registration, any number of blocked threads.
-const READER_PAIRS: [[Reader; 2]; 14] = [
-    [Reader::Slot, Reader::Poll],
-    [Reader::Slot, Reader::Observed],
-    [Reader::Slot, Reader::Ready],
-    [Reader::Slot, Reader::Blocking],
-    [Reader::Slot, Reader::BlockingReady],
+const READER_PAIRS: [[Reader; 2]; 9] = [
     [Reader::Poll, Reader::Blocking],
     [Reader::Poll, Reader::BlockingReady],
     [Reader::Observed, Reader::Blocking],
@@ -99,15 +82,9 @@ const READER_PAIRS: [[Reader; 2]; 14] = [
 enum Writer {
     Poll,
     Observed,
-    Slot,
     Blocking,
 }
-const WRITERS: [Writer; 4] = [
-    Writer::Poll,
-    Writer::Observed,
-    Writer::Slot,
-    Writer::Blocking,
-];
+const WRITERS: [Writer; 3] = [Writer::Poll, Writer::Observed, Writer::Blocking];
 
 /// How a channel ends: its last sink closes, or a sender's crash faults it, for
 /// receivers, and its stream closes for senders.
@@ -138,46 +115,6 @@ impl End {
     }
 }
 
-/// A parked coroutine's read slot and the actor that owns it.
-struct Parked {
-    slot: *mut HewReadSlot,
-    actor: Box<crate::actor::HewActor>,
-}
-impl Parked {
-    fn new() -> Self {
-        Self {
-            slot: hew_read_slot_new(),
-            actor: Box::new(crate::actor::HewActor::new()),
-        }
-    }
-    fn send(&mut self, core: &ChannelCore, message: Vec<u8>) -> i32 {
-        unsafe { core.await_send(&mut *self.actor, self.slot, message) }
-    }
-    fn receive(&mut self, core: &ChannelCore) -> i32 {
-        unsafe { core.await_next(&mut *self.actor, self.slot) }
-    }
-    fn notified(&self) -> bool {
-        unsafe { hew_read_slot_status(self.slot) == ReadStatus::Data as i32 }
-    }
-}
-impl Drop for Parked {
-    /// The channel is gone, or has given this slot back.
-    fn drop(&mut self) {
-        if !std::thread::panicking() {
-            assert_eq!(
-                unsafe { read_slot_refs_for_test(self.slot) },
-                1,
-                "channel: a read slot reference was not given back once"
-            );
-        }
-        unsafe { hew_read_slot_free(self.slot) };
-    }
-}
-
-/// Moves a value to the thread that joins its owner.
-struct Local<T>(T);
-unsafe impl<T> Send for Local<T> {}
-
 /// A waiter whose wake re-enters `core`.
 fn reentrant(core: &Arc<ChannelCore>) -> Arc<Wake> {
     let wake = wake();
@@ -207,12 +144,6 @@ fn offer(core: &ChannelCore, entry: Entry, audit: &Audit, id: usize) -> bool {
             TrySendResult::Full => false,
             closed => panic!("channel: a send to an open channel answered {closed:?}"),
         },
-        Entry::Slot => {
-            let mut parked = Parked::new();
-            let accepted = parked.send(core, message) == STREAM_AWAIT_READY;
-            unsafe { core.detach_producer(parked.slot) };
-            accepted
-        }
         Entry::Blocking => {
             core.blocking_send(message);
             true
@@ -240,12 +171,6 @@ fn refuse(core: &ChannelCore, entry: Entry, audit: &Audit, id: usize) {
             status == 2
         }
         Entry::Try => core.try_send(message) == TrySendResult::Closed,
-        Entry::Slot => {
-            let mut parked = Parked::new();
-            let status = parked.send(core, message);
-            unsafe { core.detach_producer(parked.slot) };
-            status == STREAM_AWAIT_READY
-        }
         Entry::Blocking => {
             core.blocking_send(message);
             true
@@ -308,10 +233,8 @@ fn settled(audit: &Audit, created: usize, delivered: usize) {
 /// A channel that holds a message keeps no receiver waiting.
 fn readable(core: &Arc<ChannelCore>) {
     let wake = reentrant(core);
-    let parked = Parked::new().receive(core);
     assert!(
         core.poll_recv_ready(&observer(&wake)) == 1
-            && parked == STREAM_AWAIT_READY
             && core.wait_ready(&std::sync::atomic::AtomicBool::new(false)),
         "channel: a receiver waits beside an accepted message"
     );
@@ -334,8 +257,7 @@ fn ended(core: &Arc<ChannelCore>, end: End) {
         );
     }
     assert!(
-        Parked::new().receive(core) == STREAM_AWAIT_READY
-            && core.wait_ready(&std::sync::atomic::AtomicBool::new(false)),
+        core.wait_ready(&std::sync::atomic::AtomicBool::new(false)),
         "channel: a receiver waits at an ended channel"
     );
     for exit in [Exit::Pop, Exit::Blocking] {
@@ -364,8 +286,6 @@ struct Told {
     told: bool,
     /// The message it received as soon as it was answered.
     message: Option<usize>,
-    /// The actors resumed for it.
-    resumed: usize,
     wake: Option<Arc<Wake>>,
 }
 type Waiting = Box<dyn FnOnce() -> Told>;
@@ -376,18 +296,7 @@ fn registered(status: i32, message: Option<usize>, wake: Arc<Wake>) -> Told {
         status,
         told: notices == usize::from(status == 0),
         message,
-        resumed: 0,
         wake: Some(wake),
-    }
-}
-
-fn parked(status: i32, message: Option<usize>, parked: &Parked) -> Told {
-    Told {
-        status,
-        told: parked.notified() == (status == 0),
-        message,
-        resumed: usize::from(status == 0),
-        wake: None,
     }
 }
 
@@ -396,7 +305,6 @@ fn blocked(status: i32, message: Option<usize>) -> Told {
         status,
         told: true,
         message,
-        resumed: 0,
         wake: None,
     }
 }
@@ -440,14 +348,6 @@ fn begin_receive(core: &Arc<ChannelCore>, reader: Reader) -> Waiting {
                 drop(owner);
                 registered(status, message, wake)
             })
-        }
-        Reader::Slot => {
-            let mut waiter = Parked::new();
-            let (status, message) = match waiter.receive(core) {
-                STREAM_AWAIT_SUSPEND => (0, None),
-                _ => found(core),
-            };
-            Box::new(move || parked(status, message, &waiter))
         }
         Reader::Blocking => {
             let core = core.clone();
@@ -502,14 +402,6 @@ fn begin_send(core: &Arc<ChannelCore>, writer: Writer, message: Vec<u8>) -> Wait
                 registered(status, None, wake)
             })
         }
-        Writer::Slot => {
-            let mut waiter = Parked::new();
-            let status = match waiter.send(core, message) {
-                STREAM_AWAIT_SUSPEND => 0,
-                _ => 2,
-            };
-            Box::new(move || parked(status, None, &waiter))
-        }
         Writer::Blocking => {
             let core = core.clone();
             let thread = thread::spawn(move || core.blocking_send(message));
@@ -521,15 +413,10 @@ fn begin_send(core: &Arc<ChannelCore>, writer: Writer, message: Vec<u8>) -> Wait
     }
 }
 
-/// Everyone who waits is told, and exactly the parked ones are resumed.
-fn all_told(waiting: Vec<Waiting>, before: usize, lost: &str) -> Vec<Told> {
+/// Everyone who waits is told.
+fn all_told(waiting: Vec<Waiting>, lost: &str) -> Vec<Told> {
     let told: Vec<_> = waiting.into_iter().map(|told| told()).collect();
     assert!(told.iter().all(|told| told.told), "{lost}");
-    assert_eq!(
-        WAKES.load(Ordering::Relaxed) - before,
-        told.iter().map(|told| told.resumed).sum::<usize>(),
-        "{lost}"
-    );
     told
 }
 
@@ -665,7 +552,6 @@ fn blocked_sender(exit: Exit) {
 fn room(writers: [Writer; 2], exit: Exit) {
     let audit = Arc::new(Audit::new());
     let core = full(&audit);
-    let before = WAKES.load(Ordering::Relaxed);
     let c = core.clone();
     let receiver = thread::spawn(move || take(&c, exit));
     let waiting = [reentrant(&core), reentrant(&core)];
@@ -703,7 +589,6 @@ fn room(writers: [Writer; 2], exit: Exit) {
         (0, vec![1, message]),
         "channel: accepted messages were lost, repeated or reordered"
     );
-    assert_eq!(WAKES.load(Ordering::Relaxed), before);
     drop((core, owners));
     for wake in &waiting {
         assert_eq!(Arc::strong_count(wake), 1, "channel: a registration leaked");
@@ -715,137 +600,6 @@ fn room(writers: [Writer; 2], exit: Exit) {
             "channel: a message was not released once"
         );
     }
-}
-
-/// Two senders parked on a full channel are promoted in arrival order, one for
-/// each message received.
-fn promotion(exit: Exit) {
-    let audit = Audit::new();
-    let core = full(&audit);
-    let mut parked = [Parked::new(), Parked::new()];
-    for (n, sender) in parked.iter_mut().enumerate() {
-        assert_eq!(
-            sender.send(&core, envelope(&audit, 2 + n)),
-            STREAM_AWAIT_SUSPEND,
-            "channel: a full channel accepted a message"
-        );
-    }
-    let before = WAKES.load(Ordering::Relaxed);
-    let mut received = Vec::new();
-    for promoted in 1..=2 {
-        received.push(take(&core, exit));
-        assert_eq!(
-            [parked[0].notified(), parked[1].notified()],
-            [true, promoted == 2],
-            "channel: parked senders were not promoted in arrival order"
-        );
-        assert_eq!(
-            WAKES.load(Ordering::Relaxed) - before,
-            promoted,
-            "channel: a promoted sender was not woken once"
-        );
-    }
-    drain(&core, received, 0..4);
-    drop(core);
-    settled(&audit, 4, 4);
-}
-
-/// A receiver beside senders that park or enter receives in arrival order.
-fn promotion_race(exit: Exit) {
-    let audit = Arc::new(Audit::new());
-    let core = channel(&audit, 1);
-    assert!(offer(&core, Entry::Try, &audit, 0));
-    let (c, a) = (core.clone(), audit.clone());
-    let senders = thread::spawn(move || {
-        let mut parked = [Parked::new(), Parked::new()];
-        let waited = [0, 1].map(|n| parked[n].send(&c, envelope(&a, 1 + n)));
-        (Local(parked), waited)
-    });
-    let received = vec![take(&core, exit)];
-    let (Local(parked), waited) = senders.join().unwrap();
-    drain(&core, received, 0..3);
-    for (sender, waited) in parked.iter().zip(waited) {
-        assert!(
-            waited == STREAM_AWAIT_READY || sender.notified(),
-            "channel: a parked sender was never promoted"
-        );
-    }
-    drop(core);
-    drop(parked);
-    settled(&audit, 3, 3);
-}
-
-/// Detaching one of two parked senders releases its message and leaves the
-/// other to be promoted; detaching either again changes nothing.
-fn detached_sender(detached: usize) {
-    let audit = Audit::new();
-    let core = full(&audit);
-    let mut parked = [Parked::new(), Parked::new()];
-    for (n, sender) in parked.iter_mut().enumerate() {
-        // Message 2 belongs to the sender that stays.
-        let message = envelope(&audit, if n == detached { 3 } else { 2 });
-        assert_eq!(
-            sender.send(&core, message),
-            STREAM_AWAIT_SUSPEND,
-            "channel: a full channel accepted a message"
-        );
-    }
-    unsafe { core.detach_producer(parked[detached].slot) };
-    assert_eq!(
-        audit.released[3].load(Ordering::Relaxed),
-        1,
-        "channel: a detached sender's message was not released"
-    );
-    let received = vec![take(&core, Exit::Pop)];
-    assert_eq!(
-        parked.each_ref().map(Parked::notified),
-        [detached == 1, detached == 0],
-        "channel: a detach removed another sender"
-    );
-    for sender in &parked {
-        unsafe { core.detach_producer(sender.slot) };
-    }
-    drain(&core, received, 0..3);
-    drop(core);
-    settled(&audit, 4, 3);
-}
-
-/// Detaching a replaced receiver leaves its successor waiting; a detached
-/// receiver is not notified.
-fn detached_receiver() {
-    let audit = Audit::new();
-    let core = channel(&audit, 2);
-    let mut parked = [Parked::new(), Parked::new()];
-    for receiver in &mut parked {
-        assert_eq!(receiver.receive(&core), STREAM_AWAIT_SUSPEND);
-    }
-    unsafe { core.detach_consumer(parked[0].slot) };
-    assert!(offer(&core, Entry::Try, &audit, 0));
-    assert_eq!(
-        parked.each_ref().map(Parked::notified),
-        [false, true],
-        "channel: a detach removed another receiver"
-    );
-    let mut received = vec![take(&core, Exit::Pop)];
-    for id in 1..3 {
-        let mut abandoned = Parked::new();
-        assert_eq!(abandoned.receive(&core), STREAM_AWAIT_SUSPEND);
-        let before = WAKES.load(Ordering::Relaxed);
-        // Torn down before the channel learns of it, then after.
-        unsafe { hew_read_slot_cancel(abandoned.slot) };
-        if id == 1 {
-            unsafe { core.detach_consumer(abandoned.slot) };
-        }
-        assert!(offer(&core, Entry::Try, &audit, id));
-        assert!(
-            !abandoned.notified() && WAKES.load(Ordering::Relaxed) == before,
-            "channel: an abandoned receiver was notified"
-        );
-        received.push(take(&core, Exit::Pop));
-    }
-    drain(&core, received, 0..3);
-    drop(core);
-    settled(&audit, 3, 3);
 }
 
 /// Cancelling a blocked readiness wait ends it, and no other wait, without a
@@ -869,31 +623,17 @@ fn cancelled_wait() {
     );
 }
 
-/// A channel torn down with messages queued and senders and a receiver parked
-/// releases each once.
+/// A channel torn down with messages queued releases each once.
 fn abandoned() {
     let audit = Audit::new();
-    let core = full(&audit);
-    let mut parked = [Parked::new(), Parked::new()];
-    for (n, sender) in parked.iter_mut().enumerate() {
-        assert_eq!(
-            sender.send(&core, envelope(&audit, 2 + n)),
-            STREAM_AWAIT_SUSPEND
-        );
-    }
-    drop(core);
-    settled(&audit, 4, 0);
-    let core = channel(&Audit::new(), 2);
-    let mut receiver = Parked::new();
-    assert_eq!(receiver.receive(&core), STREAM_AWAIT_SUSPEND);
-    drop(core);
+    drop(full(&audit));
+    settled(&audit, 2, 0);
 }
 
 /// A receiver that waits again is notified once, through its last wait.
 fn replaced_receiver(first: Reader, second: Reader) {
     let audit = Audit::new();
     let core = channel(&audit, 2);
-    let before = WAKES.load(Ordering::Relaxed);
     let replaced = begin_receive(&core, first);
     let waiting = begin_receive(&core, second);
     assert!(offer(&core, Entry::Try, &audit, 0));
@@ -903,7 +643,6 @@ fn replaced_receiver(first: Reader, second: Reader) {
     );
     let told = all_told(
         vec![waiting],
-        before,
         "channel: a waiting receiver was never notified",
     );
     drain(&core, Vec::new(), 0..1);
@@ -934,7 +673,6 @@ fn least_capacity(entry: Entry, exit: Exit) {
 fn delivery(entry: Entry, reader: Reader) {
     let audit = Arc::new(Audit::new());
     let core = channel(&audit, 2);
-    let before = WAKES.load(Ordering::Relaxed);
     let (c, a) = (core.clone(), audit.clone());
     let sender = thread::spawn(move || {
         assert!(
@@ -944,11 +682,7 @@ fn delivery(entry: Entry, reader: Reader) {
     });
     let waiting = vec![begin_receive(&core, reader)];
     sender.join().unwrap();
-    let told = all_told(
-        waiting,
-        before,
-        "channel: a waiting receiver was never notified",
-    );
+    let told = all_told(waiting, "channel: a waiting receiver was never notified");
     let found = match told[0].status {
         0 => found(&core),
         status => (status, told[0].message),
@@ -984,29 +718,6 @@ fn ended_drain(entry: Entry, exit: Exit, end: End) {
     drain(&core, received, 0..2);
     drop(core);
     settled(&audit, 2, 2);
-}
-
-/// The message of a sender parked when the last sink closes is delivered too,
-/// and in its turn.
-fn ended_promotion(exit: Exit) {
-    let audit = Audit::new();
-    let core = full(&audit);
-    let mut sender = Parked::new();
-    assert_eq!(
-        sender.send(&core, envelope(&audit, 2)),
-        STREAM_AWAIT_SUSPEND,
-        "channel: a full channel accepted a message"
-    );
-    core.close_sink();
-    let received = (0..3).map(|_| take(&core, exit)).collect();
-    assert!(
-        sender.notified(),
-        "channel: a parked sender was never promoted"
-    );
-    ended(&core, End::LastSink);
-    drain(&core, received, 0..3);
-    drop(core);
-    settled(&audit, 3, 3);
 }
 
 /// A channel that ended accepts nothing and keeps no sender waiting, whether it
@@ -1052,18 +763,13 @@ fn beside_close<W>(
 /// waits.
 fn closed_reader(readers: &[Reader], end: End) {
     let core = channel(&Audit::new(), 2);
-    let before = WAKES.load(Ordering::Relaxed);
     let threads = readers
         .iter()
         .all(|reader| matches!(reader, Reader::Blocking | Reader::BlockingReady));
     let waiting = beside_close(&core, end, readers, threads, |_, &reader| {
         begin_receive(&core, reader)
     });
-    let told = all_told(
-        waiting,
-        before,
-        "channel: a waiting receiver was never notified",
-    );
+    let told = all_told(waiting, "channel: a waiting receiver was never notified");
     assert!(
         told.iter()
             .all(|told| [0, end.answer()].contains(&told.status)),
@@ -1088,15 +794,10 @@ fn closed_writer(writers: [Writer; 2], end: End) {
         channel(&audit, 2)
     };
     fill(&core, &audit);
-    let before = WAKES.load(Ordering::Relaxed);
     let waiting = beside_close(&core, end, &writers, threads, |n, &writer| {
         begin_send(&core, writer, envelope(&audit, 2 + n))
     });
-    let told = all_told(
-        waiting,
-        before,
-        "channel: a waiting sender was never notified",
-    );
+    let told = all_told(waiting, "channel: a waiting sender was never notified");
     assert!(
         told.iter().all(|told| [0, 2].contains(&told.status)),
         "channel: a closed channel accepted a message"
@@ -1156,20 +857,10 @@ pub(super) fn models() -> Vec<Model<'static>> {
             models.push(scenario("room", move || room([first, second], exit)));
         }
     }
-    for exit in EXITS {
-        models.push(scenario("promotion", move || promotion(exit)));
-    }
-    for exit in EXITS {
-        models.push(scenario("promotion_race", move || promotion_race(exit)));
-    }
-    for sender in 0..2 {
-        models.push(scenario("detached_sender", move || detached_sender(sender)));
-    }
-    models.push(scenario("detached_receiver", detached_receiver));
     models.push(scenario("cancelled_wait", cancelled_wait));
     models.push(scenario("abandoned", abandoned));
     let registered = [Reader::Poll, Reader::Observed, Reader::Ready];
-    for (first, second) in pairs(&registered).chain([(Reader::Slot, Reader::Slot)]) {
+    for (first, second) in pairs(&registered) {
         models.push(scenario("replaced_receiver", move || {
             replaced_receiver(first, second)
         }));
@@ -1194,9 +885,6 @@ pub(super) fn models() -> Vec<Model<'static>> {
                 }));
             }
         }
-    }
-    for exit in EXITS {
-        models.push(scenario("ended_promotion", move || ended_promotion(exit)));
     }
     for end in [End::LastSink, End::Fault, End::Stream] {
         for entry in ENTRIES {

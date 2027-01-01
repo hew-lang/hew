@@ -1331,6 +1331,7 @@ pub(crate) fn pin_incarnation(target: ActorIncarnation) -> Option<ActorPin> {
 /// Look up an actor by ID and, if live, call `f` with its raw pointer while
 /// guaranteeing the allocation cannot be freed for the duration of `f`.
 #[inline]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn with_actor_send_by_id<R>(
     actor_id: u64,
     f: impl FnOnce(*mut HewActor) -> R,

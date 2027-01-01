@@ -25,7 +25,6 @@ use crate::scheduler::NoWorkerSchedulerForTest;
 /// Build a minimal `HewActor` with sensible defaults.
 pub(crate) fn stub_actor() -> HewActor {
     HewActor {
-        sched_link_next: AtomicPtr::new(ptr::null_mut()),
         id: 1,
         state: ptr::null_mut(),
         state_size: 0,
@@ -38,7 +37,6 @@ pub(crate) fn stub_actor() -> HewActor {
         coalesce_match_fn: None,
         terminate_fn: None,
         state_drop_fn: None,
-        state_clone_fn: None,
         terminate_called: AtomicBool::new(false),
         terminate_finished: AtomicBool::new(false),
         dispatch_active: AtomicBool::new(false),

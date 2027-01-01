@@ -937,7 +937,7 @@ impl LowerCtx<'_> {
                 // The receiver is borrowed (Read): the coro `.next()` drive
                 // resumes the generator but does not consume the handle — it
                 // stays live for subsequent `.next()` calls and is freed by
-                // `hew_gen_coro_destroy` on its own scope-exit drop.
+                // the generator release on its own scope-exit drop.
                 let lowered_receiver = self.lower_expr(receiver, IntentKind::Read);
                 (
                     HirExprKind::GeneratorNext {

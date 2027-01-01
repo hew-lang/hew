@@ -44,8 +44,8 @@ fn cancelled(label: string) {
             sleep(1h);
         };
         await task;
-    } handle fault {
-        println(f"{label}: {fault}");
+    } handle _ {
+        println(f"{label} timed out");
     };
 }
 

@@ -5975,6 +5975,17 @@ class ExecutorV1 {
     }
   }
 
+  /// A construction runs within its caller's wait. A cancellation the caller
+  /// has not met yet reaches the construction at its first suspension; one
+  /// that never waits finishes, and so does its caller's turn.
+  private latchConstruction(
+    constructor: FrameContext | null,
+    caller: FrameContext,
+  ): void {
+    if (constructor && !caller.pollSuppression)
+      constructor.pendingCancellation ??= caller.pendingCancellation;
+  }
+
   /// A cancellation latched while the frame ran reaches it at its next
   /// suspension. The suspension is armed first, so cancelling it withdraws
   /// the wait and retires what it owns. A join answers for a failed member of
@@ -8027,7 +8038,7 @@ class ExecutorV1 {
         // Construction enters the same interpreter loop as its caller. Only
         // a real suspension queues work and advances deterministic scheduling.
         const start = () => {
-          if (layout.start != null)
+          if (layout.start != null) {
             actor.active = this.beginTurn(
               this.invokeFrame(
                 actor,
@@ -8040,7 +8051,8 @@ class ExecutorV1 {
               ),
               true,
             );
-          else started();
+            this.latchConstruction(actor.active, act.context);
+          } else started();
         };
         if (layout.max_heap_bytes != null) {
           actor.budget = new ManagedBudget(
@@ -8101,6 +8113,7 @@ class ExecutorV1 {
           return;
         }
         actor.active = this.beginTurn(init, true);
+        this.latchConstruction(actor.active, act.context);
         return;
       }
       case "mailbox_limits": {
@@ -8827,6 +8840,7 @@ class ExecutorV1 {
           const { value: child, done } = order.next();
           if (!done) {
             this.startChild(owner, child, next, fail);
+            this.latchConstruction(owner.constructor, act.context);
           } else {
             act.context.cancel = undefined;
             owner.restarting = null;
@@ -10294,24 +10308,6 @@ class ExecutorV1 {
                 stream.release = resume;
               else resume();
             };
-            // A turn whose cancellation was latched and never observed, as
-            // during a shielded abandonment action, completes cancelled even
-            // when it ran to its end: the caller learns the actor is gone,
-            // and the result is released as an undelivered reply.
-            const latched = frame.context.pendingCancellation;
-            if (latched?.kind === "panic" && latched.cancelled) {
-              this.closeValueAsync(
-                value,
-                null,
-                (closeFault) => {
-                  drained(closeFault);
-                  message.complete(null, "Dead");
-                },
-                actor,
-                actor.rcOwner,
-              );
-              return;
-            }
             this.trace.snapshot("actor.reply", {
               actor_id: actor.id,
               value: toJsonValue(value),

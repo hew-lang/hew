@@ -1,0 +1,11 @@
+[[case]]
+id = "terminate-while-recovering"
+intent = "An actor terminated while it recovers from failures ends as terminated, not crashed."
+source = "cases/terminate-while-recovering.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads"]
+
+[case.expected]
+stdout = "terminated\n"
+exit = 0

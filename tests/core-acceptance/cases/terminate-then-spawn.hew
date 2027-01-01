@@ -1,0 +1,69 @@
+// A construction that waits meets the cancellation; one that does not is no
+// suspension, and the handler goes on to reply.
+actor Init {
+    init(wait: bool) {
+        if wait {
+            sleep(5ms);
+        }
+        println("init");
+    }
+}
+
+actor Start {
+    let wait: bool;
+
+    #[on(start)]
+    fn began() {
+        if wait {
+            sleep(5ms);
+        }
+        println("start");
+    }
+}
+
+supervisor Pair(wait: bool) {
+    strategy: one_for_one;
+    intensity: 3 within 10s;
+
+    child first: Init { wait: wait };
+    child second: Init { wait: wait };
+}
+
+actor Work {
+    receive fn by_init(me: Work, wait: bool) -> string {
+        terminate(me);
+        stop(spawn Init { wait: wait });
+        "reply"
+    }
+
+    receive fn by_start(me: Work, wait: bool) -> string {
+        terminate(me);
+        stop(spawn Start { wait: wait });
+        "reply"
+    }
+
+    receive fn by_supervisor(me: Work, wait: bool) -> string {
+        terminate(me);
+        terminate(spawn Pair { wait: wait });
+        "reply"
+    }
+}
+
+fn show(reply: Result<string, ActorError>) {
+    match reply {
+        .Ok(value) => println(value),
+        .Err(error) => println(f"{error}"),
+    }
+}
+
+fn main() {
+    for wait in [false, true] {
+        println(f"wait {wait}");
+        let first = spawn Work;
+        show(first.by_init(first, wait));
+        let second = spawn Work;
+        show(second.by_start(second, wait));
+        let third = spawn Work;
+        show(third.by_supervisor(third, wait));
+    }
+}

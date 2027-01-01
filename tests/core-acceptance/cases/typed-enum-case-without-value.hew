@@ -1,0 +1,39 @@
+// An enum case without a value takes written type arguments, as one with a
+// value does.
+enum Shape<T> {
+    Empty;
+    Full(T);
+}
+
+type Crate<T> {
+    value: T;
+}
+
+impl<T> Crate<T> {
+    fn make(consume value: T) -> Crate<T> {
+        Crate<T> { value: value }
+    }
+}
+
+fn describe(shape: Shape<i64>) -> string {
+    match shape {
+        .Empty => "empty",
+        .Full(n) => f"full {n}",
+    }
+}
+
+fn empty<T>() -> Shape<T> {
+    Shape<T>.Empty
+}
+
+fn main() {
+    let missing = Option<string>.None;
+    println(missing ?? "none");
+    let nested = Option<Option<i64>>.Some(Option<i64>.None);
+    println(f"{nested.is_some()}");
+    println(describe(Shape<i64>.Empty));
+    println(describe(Shape<i64>.Full(3)));
+    println(describe(empty()));
+    let make = Crate<i64>.make;
+    println(f"{make(4).value}");
+}

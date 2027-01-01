@@ -1,0 +1,15 @@
+[[case]]
+id = "actor-ask-over-heap-limit-releases-callable"
+intent = "A request over the sending actor's heap limit faults the sender and releases the closure it would have sent, with its captured resource."
+source = "cases/actor-ask-over-heap-limit-releases-callable.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads"]
+workers = [1, 2]
+timeout_seconds = 30
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "closed 4\nover the limit\n"
+exit = 1

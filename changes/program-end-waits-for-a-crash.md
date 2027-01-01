@@ -1,14 +1,10 @@
 ### Fixed
 
-- A program with a `#[background]` actor waits for the replacement of a child
-  that `stop` or `terminate` ended. It ended while the replacement's `init`
-  still waited.
 - `terminate` of a child that waits for the shutdown brings the child back also
   when `main` returns right after it. In rare runs the program ended first.
-- A restart under way when `main` returns brings back every child it takes, also
-  while it waits for the stop hook or the `init` of a `#[background]` one, or
-  for the delay after that `init` failed. The program could end without the
-  others, or without a nested supervisor that came back after a delay.
+- A restart under way when `main` returns brings back every child it takes
+  also while it waits out the delay after a failed `init` of a `#[background]`
+  one. The program could end without the others.
 - On WASI, a group restart that takes only `#[background]` children no longer
   keeps a program open. Other targets already ended.
 - A child that fails just after a shutdown request or a Ctrl-C is restarted as

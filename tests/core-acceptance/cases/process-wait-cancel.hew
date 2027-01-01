@@ -15,21 +15,8 @@ fn threads() -> i64 {
     }
 }
 
-fn main() {
-    let args = os.args();
-    if args.len() > 1 {
-        if args[1] == "sleep" {
-            sleep(30s);
-        }
-        return;
-    }
-    // A wait that runs to its end starts the runtime's own I/O thread. One a
-    // deadline cancels may end before it does.
-    let quick = process.start(process.command(args[0], ["quick"])).expect("quick child starts");
-    let _ = quick.wait().expect("quick child ends");
-    let child = process.start(process.command(args[0], ["sleep"])).expect("sleeping child starts");
+fn cancelled_waits(child: process.Child) -> i64 {
     var deadlines = 0;
-    let before = threads();
     for _ in 0..100 {
         let outcome = scope within 2ms {
             match child.wait() {
@@ -46,6 +33,23 @@ fn main() {
             deadlines = deadlines + 1;
         }
     }
+    deadlines
+}
+
+fn main() {
+    let args = os.args();
+    if args.len() > 1 {
+        if args[1] == "sleep" {
+            sleep(30s);
+        }
+        return;
+    }
+    let child = process.start(process.command(args[0], ["sleep"])).expect("sleeping child starts");
+    // The first round starts the runtime's own I/O thread. Waiting for a child
+    // that has already ended would not.
+    let _ = cancelled_waits(child);
+    let before = threads();
+    let deadlines = cancelled_waits(child);
     let kept = threads() - before;
     println(f"deadlines: {deadlines}");
     println(f"threads kept: {kept}");

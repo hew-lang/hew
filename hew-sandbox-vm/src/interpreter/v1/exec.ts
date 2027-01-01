@@ -8030,20 +8030,37 @@ class ExecutorV1 {
             return;
           }
         }
-        if (layout.init != null)
-          actor.active = this.beginTurn(
-            this.invokeFrame(
-              actor,
-              layout.init,
-              [actor.state, ...args.slice(supplied)],
-              start,
-              failed,
-              actor.rcOwner,
-              true,
-            ),
+        if (layout.init == null) {
+          start();
+          return;
+        }
+        const given = args.slice(supplied);
+        let init: FrameContext;
+        try {
+          init = this.invokeFrame(
+            actor,
+            layout.init,
+            [actor.state, ...given],
+            start,
+            failed,
+            actor.rcOwner,
             true,
           );
-        else start();
+        } catch (error) {
+          if (!(error instanceof HeapExceeded)) throw error;
+          // `init` never ran, so its arguments still belong to the spawner.
+          const fault: Fault = { kind: "trap", trap: "heap_exceeded" };
+          this.running = false;
+          this.closeValueAsync(
+            { kind: "record", typeId: "", fields: given },
+            this.faultText(fault),
+            (closeFault) => failed(combineFaults(fault, closeFault)!),
+            act.context.actor,
+            act.rcOwner,
+          );
+          return;
+        }
+        actor.active = this.beginTurn(init, true);
         return;
       }
       case "mailbox_limits": {

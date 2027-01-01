@@ -64,7 +64,7 @@ pub(crate) struct ConstructionBudget {
     // The transfer ends before the inputs that it walks.
     transfer: ValueTransfer,
     backing: Option<Acquisition>,
-    _inputs: Box<Inputs>,
+    _inputs: Option<Box<Inputs>>,
 }
 // SAFETY: construction pins state; the budget mutex serializes preparation.
 unsafe impl Send for ConstructionBudget {}
@@ -134,21 +134,25 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
                 .as_ref()
                 .unwrap()
                 .clone();
-            let inputs = Box::new(Inputs {
-                state: HewManagedFrameOperation {
-                    layout: layout_pointer,
-                    slot: actor.state,
-                },
-                arguments,
-                count,
+            // The state alone needs no wrapper, and most actors start without
+            // arguments.
+            let inputs = (count != 0).then(|| {
+                Box::new(Inputs {
+                    state: HewManagedFrameOperation {
+                        layout: layout_pointer,
+                        slot: actor.state,
+                    },
+                    arguments,
+                    count,
+                })
             });
             let inputs_layout = INPUTS_LAYOUT;
-            let mut transfer = ValueTransfer::begin(
-                source,
-                cleanup.value_owner.clone(),
-                &raw const inputs_layout,
-                (&raw const *inputs).cast(),
+            let (layout, slot) = inputs.as_deref().map_or(
+                (layout_pointer.cast_const(), actor.state.cast_const()),
+                |inputs| (&raw const inputs_layout, (&raw const *inputs).cast()),
             );
+            let mut transfer =
+                ValueTransfer::begin(source, cleanup.value_owner.clone(), layout, slot);
             transfer.set_destination_actor(pin.as_ptr());
             transfer.set_waker(crate::wake::OwnedWaker::retain(
                 &*crate::coro_state::hew_coro_state_waker(construction),

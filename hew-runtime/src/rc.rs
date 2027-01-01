@@ -15,7 +15,7 @@ use std::alloc::{alloc, dealloc, Layout};
 use std::cell::Cell;
 use std::ffi::{c_char, c_void};
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// Header preceding the user data in an Rc allocation.
@@ -171,6 +171,34 @@ impl IntrusiveRcList {
 pub(crate) struct RcAllocations {
     inner: crate::runtime_sync::InlineMutex<Allocations>,
     waiters: crate::wake::ReadinessRegistrations,
+    /// Open task scopes whose tasks may use these allocations.
+    open_scopes: AtomicUsize,
+}
+
+/// The allocations that an open task scope's tasks use. They count the scope
+/// until it closes or its generator moves to another actor.
+#[derive(Debug)]
+pub(crate) struct ScopeOwner(Option<Arc<RcAllocations>>);
+
+impl ScopeOwner {
+    pub(crate) fn new(allocations: Option<Arc<RcAllocations>>) -> Self {
+        if let Some(allocations) = &allocations {
+            allocations.open_scopes.fetch_add(1, Ordering::Relaxed);
+        }
+        Self(allocations)
+    }
+
+    pub(crate) fn allocations(&self) -> Option<&Arc<RcAllocations>> {
+        self.0.as_ref()
+    }
+}
+
+impl Drop for ScopeOwner {
+    fn drop(&mut self) {
+        if let Some(allocations) = &self.0 {
+            allocations.open_scopes.fetch_sub(1, Ordering::Release);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -184,6 +212,11 @@ struct Allocations {
 unsafe impl Send for Allocations {}
 
 impl RcAllocations {
+    /// Whether tasks may still run that use these allocations.
+    pub(crate) fn has_open_scopes(&self) -> bool {
+        self.open_scopes.load(Ordering::Acquire) != 0
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         let allocations = self.inner.lock();
         allocations.blocks.is_empty() && allocations.transfer_pins == 0

@@ -350,9 +350,9 @@ pub unsafe extern "C" fn hew_checked_scope_new(
         cancel_token,
         checked_deadline: ptr::null_mut(),
         actor_turn: crate::owned_value_budget::transfer::current_binding().actor_turn,
-        rc_owner: crate::rc::current_allocations(),
+        rc_owner: crate::rc::ScopeOwner::new(crate::rc::current_allocations()),
         value_owner: crate::owned_value_budget::current_owner(),
-        _turn: crate::actor_native::TurnScope::open(),
+        turn: crate::actor_native::TurnScope::open(),
         cancelled: AtomicBool::new(false),
     }))
 }
@@ -368,7 +368,7 @@ pub unsafe extern "C" fn hew_checked_scope_set_rc_owner(
     // SAFETY: construction of this lexical scope has not published children.
     unsafe {
         (*scope).actor_turn = (*state).execution().actor_turn;
-        (*scope).rc_owner.clone_from(&(*state).execution().rc_owner);
+        (*scope).rc_owner = crate::rc::ScopeOwner::new((*state).execution().rc_owner.clone());
         (*scope)
             .value_owner
             .clone_from(&(*state).execution().value_owner);
@@ -585,11 +585,12 @@ pub unsafe extern "C" fn hew_managed_visit_task_scope(
             return 0;
         }
         if (*visitor).kind == HewManagedWalkKind::CommitTransfer {
+            (*scope).turn = crate::actor_native::TurnScope::default();
             (*scope).value_owner = crate::owned_value_budget::transfer::destination_owner(visitor);
             if let Some(binding) = crate::owned_value_budget::transfer::destination_binding(visitor)
             {
                 (*scope).actor_turn = binding.actor_turn;
-                (*scope).rc_owner = binding.rc_owner;
+                (*scope).rc_owner = crate::rc::ScopeOwner::new(binding.rc_owner);
             }
         }
         // A finished child can leave the list from its worker during the walk.

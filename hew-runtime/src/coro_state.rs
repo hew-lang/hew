@@ -7,7 +7,7 @@
 
 use crate::actor_native::wait_graph::Construction;
 use crate::cancel_token::{
-    cancel_token_reason, hew_cancel_observe, hew_cancel_token_cancel,
+    cancel_observer_is_exclusive, cancel_token_reason, hew_cancel_observe, hew_cancel_token_cancel,
     hew_cancel_token_is_requested, hew_cancel_token_new_child, hew_cancel_token_release,
     hew_cancel_token_retain, hew_cancel_unobserve, HewCancelObserver, HewCancellationToken,
 };
@@ -957,15 +957,37 @@ pub(crate) unsafe fn wait_child_token(
     }
 }
 
-/// Whether `state` registered a cancellation observer on its token (which holds
-/// one extra strong reference to the wait signal's waker).
+/// State of a wait child's cancellation observer when checking whether its
+/// [`crate::turn_poll::WaitSignal`] can be reused.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CancelObserverState {
+    /// No observer is registered (the wait state's token is null).
+    None,
+    /// One observer is registered and no concurrent sweep holds a clone of it,
+    /// so it accounts for exactly one extra strong reference to the wait signal.
+    Exclusive,
+    /// A concurrent cancellation sweep still holds a clone of the observer.
+    Shared,
+}
+
+/// Inspect the cancellation observer attached to `state`.
 ///
 /// # Safety
 /// `state` is a live invocation from [`wait_child`].
 #[inline]
-pub(crate) unsafe fn has_cancel_observer(state: *const HewCoroState) -> bool {
+pub(crate) unsafe fn cancel_observer_state(state: *const HewCoroState) -> CancelObserverState {
     // SAFETY: caller retains `state` for this read.
-    !unsafe { &*state }.execution().observer.is_null()
+    let observer = unsafe { &*state }.execution().observer;
+    if observer.is_null() {
+        CancelObserverState::None
+    } else {
+        // SAFETY: `observer` belongs to this live context until drop.
+        if unsafe { cancel_observer_is_exclusive(observer) } {
+            CancelObserverState::Exclusive
+        } else {
+            CancelObserverState::Shared
+        }
+    }
 }
 
 /// Whether `state` is still clean enough to be retained by its turn for the
@@ -984,43 +1006,17 @@ pub(crate) unsafe fn can_reuse_wait_child(state: *const HewCoroState) -> bool {
         })
 }
 
-/// Refresh a turn-cached heap wait state in place for the next wait sharing the
-/// same `(parent, token, uncancelled)` context, avoiding allocation and cancel
-/// observer churn.
-///
-/// # Safety
-/// `state` came from [`wait_child`] with matching `(parent, token, uncancelled)`,
-/// is exclusively owned by the running turn, and has `lexical_depth == 0`.
-pub(crate) unsafe fn reuse_wait_child(
-    state: *mut HewCoroState,
-    parent: *const HewCoroState,
+/// Populate every inherited field of a stackful wait child's execution context
+/// from `parent` (or ambient thread state when `parent` is `None`). Both
+/// [`wait_child`] and [`reuse_wait_child`] use this single initializer so new
+/// inherited fields are written once.
+#[inline]
+fn populate_wait_child_context(
+    context: &mut InvocationContext,
+    parent: Option<&HewCoroState>,
     uncancelled: bool,
-    resumed_by_operation: bool,
 ) {
-    // SAFETY: caller keeps `parent` live through this call.
-    let parent = unsafe { parent.as_ref() };
-    // SAFETY: caller exclusively owns `state`.
-    let state = unsafe { &mut *state };
-    state
-        .invocation
-        .status
-        .store(CoroStatus::Pending as i32, Ordering::Relaxed);
-    state.invocation.private_status.store(1, Ordering::Relaxed);
-    state.invocation.poll_suppression =
-        parent.map_or(0, |parent| parent.invocation.poll_suppression) + u32::from(uncancelled);
-    state
-        .invocation
-        .cleanup_fault
-        .store(CleanupFault::None as u8, Ordering::Relaxed);
-    state
-        .invocation
-        .cleanup_abandon_io
-        .store(CleanupIo::Normal as u8, Ordering::Relaxed);
-    state.invocation.managed_frame = std::ptr::null();
-    let context = state.execution_mut();
-    context.yielded_in_cleanup.set(false);
-    context.release_queue = std::ptr::null_mut();
-    context.resumed_by_operation = resumed_by_operation;
+    context.resumed_by_operation = true;
     if let Some(parent) = parent {
         let execution = parent.execution();
         context.actor_turn = execution.actor_turn;
@@ -1063,6 +1059,9 @@ pub(crate) unsafe fn reuse_wait_child(
     } else {
         context.actor_turn = crate::lifetime::live_actors::ActorIncarnation::NONE;
         context.actor_message_type = crate::execution_context::NO_MESSAGE;
+        context.actor_caller = crate::actor_caller::HewCallerStamp::default();
+        context.trace = crate::tracing::HewTraceContext::default();
+        context.incoming = crate::call_metadata::DeliveryContext::default();
         context.request_deadline = if uncancelled {
             crate::request_deadline::RequestDeadline::ambient()
         } else {
@@ -1090,7 +1089,49 @@ pub(crate) unsafe fn reuse_wait_child(
         if !same_owner {
             context.value_owner = current_owner;
         }
+        if let Some(rare) = context.rare.as_deref_mut() {
+            rare.construction = None;
+            rare.actor_link_target = None;
+        }
     }
+}
+
+/// Refresh a turn-cached heap wait state in place for the next wait sharing the
+/// same `(parent, token, uncancelled)` context, avoiding allocation and cancel
+/// observer churn.
+///
+/// # Safety
+/// `state` came from [`wait_child`] with matching `(parent, token, uncancelled)`,
+/// is exclusively owned by the running turn, and has `lexical_depth == 0`.
+pub(crate) unsafe fn reuse_wait_child(
+    state: *mut HewCoroState,
+    parent: *const HewCoroState,
+    uncancelled: bool,
+) {
+    // SAFETY: caller keeps `parent` live through this call.
+    let parent = unsafe { parent.as_ref() };
+    // SAFETY: caller exclusively owns `state`.
+    let state = unsafe { &mut *state };
+    state
+        .invocation
+        .status
+        .store(CoroStatus::Pending as i32, Ordering::Relaxed);
+    state.invocation.private_status.store(1, Ordering::Relaxed);
+    state.invocation.poll_suppression =
+        parent.map_or(0, |parent| parent.invocation.poll_suppression) + u32::from(uncancelled);
+    state
+        .invocation
+        .cleanup_fault
+        .store(CleanupFault::None as u8, Ordering::Relaxed);
+    state
+        .invocation
+        .cleanup_abandon_io
+        .store(CleanupIo::Normal as u8, Ordering::Relaxed);
+    state.invocation.managed_frame = std::ptr::null();
+    let context = state.execution_mut();
+    context.yielded_in_cleanup.set(false);
+    context.release_queue = std::ptr::null_mut();
+    populate_wait_child_context(context, parent, uncancelled);
 }
 
 /// The state an ordinary function polls one operation with while its turn
@@ -1109,7 +1150,6 @@ pub(crate) unsafe fn wait_child(
     parent: *const HewCoroState,
     waker: &HewWaker,
     uncancelled: bool,
-    resumed_by_operation: bool,
 ) -> *mut HewCoroState {
     // SAFETY: the caller keeps a non-null parent live through this call.
     let token = unsafe { wait_child_token(parent, uncancelled) };
@@ -1123,26 +1163,7 @@ pub(crate) unsafe fn wait_child(
     };
     // SAFETY: the waker and token stay live through construction.
     let mut context = unsafe { context_with_token(waker, token, budget, std::ptr::null_mut()) };
-    if let Some(parent) = parent {
-        let execution = parent.execution();
-        context.actor_turn = execution.actor_turn;
-        context.copy_inherited_rare(execution);
-        context.rc_owner.clone_from(&execution.rc_owner);
-        context.value_owner.clone_from(&execution.value_owner);
-        context.actor_message_type = execution.actor_message_type;
-        context.actor_caller = execution.actor_caller;
-        context.incoming.clone_from(&execution.incoming);
-        context.trace = execution.trace;
-        context.request_deadline = execution.request_deadline;
-        context.io_deadline.set(execution.io_deadline.get());
-        context.cleanup_level = execution.cleanup_level;
-    }
-    if uncancelled {
-        context.cleanup_level += 1;
-        // The token it leaves behind also carried the enclosing scopes' deadlines.
-        context.request_deadline = crate::request_deadline::RequestDeadline::ambient();
-    }
-    context.resumed_by_operation = resumed_by_operation;
+    populate_wait_child_context(&mut context, parent, uncancelled);
     allocate_owned(
         context,
         parent.map_or(0, |parent| parent.invocation.poll_suppression) + u32::from(uncancelled),
@@ -1862,7 +1883,7 @@ mod tests {
             let parent = hew_coro_state_new(waker.descriptor(), std::ptr::null_mut());
             // Create children before parent ever touches safepoint budget.
             let cleanup = hew_coro_state_cleanup_child(parent);
-            let waiter = wait_child(parent, waker.descriptor(), false, true);
+            let waiter = wait_child(parent, waker.descriptor(), false);
             let mut op = operation_child(&*parent);
 
             let parent_budget = hew_coro_safepoint_budget(parent, 100);
@@ -1892,7 +1913,7 @@ mod tests {
             hew_cancel_token_release(lex1);
 
             // Null-parent wait_child skips observer allocation when token is null.
-            let standalone = wait_child(std::ptr::null(), waker.descriptor(), false, true);
+            let standalone = wait_child(std::ptr::null(), waker.descriptor(), false);
             assert_eq!(hew_coro_state_is_cancelled(standalone), 0);
             hew_coro_state_free(standalone);
         }

@@ -522,7 +522,8 @@ impl ClosedSet {
         let mut reads = vec![turns
             .with_turn(start, |turn| turn.read_handler(start))
             .flatten()?];
-        let mut seen = SeenTurns::new(start);
+        let mut seen = FxHashSet::default();
+        seen.insert(start);
         let mut open = vec![0];
         let mut depends = false;
         let mut escapes = Vec::new();
@@ -645,41 +646,6 @@ impl ClosedSet {
                 None => Report::Task(task.clone()),
             })
         })
-    }
-}
-
-/// Visited turns in one cycle walk: keeps a two-actor single-edge cycle inline
-/// and allocates an [`FxHashSet`] only when a walk reaches three or more turns.
-struct SeenTurns {
-    first: ActorIncarnation,
-    second: Option<ActorIncarnation>,
-    rest: Option<FxHashSet<ActorIncarnation>>,
-}
-
-impl SeenTurns {
-    fn new(first: ActorIncarnation) -> Self {
-        Self {
-            first,
-            second: None,
-            rest: None,
-        }
-    }
-
-    fn insert(&mut self, actor: ActorIncarnation) -> bool {
-        if actor == self.first {
-            return false;
-        }
-        match self.second {
-            None => {
-                self.second = Some(actor);
-                true
-            }
-            Some(second) if second == actor => false,
-            Some(_) => self
-                .rest
-                .get_or_insert_with(FxHashSet::default)
-                .insert(actor),
-        }
     }
 }
 

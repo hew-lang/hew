@@ -82,9 +82,6 @@ pub(crate) struct TurnRecord {
     /// this signal resumes it. An end of the actor wakes it to observe its
     /// cancellation.
     waiting: std::sync::Mutex<Option<std::sync::Arc<crate::turn_poll::WaitSignal>>>,
-    /// A wait-graph cycle report raced ahead of `mark_waiting(Some(signal))`;
-    /// the next `mark_waiting` consumes this latch and wakes immediately.
-    cycle_wake_pending: AtomicBool,
     /// The run whose stack holds the waiting turn, for a debugger.
     run: AtomicPtr<()>,
 }
@@ -126,29 +123,6 @@ impl TurnRecord {
         if let Some(signal) = signal {
             signal.wake();
         }
-    }
-
-    /// Wake a stackful handler turn for a confirmed wait-graph cycle report.
-    /// If the report arrives between `hew_actor_wait_edge_pending` and
-    /// `mark_waiting(Some(signal))`, latch `cycle_wake_pending` under the
-    /// `waiting` lock so `mark_waiting` wakes the signal before parking.
-    pub(crate) fn wake_for_cycle_report(&self) {
-        let signal = {
-            let waiting = self.waiting.lock_or_recover();
-            if let Some(signal) = waiting.as_ref() {
-                Some(std::sync::Arc::clone(signal))
-            } else {
-                self.cycle_wake_pending.store(true, Ordering::Release);
-                None
-            }
-        };
-        if let Some(signal) = signal {
-            signal.wake();
-        }
-    }
-
-    pub(crate) fn clear_cycle_wake_pending(&self) {
-        self.cycle_wake_pending.store(false, Ordering::Relaxed);
     }
 
     /// The message whose turn parked, or `NO_MESSAGE` for a hook.
@@ -199,24 +173,12 @@ pub(crate) fn mark_waiting(signal: Option<std::sync::Arc<crate::turn_poll::WaitS
         return;
     };
     if let Some(native) = actor.native.as_ref() {
-        let wake_now = {
-            let mut waiting = native.turn.waiting.lock_or_recover();
-            native
-                .turn
-                .run
-                .store(crate::fiber::current_run(), Ordering::Relaxed);
-            let pending = if signal.is_some() {
-                native.turn.cycle_wake_pending.swap(false, Ordering::AcqRel)
-            } else {
-                false
-            };
-            let wake_target = if pending { signal.clone() } else { None };
-            *waiting = signal;
-            wake_target
-        };
-        if let Some(signal) = wake_now {
-            signal.wake();
-        }
+        let mut waiting = native.turn.waiting.lock_or_recover();
+        native
+            .turn
+            .run
+            .store(crate::fiber::current_run(), Ordering::Relaxed);
+        *waiting = signal;
         return;
     }
     // A runtime-driven turn, such as a supervisor's restart running a
@@ -241,13 +203,6 @@ pub(crate) fn turn_waiting(actor: &crate::actor::HewActor) -> bool {
         None => RUNTIME_TURNS_WAITING
             .lock_or_recover()
             .contains(&(std::ptr::from_ref(actor) as usize)),
-    }
-}
-
-/// Clear any latched cycle-report wake on the running actor turn when it ends.
-pub(crate) fn clear_cycle_wake_pending() {
-    if let Some(native) = turn_actor().and_then(|actor| actor.native.as_ref()) {
-        native.turn.clear_cycle_wake_pending();
     }
 }
 

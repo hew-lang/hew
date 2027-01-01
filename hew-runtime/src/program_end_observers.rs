@@ -37,85 +37,44 @@ impl Owner {
 
 type Notification = Box<dyn Fn() + Send + Sync>;
 
-/// Active waiting root/task calls in the wait graph.
-///
-/// Most programs have zero or one waiting root call at a time, so a single
-/// wait edge stays inline without hashing or allocating; a hash map is used
-/// only when several edges wait concurrently.
-pub(crate) enum PendingCalls {
-    Empty,
-    One(u64, std::sync::Arc<join::Pending>),
-    Many(rustc_hash::FxHashMap<u64, std::sync::Arc<join::Pending>>),
-}
+/// Active waiting root/task calls in the wait graph, kept in ascending
+/// monotonic id order so iteration always reports the oldest waiting call
+/// first without per-wait B-tree node allocations or hashing.
+pub(crate) struct PendingCalls(Vec<(u64, std::sync::Arc<join::Pending>)>);
 
 impl PendingCalls {
-    const fn new() -> Self {
-        Self::Empty
+    pub(crate) const fn new() -> Self {
+        Self(Vec::new())
     }
 
     #[inline]
     pub(crate) fn insert(&mut self, id: u64, pending: std::sync::Arc<join::Pending>) {
-        match self {
-            Self::Empty => *self = Self::One(id, pending),
-            Self::One(_, _) => {
-                let Self::One(prev_id, prev) = std::mem::replace(self, Self::Empty) else {
-                    unreachable!()
-                };
-                let mut map = rustc_hash::FxHashMap::default();
-                map.reserve(4);
-                map.insert(prev_id, prev);
-                map.insert(id, pending);
-                *self = Self::Many(map);
-            }
-            Self::Many(map) => {
-                map.insert(id, pending);
+        if self.0.last().is_none_or(|(last_id, _)| *last_id < id) {
+            self.0.push((id, pending));
+        } else {
+            match self.0.binary_search_by_key(&id, |(entry_id, _)| *entry_id) {
+                Ok(pos) => self.0[pos].1 = pending,
+                Err(pos) => self.0.insert(pos, (id, pending)),
             }
         }
     }
 
     #[inline]
     pub(crate) fn remove(&mut self, id: u64) -> Option<std::sync::Arc<join::Pending>> {
-        match self {
-            Self::One(cur_id, _) if *cur_id == id => {
-                let Self::One(_, pending) = std::mem::replace(self, Self::Empty) else {
-                    unreachable!()
-                };
-                Some(pending)
-            }
-            Self::Empty | Self::One(_, _) => None,
-            Self::Many(map) => map.remove(&id),
+        if self.0.last().is_some_and(|(last_id, _)| *last_id == id) {
+            return self.0.pop().map(|(_, pending)| pending);
         }
+        let pos = self.0.iter().position(|(entry_id, _)| *entry_id == id)?;
+        Some(self.0.remove(pos).1)
     }
 
-    pub(crate) fn values(&self) -> PendingCallsIter<'_> {
-        match self {
-            Self::Empty => PendingCallsIter::Empty,
-            Self::One(_, pending) => PendingCallsIter::One(Some(pending)),
-            Self::Many(map) => PendingCallsIter::Many(map.values()),
-        }
+    pub(crate) fn values(&self) -> impl Iterator<Item = &std::sync::Arc<join::Pending>> {
+        self.0.iter().map(|(_, pending)| pending)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn take(&mut self) -> Self {
-        std::mem::replace(self, Self::Empty)
-    }
-}
-
-pub(crate) enum PendingCallsIter<'a> {
-    Empty,
-    One(Option<&'a std::sync::Arc<join::Pending>>),
-    Many(std::collections::hash_map::Values<'a, u64, std::sync::Arc<join::Pending>>),
-}
-
-impl<'a> Iterator for PendingCallsIter<'a> {
-    type Item = &'a std::sync::Arc<join::Pending>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::Empty => None,
-            Self::One(slot) => slot.take(),
-            Self::Many(iter) => iter.next(),
-        }
+        Self(std::mem::take(&mut self.0))
     }
 }
 

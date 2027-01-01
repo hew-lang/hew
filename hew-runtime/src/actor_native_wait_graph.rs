@@ -500,20 +500,6 @@ impl HewActorWaitEdge {
         extra_targets: Box<[ActorIncarnation]>,
         operation: i32,
     ) -> *mut Self {
-        let cached = crate::turn_poll::take_cached_wait_edge();
-        if !cached.is_null() {
-            // SAFETY: the turn's idle cached edge is exclusively owned here and
-            // has `extra_targets` / `task` / `binding` / `diagnostic` cleared.
-            unsafe {
-                (*cached).primary_target = primary_target;
-                (*cached).extra_targets = extra_targets;
-                (*cached).operation = operation;
-                (*cached).handler = ActorIncarnation::NONE;
-                (*cached).seq = 0;
-                (*cached).owns_remote = false;
-            }
-            return cached;
-        }
         crate::recycle::boxed(
             &EDGES,
             Self {
@@ -763,38 +749,9 @@ impl Waiter {
     }
 }
 
-/// Whether a stackful wait under `parent` runs directly inside a native actor
-/// handler turn whose [`crate::turn_wait::TurnRecord`] wakes it on a cycle
-/// report, so its single-edge wait slot needs no extra waker registration.
-///
-/// # Safety
-/// `parent` is null or live through this call.
-#[inline]
-pub(crate) unsafe fn can_use_handler_cycle_wake(parent: *const HewCoroState) -> bool {
-    let Current::Handler { owner, .. } = Current::get() else {
-        return false;
-    };
-    // SAFETY: `Current::get()` pins `owner` through this turn's context.
-    if unsafe { owner.as_ref() }.native.is_none() {
-        return false;
-    }
-    // SAFETY: `parent` is null or live for this call.
-    unsafe { parent.as_ref() }.is_some_and(|parent| {
-        let exec = parent.execution();
-        !exec.resumed_by_operation && exec.construction().is_none()
-    })
-}
-
-/// Resume a handler turn reported as part of a wait cycle, waking both any
-/// suspended coroutine frame and any stackful wait parked in an ordinary
-/// function on that turn.
+/// Resume a handler turn reported as part of a wait cycle.
 pub(super) fn report_handler(actor: ActorIncarnation) {
     super::wake_turn(actor);
-    let _ = live_actors::with_live_incarnation(actor, |pin| {
-        if let Some(native) = pin.actor().native.as_ref() {
-            native.turn.wake_for_cycle_report();
-        }
-    });
 }
 
 /// Invalidate before readiness makes the actor runnable. The operation arms
@@ -1084,38 +1041,8 @@ pub unsafe extern "C" fn hew_actor_wait_edge_free(edge: *mut HewActorWaitEdge) {
         } else if (*edge).task.is_some() || (*edge).binding.is_some() {
             (*edge).retire();
         }
-        let edge_ref = &*edge;
-        if edge_ref.extra_targets.is_empty()
-            && edge_ref.task.is_none()
-            && edge_ref.binding.is_none()
-            && edge_ref.diagnostic.is_none()
-        {
-            let displaced = crate::turn_poll::put_cached_wait_edge(edge);
-            if !displaced.is_null() {
-                crate::recycle::free_boxed(&EDGES, displaced);
-            }
-            return;
-        }
         crate::recycle::free_boxed(&EDGES, edge);
     }
-}
-
-/// Free a turn's idle cached wait edge when the turn settles.
-pub(crate) fn clear_cached_wait_edge() {
-    let edge = crate::turn_poll::take_cached_wait_edge();
-    if !edge.is_null() {
-        // SAFETY: the turn owns this idle cached edge exclusively.
-        unsafe { drop_cached_wait_edge(edge) };
-    }
-}
-
-/// Release an idle cached wait edge held by a dropped parked turn.
-///
-/// # Safety
-/// `edge` is a live idle `HewActorWaitEdge` previously stored in `TurnHot`.
-pub(crate) unsafe fn drop_cached_wait_edge(edge: *mut HewActorWaitEdge) {
-    // SAFETY: `edge` was allocated via `recycle::boxed(&EDGES, ...)` and is idle.
-    unsafe { crate::recycle::free_boxed(&EDGES, edge) };
 }
 
 thread_local! {

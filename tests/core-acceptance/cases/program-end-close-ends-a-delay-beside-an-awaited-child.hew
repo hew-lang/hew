@@ -1,0 +1,53 @@
+// After a shutdown request a restart delay runs on only for a wait on that
+// child. The client waits for `stuck`, whose crash hook never finishes, so
+// nothing waits for `worker`: the program is stalled at once, and `worker` does
+// not come back (HEW-SPEC-2026 §5.9.3).
+import std.restart;
+import std.failure.{CrashAction, CrashInfo};
+
+actor Worker {
+    init() {
+        println("worker starts");
+    }
+    receive fn crash() {
+        panic("worker");
+    }
+}
+
+actor Idle {
+    receive fn nop() {}
+}
+
+actor Stuck {
+    receive fn crash() {
+        panic("stuck");
+    }
+
+    #[on(crash)]
+    fn recover(_info: CrashInfo) -> CrashAction {
+        println("the hook waits");
+        let _ = stopped(spawn Idle);
+        CrashAction.Restart
+    }
+}
+
+actor Client {
+    receive fn wait(stuck: Stuck) {
+        restarted(stuck);
+        println("stuck is back");
+    }
+}
+
+supervisor Tree {
+    child worker: Worker backoff: restart.exponential(initial: 2s, maximum: 2s);
+    child stuck: Stuck;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let client = spawn Client;
+    let _ = tree.stuck.crash();
+    let _ = tree.worker.crash();
+    let _ = mailbox(client).wait(tree.stuck);
+    shutdown();
+}

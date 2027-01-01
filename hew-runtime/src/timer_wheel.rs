@@ -731,6 +731,41 @@ fn list_earliest(mut entry: *mut HewTimerEntry) -> Option<Deadline> {
     earliest
 }
 
+/// Whether the wheel holds a live timer that is `wanted`, by its callback and
+/// its deadline. `wanted` runs under the wheel's lock.
+///
+/// # Safety
+/// The wheel must be live for this call.
+pub(crate) unsafe fn timer_wheel_holds(
+    tw: *mut HewTimerWheel,
+    wanted: impl Fn(HewTimerCb, Deadline) -> bool,
+) -> bool {
+    if tw.is_null() {
+        return false;
+    }
+    // SAFETY: caller guarantees the wheel remains live.
+    let wheel = unsafe { &*tw };
+    let w = wheel
+        .inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let near = w.l0_occupied.slots_from(0).map(|slot| w.l0[slot]);
+    let far = w.l1_occupied.slots_from(0).map(|slot| w.l1[slot]);
+    let mut lists = near.chain(far).chain([w.overflow]);
+    lists.any(|mut entry| {
+        while !entry.is_null() {
+            // SAFETY: list entries are owned by the wheel, whose lock is held.
+            let timer = unsafe { &*entry };
+            let wanted = timer.cb.is_some_and(|cb| wanted(cb, timer.deadline()));
+            if timer.cancelled == 0 && wanted {
+                return true;
+            }
+            entry = timer.next_entry();
+        }
+        false
+    })
+}
+
 /// The earliest live deadline. Within one level the slots cover consecutive,
 /// non-overlapping ranges, so visiting them in time order from the cursor
 /// finds that level's earliest entry; entries left in a slot the cursor has

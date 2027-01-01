@@ -877,7 +877,7 @@ impl World {
         if forest.cut {
             return;
         }
-        let owed = forest.foreground_returns();
+        let owed = forest.foreground_returns(true);
         // A crash that a restart answers stands for all that the restart takes.
         let crashed = |node: NodeId, role: RoleIx| {
             forest.recoveries.of(node, role).any(|(id, _)| {
@@ -885,6 +885,43 @@ impl World {
                 crashes.any(|id| !forest.faults[&id].background)
             })
         };
+        // Without the delays, as after a shutdown request, every other restart
+        // still holds the program for each ordinary child it has yet to bring
+        // back, and no delay does.
+        let without = forest.foreground_returns(false);
+        let restarts = forest.recoveries.walk();
+        let (delayed, active): (Vec<_>, Vec<_>) =
+            restarts.partition(|(_, recovery)| matches!(recovery.phase, Phase::Delayed { .. }));
+        for (id, recovery) in &active {
+            let ordinary = |id| {
+                forest
+                    .faults
+                    .answered_by(id)
+                    .any(|id| !forest.faults[&id].background)
+            };
+            let node = recovery.node;
+            for role in recovery.failed.iter().chain(&recovery.taken) {
+                let crash = forest
+                    .recoveries
+                    .of(node, *role)
+                    .any(|(id, _)| active.iter().any(|(at, _)| *at == id) && ordinary(id));
+                assert!(
+                    recovery.back.contains(role)
+                        || forest.is_background(node, *role)
+                        || ordinary(*id)
+                        || crash
+                        || without.contains(&(node, *role)),
+                    "{node:?} {role:?} is being restarted, but holds no program"
+                );
+            }
+        }
+        for (node, role) in &without {
+            let mut restarts = forest.recoveries.of(*node, *role);
+            assert!(
+                restarts.any(|(id, _)| delayed.iter().all(|(at, _)| *at != id)),
+                "{node:?} {role:?} holds the program only for a delay"
+            );
+        }
         for (node, state) in &forest.nodes {
             let held = forest.holds_stop(*node);
             for (role, slot) in state.roles.walk() {

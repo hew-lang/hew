@@ -811,12 +811,26 @@ fn stdin_released() -> bool {
     false
 }
 
-/// Whether `next`, the earliest timer, is the shutdown deadline of a program
-/// that waits for standard input after a signal: no timer comes due before
-/// the cut, so there is nothing to wait for.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn is_moot_deadline(next: crate::timer_deadline::Deadline) -> bool {
-    next.saturated_nanos() == PROGRAM.due_at_ns.load(Ordering::SeqCst) && stdin_released()
+/// Whether a pending timer of `wheel` can wake the program. Two kinds cannot: a
+/// restart delay that a shutdown request left without a purpose, and, in a
+/// program that waits for standard input after a signal, the shutdown deadline
+/// with all that comes due after it.
+///
+/// # Safety
+/// The wheel must be live for this call.
+pub(crate) unsafe fn has_waking_timer(wheel: *mut crate::timer_wheel::HewTimerWheel) -> bool {
+    let delays_yield = crate::supervisor::delays_yield();
+    let cut_at_ns = if stdin_released() {
+        PROGRAM.due_at_ns.load(Ordering::SeqCst)
+    } else {
+        NO_DEADLINE
+    };
+    let wakes = |callback, deadline: crate::timer_deadline::Deadline| {
+        (cut_at_ns == NO_DEADLINE || deadline.saturated_nanos() < cut_at_ns)
+            && !(delays_yield && crate::supervisor::ends_a_delay(callback))
+    };
+    // SAFETY: forwarded from the caller.
+    unsafe { crate::timer_wheel::timer_wheel_holds(wheel, wakes) }
 }
 
 /// Whether a request was made.

@@ -263,6 +263,23 @@ kani::stub_set!(
     stub(crate::mem::buf_size, typed_buf_size),
     stub(crate::mem::buf_free, typed_buf_free),
 );
+kani::stub_set!(
+    private_pool_checks,
+    use_stub_set(cow_checks),
+    stub(crate::vec::copy_vector, unexpected_copy),
+);
+/// An empty private vector that keeps its first elements beside its header or
+/// in their own buffer.
+unsafe fn private_vector(layout: &HewValueLayout) -> *mut HewVec {
+    let tail = if kani::any() {
+        EXACT_INLINE_MAX_BYTES
+    } else {
+        0
+    };
+    kani::cover!(tail == 0, "vector cover: separate elements");
+    kani::cover!(tail != 0, "vector cover: elements beside the header");
+    alloc_vec_header_with_elem_layout(layout, tail)
+}
 fn header(layout: HewValueLayout) -> HewVec {
     HewVec {
         data: ptr::null_mut(),
@@ -995,7 +1012,7 @@ fn element_layout() -> HewValueLayout {
 // one-element vector, only exactly zero removes its owner.
 #[kani::proof]
 #[kani::unwind(7)]
-#[kani::use_stub_set(private_checks)]
+#[kani::use_stub_set(private_pool_checks)]
 fn vector_truncate_to_zero_releases_the_owner() {
     let mut counts = Counts::default();
     unsafe {
@@ -1006,24 +1023,24 @@ fn vector_truncate_to_zero_releases_the_owner() {
             })),
             scalar: kani::any(),
         };
-        let mut vector = header(element_layout());
-        vector.layout = ptr::addr_of!(vector.layout_storage);
-        hew_vec_push_owned_move(&mut &raw mut vector, (&raw const input).cast());
-        release_walker::hew_release_sync(hew_vec_truncate_release(&mut &raw mut vector, 0));
-        assert_eq!(vector.len, 0, "vector: truncate kept a removed element");
+        let mut vector = private_vector(&element_layout());
+        hew_vec_push_owned_move(&mut vector, (&raw const input).cast());
+        release_walker::hew_release_sync(hew_vec_truncate_release(&mut vector, 0));
+        assert_eq!((*vector).len, 0, "vector: truncate kept a removed element");
         assert_eq!(
             counts.drops, 1,
             "vector: truncate dropped wrong owner count"
         );
         assert_eq!(counts.freed, 1, "vector: truncate leaked removed owner");
         assert_eq!(counts.clones, 0, "vector: truncate cloned an owner");
-        release_buffer(&vector);
+        hew_vec_free_owned(vector);
+        assert_no_leaked_headers();
     }
 }
 
 #[kani::proof]
 #[kani::unwind(7)]
-#[kani::use_stub_set(private_checks)]
+#[kani::use_stub_set(private_pool_checks)]
 fn vector_truncate_to_any_other_length_changes_nothing() {
     let new_len: i64 = kani::any();
     let scalar: u64 = kani::any();
@@ -1037,15 +1054,14 @@ fn vector_truncate_to_any_other_length_changes_nothing() {
             })),
             scalar,
         };
-        let mut vector = header(element_layout());
-        vector.layout = ptr::addr_of!(vector.layout_storage);
-        hew_vec_push_owned_move(&mut &raw mut vector, (&raw const input).cast());
+        let mut vector = private_vector(&element_layout());
+        hew_vec_push_owned_move(&mut vector, (&raw const input).cast());
         assert!(
-            hew_vec_truncate_release(&mut &raw mut vector, new_len).is_null(),
+            hew_vec_truncate_release(&mut vector, new_len).is_null(),
             "vector: no-op truncate detached an owner"
         );
-        assert_eq!(vector.len, 1, "vector: truncate narrowed ABI length");
-        let stored = &*hew_vec_get_owned(&vector, 0).cast::<Element>();
+        assert_eq!((*vector).len, 1, "vector: truncate narrowed ABI length");
+        let stored = &*hew_vec_get_owned(vector, 0).cast::<Element>();
         assert_eq!(
             stored.resource, input.resource,
             "vector: no-op truncate changed owner"
@@ -1061,8 +1077,8 @@ fn vector_truncate_to_any_other_length_changes_nothing() {
         );
         assert_eq!(counts.clones, 0, "vector: no-op truncate cloned an owner");
         assert_eq!(counts.drops, 0, "vector: no-op truncate dropped an owner");
-        drop_element(vector.data.cast());
-        release_buffer(&vector);
+        hew_vec_free_owned(vector);
+        assert_no_leaked_headers();
     }
     kani::cover!(
         new_len == -4_294_967_296,
@@ -1076,7 +1092,7 @@ fn vector_truncate_to_any_other_length_changes_nothing() {
 
 #[kani::proof]
 #[kani::unwind(7)]
-#[kani::use_stub_set(private_checks)]
+#[kani::use_stub_set(private_pool_checks)]
 fn vector_failed_owned_reads_preserve_outputs_and_owners() {
     let index: i64 = kani::any();
     let operation: u8 = kani::any();
@@ -1093,19 +1109,18 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
             })),
             scalar,
         };
-        let mut vector = header(element_layout());
-        vector.layout = ptr::addr_of!(vector.layout_storage);
-        hew_vec_push_owned_move(&mut &raw mut vector, (&raw const input).cast());
+        let mut vector = private_vector(&element_layout());
+        hew_vec_push_owned_move(&mut vector, (&raw const input).cast());
         let mut out = Element {
             resource: ptr::null_mut(),
             scalar: sentinel,
         };
         let mut status = -99;
         let found = match operation {
-            0 => try_get_clone(&vector, index, (&raw mut out).cast()).unwrap(),
-            1 => hew_vec_borrow_owned(&vector, index, (&raw mut out).cast()),
+            0 => try_get_clone(vector, index, (&raw mut out).cast()).unwrap(),
+            1 => hew_vec_borrow_owned(vector, index, (&raw mut out).cast()),
             _ => hew_vec_get_clone_managed(
-                &vector,
+                vector,
                 index,
                 (&raw mut out).cast(),
                 ptr::null(),
@@ -1126,8 +1141,8 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
             if operation == 2 { 0 } else { -99 },
             "vector: failed read status changed"
         );
-        assert_eq!(vector.len, 1, "vector: failed read changed live range");
-        let stored = &*hew_vec_get_owned(&vector, 0).cast::<Element>();
+        assert_eq!((*vector).len, 1, "vector: failed read changed live range");
+        let stored = &*hew_vec_get_owned(vector, 0).cast::<Element>();
         assert_eq!(
             stored.resource, input.resource,
             "vector: failed read changed source owner"
@@ -1143,8 +1158,9 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
         );
         assert_eq!(counts.clones, 0, "vector: failed read cloned an owner");
         assert_eq!(counts.drops, 0, "vector: failed read dropped an owner");
-        hew_vec_clear(&mut &raw mut vector);
-        release_buffer(&vector);
+        hew_vec_clear(&mut vector);
+        hew_vec_free_owned(vector);
+        assert_no_leaked_headers();
         assert_eq!(counts.freed, 1, "vector: failed read leaked an owner");
         kani::cover!(operation == 0, "vector cover: failed clone read");
         kani::cover!(operation == 1, "vector cover: failed borrow read");
@@ -1159,7 +1175,7 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
 
 #[kani::proof]
 #[kani::unwind(7)]
-#[kani::use_stub_set(private_checks)]
+#[kani::use_stub_set(private_pool_checks)]
 fn vector_owned_copy_move_get_pop_preserve_ownership() {
     let scalar: u64 = kani::any();
     let moved: bool = kani::any();
@@ -1172,12 +1188,11 @@ fn vector_owned_copy_move_get_pop_preserve_ownership() {
             })),
             scalar,
         };
-        let mut vector = header(element_layout());
-        vector.layout = ptr::addr_of!(vector.layout_storage);
+        let mut vector = private_vector(&element_layout());
         if moved {
-            hew_vec_push_owned_move(&mut &raw mut vector, (&raw const input).cast());
+            hew_vec_push_owned_move(&mut vector, (&raw const input).cast());
         } else {
-            hew_vec_push_owned(&mut &raw mut vector, (&raw const input).cast());
+            hew_vec_push_owned(&mut vector, (&raw const input).cast());
         }
         assert_eq!(
             (*input.resource).refs,
@@ -1190,7 +1205,7 @@ fn vector_owned_copy_move_get_pop_preserve_ownership() {
             "vector: wrong clone policy"
         );
         let mut result = std::mem::MaybeUninit::<Element>::uninit();
-        assert!(try_get_clone(&vector, 0, result.as_mut_ptr().cast()).unwrap());
+        assert!(try_get_clone(vector, 0, result.as_mut_ptr().cast()).unwrap());
         let mut result = result.assume_init();
         assert_eq!(result.scalar, scalar, "vector: clone lost scalar fields");
         assert_eq!(
@@ -1200,22 +1215,23 @@ fn vector_owned_copy_move_get_pop_preserve_ownership() {
         );
         let mut popped = std::mem::MaybeUninit::<Element>::uninit();
         assert_eq!(
-            hew_vec_pop_owned(&mut &raw mut vector, popped.as_mut_ptr().cast()),
+            hew_vec_pop_owned(&mut vector, popped.as_mut_ptr().cast()),
             1
         );
         let mut popped = popped.assume_init();
         assert_eq!(popped.scalar, scalar, "vector: pop lost scalar fields");
-        assert_eq!(vector.len, 0, "vector: pop kept moved slot live");
+        assert_eq!((*vector).len, 0, "vector: pop kept moved slot live");
         assert_eq!(counts.drops, 0, "vector: pop destroyed moved owner");
         let mut untouched: [u64; 2] = kani::any();
         let before = untouched;
         assert_eq!(
-            hew_vec_pop_owned(&mut &raw mut vector, untouched.as_mut_ptr().cast()),
+            hew_vec_pop_owned(&mut vector, untouched.as_mut_ptr().cast()),
             0
         );
         assert_eq!(untouched[0], before[0], "vector: empty pop wrote output");
         assert_eq!(untouched[1], before[1], "vector: empty pop wrote output");
-        release_buffer(&vector);
+        hew_vec_free_owned(vector);
+        assert_no_leaked_headers();
         drop_element((&raw mut popped).cast());
         drop_element((&raw mut result).cast());
         if !moved {
@@ -1234,7 +1250,7 @@ fn vector_owned_copy_move_get_pop_preserve_ownership() {
 
 #[kani::proof]
 #[kani::unwind(7)]
-#[kani::use_stub_set(private_checks)]
+#[kani::use_stub_set(private_pool_checks)]
 fn vector_owned_self_overwrite_then_clear_releases_once() {
     let scalar: u64 = kani::any();
     let replacement_scalar: u64 = kani::any();
@@ -1249,11 +1265,10 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
             })),
             scalar,
         };
-        let mut vector = header(element_layout_with_flags(direct_drop));
-        vector.layout = ptr::addr_of!(vector.layout_storage);
-        hew_vec_push_owned_move(&mut &raw mut vector, (&raw const input).cast());
-        let borrowed = hew_vec_get_owned(&vector, 0);
-        let self_cursor = hew_vec_set_owned_release(&mut &raw mut vector, 0, borrowed);
+        let mut vector = private_vector(&element_layout_with_flags(direct_drop));
+        hew_vec_push_owned_move(&mut vector, (&raw const input).cast());
+        let borrowed = hew_vec_get_owned(vector, 0);
+        let self_cursor = hew_vec_set_owned_release(&mut vector, 0, borrowed);
         assert_eq!(
             self_cursor.is_null(),
             direct_drop,
@@ -1276,7 +1291,7 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
             "vector: overwrite did not release old value"
         );
         assert_eq!(
-            (*hew_vec_get_owned(&vector, 0).cast::<Element>()).scalar,
+            (*hew_vec_get_owned(vector, 0).cast::<Element>()).scalar,
             scalar,
             "vector: self overwrite lost scalar"
         );
@@ -1288,9 +1303,9 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
             scalar: replacement_scalar,
         };
         let replace_cursor = if moved {
-            hew_vec_set_owned_move_release(&mut &raw mut vector, 0, (&raw const replacement).cast())
+            hew_vec_set_owned_move_release(&mut vector, 0, (&raw const replacement).cast())
         } else {
-            hew_vec_set_owned_release(&mut &raw mut vector, 0, (&raw const replacement).cast())
+            hew_vec_set_owned_release(&mut vector, 0, (&raw const replacement).cast())
         };
         assert_eq!(
             replace_cursor.is_null(),
@@ -1312,7 +1327,7 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
             if moved { 1 } else { 2 },
             "vector: replacement owner was released or leaked"
         );
-        let stored = &*hew_vec_get_owned(&vector, 0).cast::<Element>();
+        let stored = &*hew_vec_get_owned(vector, 0).cast::<Element>();
         assert_eq!(
             stored.resource, replacement.resource,
             "vector: wrong replacement identity"
@@ -1321,8 +1336,8 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
             stored.scalar, replacement_scalar,
             "vector: wrong replacement payload"
         );
-        hew_vec_clear(&mut &raw mut vector);
-        assert_eq!(vector.len, 0, "vector: clear did not retire live range");
+        hew_vec_clear(&mut vector);
+        assert_eq!((*vector).len, 0, "vector: clear did not retire live range");
         assert_eq!(
             counts.drops, 3,
             "vector: clear lost or duplicated a release"
@@ -1344,7 +1359,8 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
             counts.clones + 2,
             "vector: replacement ownership imbalance"
         );
-        release_buffer(&vector);
+        hew_vec_free_owned(vector);
+        assert_no_leaked_headers();
         kani::cover!(
             direct_drop && moved,
             "vector cover: direct drop moved replacement"

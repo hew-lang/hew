@@ -58,12 +58,14 @@ pub use managed::*;
 pub(super) const LAZY_INLINE_CAP: usize = 4;
 
 /// Maximum inline tail bytes reserved speculatively by lazy `Vec.new()`.
-/// Empty vectors of larger structs (> 16 B) allocate only the `HewVec` header.
-const LAZY_INLINE_MAX_BYTES: usize = 64;
+/// A vector that stays empty keeps them unused, so elements over 8 bytes get
+/// only the `HewVec` header.
+const LAZY_INLINE_MAX_BYTES: usize = 32;
 
 /// Maximum inline tail bytes reserved by exact-capacity constructors
-/// (literals, fixed arrays, `split`/`lines`, slices, and COW detaches).
-const EXACT_INLINE_MAX_BYTES: usize = 256;
+/// (literals, fixed arrays, `split`/`lines`, slices, and COW detaches). A
+/// vector that outgrows its tail keeps those bytes unused until it is freed.
+const EXACT_INLINE_MAX_BYTES: usize = 64;
 
 const _: () = {
     assert!(core::mem::size_of::<HewVec>().is_multiple_of(crate::mem::BUF_ALIGN));
@@ -5013,7 +5015,7 @@ mod vec_owned_tests {
 
     #[test]
     fn inline_tail_activation_thresholds_and_growth() {
-        // 1. i64 (8B, align 8): 4 * 8 = 32 <= 64 -> lazy inline tail reserved.
+        // 1. i64 (8B, align 8): 4 * 8 = 32 <= 32 -> lazy inline tail reserved.
         let i64_layout = &raw const crate::layout_intrinsics::hew_layout_val_i64;
         // SAFETY: descriptor is static and valid; vector is freed once.
         unsafe {
@@ -5051,12 +5053,12 @@ mod vec_owned_tests {
             hew_vec_free_owned(v);
         }
 
-        // 2. 24B struct (4 * 24 = 96 > 64): no lazy inline tail.
+        // 2. 16B struct (4 * 16 = 64 > 32): no lazy inline tail.
         let big_layout = HewValueLayout {
             code_owner: ptr::null(),
             managed: ptr::null(),
             release_start: None,
-            size: 24,
+            size: 16,
             align: 8,
             ownership_kind: HewTypeOwnershipKind::Plain,
             release_flags: 0,
@@ -5067,7 +5069,7 @@ mod vec_owned_tests {
         unsafe {
             let mut v = hew_vec_new_with_elem_layout(&raw const big_layout);
             assert_eq!(inline_tail_bytes(v), 0);
-            let elem = [7u64, 8, 9];
+            let elem = [7u64, 8];
             assert_eq!(
                 hew_vec_push_managed(&raw mut v, (&raw const elem).cast(), 0, ptr::null()),
                 0
@@ -5134,16 +5136,16 @@ mod vec_owned_tests {
         let i64_layout = &raw const crate::layout_intrinsics::hew_layout_val_i64;
         // SAFETY: static descriptor; each allocated vector is freed once.
         unsafe {
-            // Exact capacity 32 * 8 = 256B fits inline; 33 * 8 = 264B is external.
-            let v_inline = hew_vec_new_with_elem_layout_capacity(i64_layout, 32);
+            // Exact capacity 8 * 8 = 64B fits inline; 9 * 8 = 72B is external.
+            let v_inline = hew_vec_new_with_elem_layout_capacity(i64_layout, 8);
             assert!(is_inline_buffer(v_inline));
-            assert_eq!((*v_inline).cap, 32);
-            assert_eq!(inline_tail_bytes(v_inline), 256);
+            assert_eq!((*v_inline).cap, 8);
+            assert_eq!(inline_tail_bytes(v_inline), 64);
             hew_vec_free_owned(v_inline);
 
-            let v_ext = hew_vec_new_with_elem_layout_capacity(i64_layout, 33);
+            let v_ext = hew_vec_new_with_elem_layout_capacity(i64_layout, 9);
             assert!(!is_inline_buffer(v_ext));
-            assert_eq!((*v_ext).cap, 33);
+            assert_eq!((*v_ext).cap, 9);
             assert_eq!(inline_tail_bytes(v_ext), 0);
             hew_vec_free_owned(v_ext);
 
@@ -5152,17 +5154,17 @@ mod vec_owned_tests {
             assert_eq!(inline_tail_bytes(v_zero), 0);
             hew_vec_free_owned(v_zero);
 
-            // Fallible exact-capacity constructor obeys the same 256B rule.
-            let t_inline = hew_vec_try_new_with_elem_layout_capacity(i64_layout, 32);
+            // Fallible exact-capacity constructor obeys the same 64B rule.
+            let t_inline = hew_vec_try_new_with_elem_layout_capacity(i64_layout, 8);
             assert!(!t_inline.is_null() && is_inline_buffer(t_inline));
             hew_vec_free_owned(t_inline);
 
-            let t_ext = hew_vec_try_new_with_elem_layout_capacity(i64_layout, 33);
+            let t_ext = hew_vec_try_new_with_elem_layout_capacity(i64_layout, 9);
             assert!(!t_ext.is_null() && !is_inline_buffer(t_ext));
             assert_eq!(inline_tail_bytes(t_ext), 0);
             hew_vec_free_owned(t_ext);
 
-            // vec_new_str_with_slots (split / lines) uses inline tail up to 256B.
+            // vec_new_str_with_slots (split / lines) uses inline tail up to 64B.
             let s_inline = vec_new_str_with_slots(4, |slots| {
                 for slot in slots {
                     slot.write(hew_cabi::string::string_from_str("ok"));
@@ -5186,11 +5188,11 @@ mod vec_owned_tests {
             for i in 0..40_i64 {
                 hew_vec_push_owned(&raw mut src, (&raw const i).cast());
             }
-            let slice_short = hew_vec_slice_range_owned(src, 2, 12); // len 10, cap 16 = 128B
+            let slice_short = hew_vec_slice_range_owned(src, 2, 8); // len 6, cap 8 = 64B
             assert!(is_inline_buffer(slice_short));
-            assert_eq!(hew_vec_len(slice_short), 10);
+            assert_eq!(hew_vec_len(slice_short), 6);
             assert_eq!(hew_vec_get_i64(slice_short, 0), 2);
-            assert_eq!(hew_vec_get_i64(slice_short, 9), 11);
+            assert_eq!(hew_vec_get_i64(slice_short, 5), 7);
 
             // Share the inline slice, then mutate one handle to trigger COW detach.
             let mut shared = hew_vec_clone_owned(slice_short);
@@ -5201,9 +5203,9 @@ mod vec_owned_tests {
             );
             assert!(is_inline_buffer(shared));
             assert_ne!(shared, slice_short);
-            assert_eq!(hew_vec_len(slice_short), 10);
-            assert_eq!(hew_vec_len(shared), 11);
-            assert_eq!(hew_vec_get_i64(shared, 10), 99);
+            assert_eq!(hew_vec_len(slice_short), 6);
+            assert_eq!(hew_vec_len(shared), 7);
+            assert_eq!(hew_vec_get_i64(shared, 6), 99);
 
             let slice_long = hew_vec_slice_range_owned(src, 0, 40); // cap 64 = 512B
             assert!(!is_inline_buffer(slice_long));

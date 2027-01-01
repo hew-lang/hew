@@ -1,0 +1,93 @@
+// A generator with an open scope is read by one actor after another, each
+// ended before the last one reads. The last reader drops it, unread or after it
+// has read, or is terminated while it holds it. The generator's task is cancelled and released once.
+import std.stream;
+
+#[resource]
+type Tag {
+    id: i64;
+}
+
+impl Tag {
+    fn close(consume self) {
+        println(f"closed {self.id}");
+    }
+}
+
+gen fn values(id: i64) -> i64 {
+    scope {
+        fork {
+            let tag = Tag { id: id };
+            sleep(1h);
+            println(tag.id);
+        };
+        sleep(1ms);
+        yield 1;
+        yield 2;
+        scope {
+            let inner = fork {
+                sleep(1ms);
+                3
+            };
+            yield 0;
+            yield await inner;
+        };
+        yield 4;
+    }
+}
+
+actor Hand {
+    receive fn start(next: Hand, last: Last, how: i64, reading: Sink<i64>) {
+        let items = stream.from_generator(values(how));
+        println(items.recv() ?? -1);
+        mailbox(next).pass(items, last, how, reading).expect("pass");
+    }
+
+    receive fn pass(consume items: Stream<i64>, last: Last, how: i64, reading: Sink<i64>) {
+        println(items.recv() ?? -1);
+        println(items.recv() ?? -1);
+        mailbox(last).take(items, how, reading).expect("take");
+    }
+}
+
+actor Last {
+    receive fn take(consume items: Stream<i64>, how: i64, reading: Sink<i64>) {
+        if how == 0 {
+            println("dropped");
+            return;
+        }
+        println(items.recv() ?? -1);
+        if how == 1 {
+            println(items.recv() ?? -1);
+            return;
+        }
+        reading.send(how).expect("signal");
+        sleep(1h);
+        println(items.recv() ?? -1);
+    }
+
+    receive fn done() {}
+}
+
+fn main() {
+    for how in 0..3 {
+        let first = spawn Hand;
+        let second = spawn Hand;
+        let last = spawn Last;
+        let (reading, signal): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("signal");
+        first.start(second, last, how, reading).expect("start");
+        stop(first);
+        stopped(first);
+        stop(second);
+        stopped(second);
+        if how == 2 {
+            println(signal.recv() ?? -1);
+            terminate(last);
+        } else {
+            last.done().expect("done");
+            stop(last);
+        }
+        stopped(last);
+        println(f"end {how}");
+    }
+}

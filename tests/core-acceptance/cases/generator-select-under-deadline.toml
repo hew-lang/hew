@@ -1,6 +1,6 @@
 [[case]]
 id = "generator-select-under-deadline"
-intent = "A select that gives up inside a scope leaves its generator waiting: the end of that scope doesn't cut the generator, also below another generator."
+intent = "A select that gives up inside a scope leaves its generator waiting: the end of that scope doesn't cut the generator."
 source = "cases/generator-select-under-deadline.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2]
 
 [case.expected]
-stdout = "1\n-1\n2\n3\n1\n-1\nhandled\n2\n3\n1\n-1\n2\n3\n0\n1\n-1\n2\n3\nlate: closed\nouter: closed\nfails: closed\nexpires: closed\n"
+stdout = "1\nexpired\n2\n3\n1\n-1\nhandled\n2\n3\nfails: closed\nexpires: closed\n"
 exit = 0

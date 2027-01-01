@@ -1,0 +1,33 @@
+[[case]]
+id = "actor-call-generator-scope-moves-on"
+intent = "A generator with an open scope passes through actors that end, and is then dropped or cancelled: its task is released once."
+source = "cases/actor-call-generator-scope-moves-on.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2]
+
+[case.expected]
+stdout = """
+1
+2
+0
+dropped
+closed 0
+end 0
+1
+2
+0
+3
+4
+closed 1
+end 1
+1
+2
+0
+3
+2
+closed 2
+end 2
+"""
+exit = 0

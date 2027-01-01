@@ -1,0 +1,46 @@
+// Closing a result that nobody took may compute for long. Other actors still
+// run meanwhile.
+#[resource]
+type Slow {
+    id: i64;
+}
+
+impl Slow {
+    fn close(consume self) {
+        var m = self.id;
+        for _ in 0..100000000 {
+            m = (m * 31 + 7) % 1000003;
+        }
+        println(f"closed {m >= 0}");
+    }
+}
+
+fn slow() -> Slow {
+    Slow { id: 1 }
+}
+
+actor Other {
+    receive fn ping() -> i64 {
+        3
+    }
+}
+
+actor Scoped {
+    receive fn leave() -> i64 {
+        scope {
+            let _untaken = fork slow();
+        };
+        1
+    }
+}
+
+fn main() {
+    let scoped = spawn Scoped;
+    let other = spawn Other;
+    let left = fork {
+        scoped.leave() handle _ { -2 }
+    };
+    sleep(20ms);
+    println(other.ping() handle _ { -1 });
+    println(await left);
+}

@@ -257,7 +257,7 @@ impl Execution {
     pub fn environment(self, step_budget: u64) -> Option<String> {
         self.driver.map(|(schedule, seed)| {
             format!(
-                "schedule={},seed={seed:#x},budget={step_budget}",
+                "schedule={},seed={seed:#x},budget={step_budget},host=refuse",
                 schedule.as_str()
             )
         })
@@ -504,6 +504,7 @@ pub fn judge_run(
                     Some("exit") => TestFailureKind::Runtime,
                     _ if msg.contains("step budget") => TestFailureKind::StepBudget,
                     _ if msg.contains("deadlock") => TestFailureKind::Deadlock,
+                    _ if msg.contains("E_DETERMINISTIC_HOST_OPERATION") => TestFailureKind::Runtime,
                     _ => TestFailureKind::Crash,
                 };
                 (TestOutcome::failed(kind, msg), stdout)

@@ -7930,6 +7930,13 @@ Mark a test `#[real_time]` when it needs the host clock and host threads - a
 subprocess, a socket peer or a deadline measured in wall time; it then runs
 on the threaded scheduler and ignores `--schedule` and `--seed`.
 
+A test without `#[real_time]` can't use the network, start a process, read
+standard input, watch a descriptor or receive signals. `hew test` refuses such a
+test before running it. The same holds while the test runs: reaching one of
+these ends it with `E_DETERMINISTIC_HOST_OPERATION`. This applies
+to `hew test` and `hew run --deterministic`, not to a compiled program you start
+yourself with `HEW_DETERMINISTIC` set.
+
 ### `#[should_panic]` — tests that must panic
 
 ```hew

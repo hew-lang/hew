@@ -443,6 +443,7 @@ pub(crate) unsafe fn start_blocking_read_line(waker: *const HewWaker) -> *const 
 #[no_mangle]
 pub unsafe extern "C" fn hew_async_stdin_read_line(waker: *const HewWaker) -> *const HewAsyncIo {
     crate::generator::refuse("read standard input");
+    crate::driver::refuse_host("read standard input");
     // SAFETY: forwarded from caller contract.
     unsafe { crate::platform::host_io::start_stdin_read_line(waker) }
 }
@@ -456,6 +457,7 @@ pub unsafe extern "C" fn hew_async_stdin_read_line(waker: *const HewWaker) -> *c
 #[no_mangle]
 pub unsafe extern "C" fn hew_stdin_unread(data: *const crate::bytes::BytesTriple) {
     crate::generator::refuse("read standard input");
+    crate::driver::refuse_host("read standard input");
     // SAFETY: the caller lends a live carrier.
     let bytes = unsafe { crate::codec::bytes_of(data) };
     if !bytes.is_empty() {

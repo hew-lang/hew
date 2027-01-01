@@ -81,26 +81,48 @@ fn main() {
     assert_eq!(std::fs::read(&output).unwrap(), original);
 }
 
-/// The runtime holds a generator to its declared inputs by itself: this program
-/// is compiled without the generator checks and only run as one.
-#[test]
-fn the_runtime_refuses_host_operations_to_a_generator() {
-    const PROGRAM: &str = include_str!("../fixtures/generator_host_operations.hew");
-    support::require_codegen();
-    let project = support::tempdir();
-    let root = project.path();
-    std::fs::write(root.join("operations.hew"), PROGRAM).unwrap();
-    let binary = root.join(format!("operations{}", std::env::consts::EXE_SUFFIX));
-    command(
-        root,
-        &["build", "operations.hew", "-o", binary.to_str().unwrap()],
-        true,
-    );
-    let run = |operation: &str| {
-        let output = std::process::Command::new(&binary)
+const HOST_OPERATIONS: &str = include_str!("../fixtures/generator_host_operations.hew");
+
+/// Runs the host operations of one compiled program, each by its name, past the
+/// checks that refuse them before a program is built.
+struct HostOperations {
+    binary: std::path::PathBuf,
+    _project: tempfile::TempDir,
+}
+
+impl HostOperations {
+    fn build() -> Self {
+        support::require_codegen();
+        let project = support::tempdir();
+        let root = project.path();
+        std::fs::write(root.join("operations.hew"), HOST_OPERATIONS).unwrap();
+        let binary = root.join(format!("operations{}", std::env::consts::EXE_SUFFIX));
+        command(
+            root,
+            &["build", "operations.hew", "-o", binary.to_str().unwrap()],
+            true,
+        );
+        Self {
+            binary,
+            _project: project,
+        }
+    }
+
+    fn names() -> Vec<&'static str> {
+        let names: Vec<&str> = HOST_OPERATIONS
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.split_once("\" => {"))
+            .map(|(name, _)| name)
+            .filter(|&name| name != "nothing")
+            .collect();
+        assert!(names.len() > 20, "{names:?}");
+        names
+    }
+
+    fn run(&self, operation: &str, variable: (&str, &str)) -> (Option<i32>, String, String) {
+        let output = std::process::Command::new(&self.binary)
             .arg(operation)
-            // An unreadable record still marks the process as a generator.
-            .env("HEW_GENERATE_POLICY", "{}")
+            .env(variable.0, variable.1)
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
@@ -109,29 +131,95 @@ fn the_runtime_refuses_host_operations_to_a_generator() {
             String::from_utf8(output.stdout).unwrap(),
             String::from_utf8(output.stderr).unwrap(),
         )
-    };
+    }
 
-    let (status, stdout, stderr) = run("nothing");
-    assert_eq!(status, Some(0), "{stderr}");
-    assert!(stdout.contains("survived"));
-
-    let operations: Vec<&str> = PROGRAM
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix('"')?.split_once("\" => {"))
-        .map(|(name, _)| name)
-        .filter(|&name| name != "nothing")
-        .collect();
-    assert!(operations.len() > 20, "{operations:?}");
-    for operation in operations {
-        let (status, stdout, stderr) = run(operation);
-        assert_eq!(status, Some(1), "{operation}: {stdout}{stderr}");
+    fn expect_refused(&self, operation: &str, variable: (&str, &str), status: i32, error: &str) {
+        let (code, stdout, stderr) = self.run(operation, variable);
+        assert_eq!(code, Some(status), "{operation}: {stdout}{stderr}");
         assert!(
             stdout.contains("started") && !stdout.contains("survived"),
             "{operation}: {stdout}"
         );
-        assert!(
-            stderr.contains("error[E_GENERATE_HOST_OPERATION]: a generator cannot "),
-            "{operation}: {stderr}"
+        assert!(stderr.contains(error), "{operation}: {stderr}");
+    }
+
+    fn expect_allowed(&self, operation: &str, variable: (&str, &str)) {
+        let (code, stdout, stderr) = self.run(operation, variable);
+        assert_eq!(code, Some(0), "{operation}: {stdout}{stderr}");
+        assert!(stdout.contains("survived"), "{operation}: {stdout}");
+    }
+}
+
+/// The runtime holds a generator to its declared inputs by itself.
+#[test]
+fn the_runtime_refuses_host_operations_to_a_generator() {
+    // An unreadable record still marks the process as a generator.
+    const GENERATOR: (&str, &str) = ("HEW_GENERATE_POLICY", "{}");
+    let program = HostOperations::build();
+    program.expect_allowed("nothing", GENERATOR);
+    for operation in HostOperations::names() {
+        program.expect_refused(
+            operation,
+            GENERATOR,
+            1,
+            "error[E_GENERATE_HOST_OPERATION]: a generator cannot ",
         );
     }
+}
+
+/// The runtime keeps peers that follow no schedule out of a deterministic run.
+/// What only varies between runs, such as the process id, stays allowed.
+#[test]
+fn the_runtime_refuses_host_operations_to_a_deterministic_run() {
+    const ALLOWED: &[&str] = &[
+        "environment",
+        "host name",
+        "process id",
+        "random bytes",
+        "UUID",
+        "signing key",
+        "password hash",
+        "encryption",
+    ];
+    const RUN: (&str, &str) = ("HEW_DETERMINISTIC", "host=refuse");
+    let program = HostOperations::build();
+    for operation in HostOperations::names() {
+        if ALLOWED.contains(&operation) {
+            program.expect_allowed(operation, RUN);
+        } else {
+            program.expect_refused(
+                operation,
+                RUN,
+                3,
+                "error[E_DETERMINISTIC_HOST_OPERATION]: a deterministic run cannot ",
+            );
+        }
+    }
+    // The driver alone still serves a program that talks to real peers.
+    program.expect_allowed("TCP listener", ("HEW_DETERMINISTIC", ""));
+}
+
+/// The commands that promise a deterministic run ask the runtime to hold it.
+#[test]
+fn deterministic_commands_refuse_the_host_while_running() {
+    support::require_codegen();
+    let project = support::tempdir();
+    let root = project.path();
+    std::fs::write(
+        root.join("run_test.hew"),
+        r#"
+import std.os;
+fn driver() -> string { os.env("HEW_DETERMINISTIC") ?? "none" }
+#[test]
+fn deterministic() { assert(driver().contains("host=refuse")); }
+#[test]
+#[real_time]
+fn real_time() { assert(driver() == "none"); }
+fn main() { println(driver()); }
+"#,
+    )
+    .unwrap();
+    command(root, &["test", "run_test.hew"], true);
+    let stdout = command(root, &["run", "--deterministic", "run_test.hew"], true);
+    assert!(stdout.contains("host=refuse"), "{stdout}");
 }

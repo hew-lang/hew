@@ -8053,6 +8053,8 @@ class ExecutorV1 {
             });
           } catch (error) {
             if (!(error instanceof HeapExceeded)) throw error;
+            // The account never held this state, so its cleanup isn't charged.
+            actor.budget = undefined;
             this.running = false;
             failed({ kind: "trap", trap: "heap_exceeded" });
             return;

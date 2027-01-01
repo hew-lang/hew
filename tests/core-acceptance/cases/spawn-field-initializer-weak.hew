@@ -16,10 +16,14 @@ impl Link {
 }
 
 fn left() -> Weak<Option<Link>> {
+    sized(700)
+}
+
+fn sized(n: i64) -> Weak<Option<Link>> {
     let none: Option<Link> = .None;
     let cell = Rc.new(none);
     let weak = cell.downgrade();
-    let linked: Option<Link> = .Some(Link { label: "i".repeat(700), edge: cell.clone() });
+    let linked: Option<Link> = .Some(Link { label: "i".repeat(n), edge: cell.clone() });
     cell.set(linked);
     weak
 }
@@ -47,7 +51,7 @@ actor Plain {
 
 #[max_heap(300)]
 actor Tight {
-    let cell: Weak<Option<Link>> = left();
+    let cell: Weak<Option<Link>> = sized(5000);
     receive fn store(n: i64) {
         replace(cell, n);
     }

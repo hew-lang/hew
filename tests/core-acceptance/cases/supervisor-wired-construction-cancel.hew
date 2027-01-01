@@ -1,32 +1,52 @@
+import std.stream;
+
+actor Signal {
+    let out: stream.Sink<i64>;
+    receive fn begun() {
+        out.send(1).expect("begun");
+    }
+}
+
 actor Observer {
     let label: string;
-    #[on(stop)] fn stopping() { println(label); }
+    #[on(stop)]
+    fn stopping() {
+        println(label);
+    }
     receive fn ping() {}
 }
 
 actor Waiting {
     let label: string;
-    init(seed: string) {
+    init(seed: string, begun: Signal) {
         self.label = seed;
+        begun.begun().expect("begun");
         sleep(10s);
     }
     receive fn ping() {}
 }
 
-supervisor Tree(seed: string) {
+supervisor Tree(seed: string, begun: Signal) {
     child observer: Observer { label: seed };
-    child waiting: Waiting { seed: seed };
+    child waiting: Waiting { seed: seed, begun: begun };
 }
 
 fn main() {
-    scope within 100ms {
-        let tree = spawn Tree { seed: "owned config".to_upper() };
-        stop(tree); stopped(tree);
+    let (out, waiting): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("begun");
+    let begun = spawn Signal { out: out };
+    scope {
+        fork {
+            waiting.recv().expect("begun");
+            panic("cancel the construction");
+        };
+        let tree = spawn Tree { seed: "owned config".to_upper(), begun: begun };
+        stop(tree);
+        stopped(tree);
         panic("construction ignored cancellation");
     } handle failure {
         match failure {
-            .Deadline { message } => println("construction cancelled"),
-            .Fault { message } => panic(message),
+            .Fault { message } => println(f"cancelled by: {message}"),
+            .Deadline { message } => panic(message),
         }
     }
 }

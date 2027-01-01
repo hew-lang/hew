@@ -70,6 +70,9 @@
 
 ### Fixed
 
+- `hew test`, `hew run --deterministic` and `hew generate` no longer use all of
+  the memory on a generic function that calls itself with its arguments in
+  other orders, or on callbacks that a chain of functions wraps more than once.
 - A Ctrl-C or SIGTERM that arrives just before `main` starts to wait ends
   `main` there. When the stop finished what `main` was about to wait for, such
   as a call to an actor whose listener loop it ended, `main` could take the

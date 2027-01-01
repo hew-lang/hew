@@ -1,6 +1,38 @@
 import std.restart;
 
+actor Timer {
+    var starts: i64 = 0;
+    var ticked: bool = false;
+    receive fn tick() {
+        sleep(50ms);
+        println("tick");
+        ticked = true;
+    }
+    receive fn started() -> i64 {
+        starts += 1;
+        starts
+    }
+    receive fn has_ticked() -> bool {
+        ticked
+    }
+}
+
 actor Worker {
+    let timer: Timer;
+    init(clock: Timer) {
+        self.timer = clock;
+    }
+    // The second replacement becomes ready only after the tick. A wait that
+    // held the only scheduler worker would keep the tick from running, and
+    // the program would never end.
+    #[on(start)]
+    fn begin() {
+        if timer.started().expect("count") == 3 {
+            while !timer.has_ticked().expect("ask") {
+                sleep(1ms);
+            }
+        }
+    }
     receive fn fail() {
         panic("restart me");
     }
@@ -12,8 +44,8 @@ actor Worker {
 supervisor App {
     strategy: one_for_one;
     intensity: 3 within 60s;
-    backoff: restart.exponential(initial: 100ms);
-    child worker: Worker;
+    child timer: Timer;
+    child worker: Worker backoff: restart.exponential(initial: 100ms) wired_to: { clock: timer };
 }
 
 actor Observer {
@@ -26,24 +58,14 @@ actor Observer {
     }
 }
 
-actor Timer {
-    receive fn tick() {
-        sleep(50ms);
-        println("tick");
-    }
-}
-
 fn main() {
     let app = spawn App;
     let _ = app.worker.fail();
     restarted(app.worker);
     let observer = spawn Observer;
-    let timer = spawn Timer;
-    mailbox(observer).watch(app.worker, timer).expect("observe");
+    mailbox(observer).watch(app.worker, app.timer).expect("observe");
     stop(observer);
     stopped(observer);
-    stop(timer);
-    stopped(timer);
     stop(app);
     stopped(app);
 }

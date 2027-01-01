@@ -1895,14 +1895,14 @@ fn body_site(
 fn endless_type_diagnostic(
     output: &TypeCheckOutput,
     root: DefId,
-    body: &TypeBody,
+    method: DefId,
     site: SourceSite,
     source: &std::sync::Arc<str>,
     filename: &str,
     admission: Option<&HostAdmission>,
 ) -> FrontendDiagnostic {
     let root = output.defs.name(root);
-    let method = output.defs.name(body.method);
+    let method = output.defs.name(method);
     let mut diagnostic = FrontendDiagnostic::coded_message_at(
         match admission {
             None => "E_CONFINED_INDIRECT_CALL",
@@ -1985,9 +1985,9 @@ struct AdmissionPath {
     /// Whether the path passed a call that the source doesn't show. The values
     /// its methods work on have no call site to read their origins from.
     implicit: bool,
-    /// For each generic method entered through a value's type, the size of the
-    /// largest receiver so far and how often it grew. Only a generic method
-    /// can reach ever larger instances of itself.
+    /// For each generic method entered without a call in the source, the size
+    /// of its largest arguments so far and how often they grew. Only a generic
+    /// method can reach ever larger instances of itself.
     growth: Vec<(DefId, usize, usize)>,
     /// The last body entered through a value's type, for a diagnostic about a
     /// call the source doesn't show.
@@ -1997,6 +1997,44 @@ struct AdmissionPath {
 /// How often one path may enter a generic method at a larger type than before.
 /// A type that grows with each call has no finite instance.
 const MAX_TYPE_GROWTH: usize = 12;
+
+/// How many larger instances all the paths from one root may enter. A method
+/// that needs two of them doubles the paths at every step. Lowering makes at
+/// most this many versions of a method too.
+const MAX_GROWN_INSTANCES: usize = 1024;
+
+/// The larger instances that one root's walk has entered.
+#[derive(Default)]
+struct GrownInstances(HashSet<(DefId, Vec<Ty>)>);
+
+impl GrownInstances {
+    /// Record on `path` that it enters `method` at `args`, and say whether the
+    /// instances still have an end in sight.
+    fn enter(&mut self, path: &mut AdmissionPath, method: DefId, args: &[Ty]) -> bool {
+        if args.is_empty() {
+            return true;
+        }
+        let size = args
+            .iter()
+            .map(|ty| ResolvedTy::from_ty(ty).map_or(1, |ty| type_size(&ty)))
+            .sum();
+        let Some((_, largest, grew)) = path.growth.iter_mut().find(|(known, ..)| *known == method)
+        else {
+            path.growth.push((method, size, 0));
+            return true;
+        };
+        if size <= *largest {
+            return true;
+        }
+        *largest = size;
+        *grew += 1;
+        if *grew > MAX_TYPE_GROWTH {
+            return false;
+        }
+        let grown = (method, args.to_vec());
+        self.0.contains(&grown) || self.0.len() < MAX_GROWN_INSTANCES && self.0.insert(grown)
+    }
+}
 
 /// How many types `ty` is written with.
 fn type_size(ty: &ResolvedTy) -> usize {
@@ -2010,33 +2048,14 @@ fn type_size(ty: &ResolvedTy) -> usize {
 }
 
 impl AdmissionPath {
-    /// The body's caller is unknown, so it starts a path of its own. `None`
-    /// when its type grows without end.
-    fn entering_type_body(&self, body: &TypeBody) -> Option<Self> {
-        let mut growth = self.growth.clone();
-        if let Some(receiver) = body.receiver.as_ref().filter(|_| !body.args.is_empty()) {
-            let size = type_size(receiver);
-            match growth
-                .iter_mut()
-                .find(|(method, ..)| *method == body.method)
-            {
-                Some((_, largest, grew)) if size > *largest => {
-                    *largest = size;
-                    *grew += 1;
-                    if *grew > MAX_TYPE_GROWTH {
-                        return None;
-                    }
-                }
-                Some(_) => {}
-                None => growth.push((body.method, size, 0)),
-            }
-        }
-        Some(Self {
+    /// The body's caller is unknown, so it starts a path of its own.
+    fn entering_type_body(&self, body: &TypeBody) -> Self {
+        Self {
             implicit: true,
-            growth,
+            growth: self.growth.clone(),
             type_body: Some(body.clone()),
             ..Self::default()
-        })
+        }
     }
 
     fn entering_implicit_call(&self) -> Self {
@@ -2372,6 +2391,7 @@ fn check_profile(
     let mut reported = HashSet::default();
     let mut reported_confined = HashSet::default();
     let mut reported_indirect = HashSet::default();
+    let mut reported_endless = HashSet::default();
     let mut reported_extern = HashSet::default();
     let mut value_facts = hew_types::TypeFactService::new(
         output.type_fact_context.clone(),
@@ -2476,6 +2496,7 @@ fn check_profile(
         let mut visited = HashSet::default();
         let mut entered = HashSet::default();
         let mut context_cost = 0;
+        let mut grown = GrownInstances::default();
         let mut handled_types: HashMap<Option<DefId>, HashSet<ResolvedTy>> = HashMap::default();
         while let Some((
             caller,
@@ -2824,6 +2845,7 @@ fn check_profile(
                     }
                 }
             }
+            let mut unseen_calls = Vec::new();
             for (span, method, args) in implicit {
                 let site = site_for_call(
                     program,
@@ -2834,14 +2856,9 @@ fn check_profile(
                     &span,
                 )
                 .or_else(|| user_site.clone());
-                queue.push_back((
-                    CallableNode::Declaration(method),
-                    site,
-                    args,
-                    callee_env(output, &span, method, &caller_env),
-                    ancestors.entering_implicit_call(),
-                    boundary,
-                ));
+                let env = callee_env(output, &span, method, &caller_env);
+                let path = ancestors.entering_implicit_call();
+                unseen_calls.push((method, site, args, env, path));
             }
             if checking {
                 let declared = match &caller {
@@ -2889,40 +2906,52 @@ fn check_profile(
                             )
                         })
                         .or_else(|| user_site.clone());
-                    for body in bodies {
-                        let Some(path) = ancestors.entering_type_body(&body) else {
-                            if let Some((site, source, filename)) = site.clone().or_else(|| {
-                                body_site(
-                                    program,
-                                    output,
-                                    diagnostic_root,
-                                    root_source,
-                                    root_label,
-                                    options,
-                                )
-                            }) {
-                                diagnostics.push(endless_type_diagnostic(
-                                    output,
-                                    diagnostic_root,
-                                    &body,
-                                    site,
-                                    &source,
-                                    &filename,
-                                    (!confined).then_some(&options.host_admission),
-                                ));
-                            }
-                            continue;
-                        };
-                        queue.push_back((
-                            CallableNode::Declaration(body.method),
+                    unseen_calls.extend(bodies.into_iter().map(|body| {
+                        let path = ancestors.entering_type_body(&body);
+                        (
+                            body.method,
                             site.clone(),
                             body.args,
                             CandidateEnv::new(),
                             path,
-                            boundary,
+                        )
+                    }));
+                }
+            }
+            for (method, site, args, env, mut path) in unseen_calls {
+                if grown.enter(&mut path, method, &args) {
+                    queue.push_back((
+                        CallableNode::Declaration(method),
+                        site,
+                        args,
+                        env,
+                        path,
+                        boundary,
+                    ));
+                } else if reported_endless.insert((diagnostic_root, method)) {
+                    if let Some((site, source, filename)) = site.or_else(|| {
+                        body_site(
+                            program,
+                            output,
+                            diagnostic_root,
+                            root_source,
+                            root_label,
+                            options,
+                        )
+                    }) {
+                        diagnostics.push(endless_type_diagnostic(
+                            output,
+                            diagnostic_root,
+                            method,
+                            site,
+                            &source,
+                            &filename,
+                            (!confined).then_some(&options.host_admission),
                         ));
                     }
                 }
+            }
+            if checking {
                 let mut releases: VecDeque<_> = output
                     .suspension_effects
                     .releases
@@ -4865,6 +4894,21 @@ fn main() {{ run(); }}"
             let accepted = check_source(&confined, HostAdmission::Off).is_ok();
             assert_eq!(accepted, ignored.contains("stored"), "{ignored}");
         }
+    }
+
+    #[test]
+    fn a_method_that_needs_two_larger_versions_of_itself_ends() {
+        let source = "type W<T> { t: Option<T>; n: i64; }
+impl<T> Display for W<T> { fn fmt(self) -> string {
+    if self.n == 0 { return \"x\"; }
+    let a: W<(T, i64)> = W { t: .None, n: self.n - 1 };
+    let b: W<(i64, T)> = W { t: .None, n: self.n - 1 };
+    let c = [a]; let d = [b];
+    f\"{c:?}{d:?}\"
+} }
+fn main() { let w: W<i64> = W { t: .None, n: 2 }; let v = [w]; println(f\"{v:?}\"); }";
+        let error = check_source(source, HostAdmission::ProcessEntry).expect_err("no end");
+        assert!(error.contains("have no end"), "{error}");
     }
 
     #[test]

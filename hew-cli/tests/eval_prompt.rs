@@ -4,9 +4,12 @@
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 mod support;
-#[cfg_attr(unix, path = "eval_prompt/terminal_unix.rs")]
-#[cfg_attr(windows, path = "eval_prompt/terminal_windows.rs")]
-mod terminal;
+#[cfg(unix)]
+#[path = "eval_prompt/terminal_unix.rs"]
+mod terminal_unix;
+#[cfg(windows)]
+#[path = "eval_prompt/terminal_windows.rs"]
+mod terminal_windows;
 
 use std::io::Write;
 use std::path::Path;
@@ -14,6 +17,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use support::hew_binary;
+
+#[cfg(unix)]
+use terminal_unix as terminal;
+#[cfg(windows)]
+use terminal_windows as terminal;
 
 /// Type `input` at a prompt in `directory`; returns its output and errors.
 fn prompt(directory: &Path, args: &[&str], input: &str) -> (String, String) {

@@ -224,6 +224,9 @@ struct Failing {
     /// The budget was spent before its turn, and no restart was about to take
     /// the role. It reads as gone since, so no later restart brings it back.
     beyond: bool,
+    /// It began while a stop waited. Only a restart that the stop waits for
+    /// brings the role back.
+    late: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -241,6 +244,10 @@ struct Node {
     /// The first role its budget could not restart, and the restarts it had
     /// made. It gives up once no construction is under way.
     refused: Option<(RoleIx, u64)>,
+    /// The roles that failed late, with the crashes of each and what their
+    /// hooks answered. They stay down until a restart takes them along or this
+    /// supervisor ends.
+    late: BTreeMap<RoleIx, Vec<(FaultId, Answer)>>,
     /// Its children are still being started for the first time.
     starting: bool,
     end: Option<End>,
@@ -411,6 +418,11 @@ pub enum Command {
         role: RoleIx,
         restarts: u64,
     },
+    /// `fault` came after a stop was requested, and no restart that the stop
+    /// waited for answered it. It settles next.
+    Declined {
+        fault: FaultId,
+    },
     /// The nested supervisor `node` gave up. `answered` unless its parent leaves
     /// it down: its role stays down, was asked to, or the parent is ending.
     Escalated {
@@ -483,6 +495,7 @@ impl Forest {
                         restarts: Vec::new(),
                         failing: BTreeMap::new(),
                         refused: None,
+                        late: BTreeMap::new(),
                         starting: true,
                         end: None,
                         heir: None,
@@ -646,7 +659,7 @@ impl Forest {
                 state.end.is_some()
                     || state.held
                     || state.parent.is_some_and(|(parent, role)| {
-                        self.waiting.contains_key(&(parent, vec![role])) || self.is_orphaned(at)
+                        self.awaits_request(parent, role) || self.is_orphaned(at)
                     })
             })
         })
@@ -703,7 +716,7 @@ impl Forest {
         let ending = self.is_ending(node);
         // A child runs before its supervisor hears of it, so it can have
         // crashed already.
-        let crashed = self.faults.has_crashed(occupant);
+        let crashed = self.faults.of(occupant).is_some();
         let vacant = self
             .role(node, role)
             .is_some_and(|slot| slot.state == State::Vacant && slot.occupant.is_none());
@@ -761,12 +774,14 @@ impl Forest {
         now: u64,
     ) {
         if let Some(fault) = fault {
+            let late = self.holds_stop(node);
             self.faults.insert(
                 fault,
                 Fault {
                     node,
                     role,
                     occupant: Some(occupant),
+                    late,
                     owner: None,
                 },
             );
@@ -777,9 +792,29 @@ impl Forest {
         }
     }
 
+    /// Whether a request to end `node`, or a supervisor above it, waits for
+    /// restarts under way.
+    fn holds_stop(&self, node: NodeId) -> bool {
+        self.upward(node).any(|at| {
+            self.nodes.get(&at).is_some_and(|state| {
+                state.held
+                    || state
+                        .parent
+                        .is_some_and(|(parent, role)| self.awaits_request(parent, role))
+            })
+        })
+    }
+
+    /// Whether a request to end `role` waits for its restart.
+    fn awaits_request(&self, node: NodeId, role: RoleIx) -> bool {
+        self.waiting.contains_key(&(node, vec![role]))
+    }
+
     /// From here on `role` stays gone, if it reads so.
     fn rule_out(&mut self, node: NodeId, role: RoleIx) {
-        let beyond = !self.can_return(node, role);
+        let failing = &self.nodes[&node].failing;
+        let late = failing.get(&role).is_some_and(|failing| failing.late);
+        let beyond = !late && !self.can_return(node, role);
         let state = self.nodes.get_mut(&node);
         if let Some(failing) = state.and_then(|state| state.failing.get_mut(&role)) {
             failing.beyond = beyond;
@@ -787,10 +822,16 @@ impl Forest {
     }
 
     fn begin_failing(&mut self, node: NodeId, role: RoleIx, now: u64) {
+        // A replacement can crash before its role holds it.
+        let occupant = self.role(node, role).and_then(|slot| slot.occupant);
+        let late = occupant
+            .and_then(|occupant| self.faults.of(occupant))
+            .map_or_else(|| self.holds_stop(node), |fault| fault.late);
         if let Some(state) = self.nodes.get_mut(&node) {
             let failing = Failing {
                 since: now,
                 beyond: false,
+                late,
             };
             state.failing.insert(role, failing);
         }
@@ -826,6 +867,11 @@ impl Forest {
         }
         let was = state.state;
         let returns = state.declared.returns;
+        let late = match (fault, self.nodes[&node].failing.get(&role)) {
+            (Some(fault), _) => self.faults[&fault].late,
+            (None, Some(failing)) => failing.late,
+            (None, None) => was == State::Up && self.holds_stop(node),
+        };
         if let Some(state) = self.nodes.get_mut(&node) {
             state.roles.vacate(role);
         }
@@ -836,7 +882,24 @@ impl Forest {
             }
             return;
         }
+        let returns_after = match was {
+            State::Up => returns.stopped,
+            State::Requested(request) => returns.after(request),
+            _ => returns.crashed,
+        };
         match was {
+            State::Up | State::Requested(_) | State::Crashing | State::Taken if late => {
+                let declared = fault.is_some() && answer == Answer::GiveUp;
+                if returns_after && !declared {
+                    self.fail_late(node, role, fault.map(|fault| (fault, answer)));
+                } else {
+                    self.spend(node, role);
+                    if let Some(fault) = fault {
+                        self.dispose(fault, answer);
+                    }
+                }
+                self.advance(node, now);
+            }
             // Its restart was cut while it still ended.
             State::Taken if fault.is_none() && !self.is_awaited(node, role) => {
                 self.spend(node, role);
@@ -903,20 +966,22 @@ impl Forest {
             return;
         }
         if !self.is_ending(node) {
-            self.settle(fault, Outcome::Unrecovered);
+            if self.faults[&fault].late {
+                // The replacement of its supervisor would still answer it.
+                self.leave_late(node, role, Some((fault, answer)));
+            } else {
+                self.settle(fault, Outcome::Unrecovered);
+            }
             return;
         }
-        match self.heir(node) {
-            Some(Heir::Recovery(recovery)) => self.assign(fault, recovery),
-            Some(Heir::Settled(outcome)) => self.settle(fault, outcome),
-            None => {
-                let outcome = if answer == Answer::Escalate && self.stays_down(node) {
-                    Outcome::Accepted
-                } else {
-                    Outcome::Unrecovered
-                };
-                self.settle(fault, outcome);
-            }
+        let unanswered = if answer == Answer::Escalate && self.stays_down(node) {
+            Outcome::Accepted
+        } else {
+            Outcome::Unrecovered
+        };
+        match self.heir(node).unwrap_or(Heir::Settled(unanswered)) {
+            Heir::Recovery(recovery) => self.assign(fault, recovery),
+            Heir::Settled(outcome) => self.settle(fault, outcome),
         }
     }
 
@@ -939,7 +1004,11 @@ impl Forest {
     }
 
     fn settle(&mut self, fault: FaultId, outcome: Outcome) {
-        if self.faults.remove(fault).is_some() {
+        if let Some(crash) = self.faults.remove(fault) {
+            // Once a restart answers it, the stop is not why it is lost.
+            if crash.late && crash.owner.is_none() && outcome == Outcome::Unrecovered {
+                self.commands.push(Command::Declined { fault });
+            }
             self.commands.push(Command::Settle { fault, outcome });
         }
     }
@@ -1013,6 +1082,30 @@ impl Forest {
             .collect();
         for recovery in below {
             self.abandon(recovery);
+        }
+        self.end_late(node);
+    }
+
+    /// `node` ends, so nothing in or below it can answer a late crash any more.
+    fn end_late(&mut self, node: NodeId) {
+        let ending: Vec<_> = self
+            .nodes
+            .keys()
+            .copied()
+            .filter(|at| self.is_below(*at, node))
+            .collect();
+        for at in ending {
+            let late = self.nodes.get_mut(&at);
+            let late = late.map(|state| std::mem::take(&mut state.late));
+            for (role, faults) in late.into_iter().flatten() {
+                let slot = self.role(at, role);
+                if slot.is_some_and(|slot| slot.state == State::Vacant) {
+                    self.spend(at, role);
+                }
+                for (fault, answer) in faults {
+                    self.dispose(fault, answer);
+                }
+            }
         }
     }
 
@@ -1185,15 +1278,18 @@ impl Forest {
     }
 
     /// Whether a stop of `node` waits: a crash below it is still being ruled
-    /// on or restarted. One waiting out a delay does not hold a stop.
+    /// on or restarted. One waiting out a delay does not hold a stop, and
+    /// neither does one that came after a stop.
     fn waits_for_crash(&self, node: NodeId) -> bool {
-        self.faults.walk().any(|(_, fault)| match fault.owner {
+        let holds = |fault: &Fault| match fault.owner {
             None => self.is_below(fault.node, node),
             Some(owner) => self.recoveries.get(owner).is_some_and(|recovery| {
                 self.is_below(recovery.node, node)
                     && !matches!(recovery.phase, Phase::Delayed { .. })
             }),
-        })
+        };
+        let mut faults = self.faults.walk();
+        faults.any(|(_, fault)| !fault.late && holds(fault))
     }
 
     /// The waiting requests that this event may have settled, in order.

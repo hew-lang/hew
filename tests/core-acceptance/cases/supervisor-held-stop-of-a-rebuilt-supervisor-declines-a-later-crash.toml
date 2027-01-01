@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-held-stop-of-a-rebuilt-supervisor-declines-a-later-crash"
+intent = "A stop of a nested supervisor that waits for its group's restart brings no restart to a child that crashes below it meanwhile."
+source = "cases/supervisor-held-stop-of-a-rebuilt-supervisor-declines-a-later-crash.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "first starts\nworker starts\nslow starts\nfirst answers\nfirst starts\nworker starts\nErr(Trapped: the handler faulted before replying)\nworker answers\nErr(Dead: the destination actor is gone and will not come back)\nslow starts\nStopped\nStopped\n"
+exit = 1

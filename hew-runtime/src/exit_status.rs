@@ -77,6 +77,17 @@ pub(crate) fn open_supervised_fault(label: RoleLabel) -> FaultRecord {
     AUTHORITY.open_record(label)
 }
 
+/// Report why no restart answers a supervised crash that came after a stop was
+/// requested.
+pub(crate) fn report_declined_fault(record: FaultRecord) {
+    if let Some(label) = AUTHORITY.label(record) {
+        crate::output::report(&format!(
+            "hew: {} is not restarted: a stop was requested before it crashed\n",
+            label.path
+        ));
+    }
+}
+
 /// Settle a supervised crash with its tree's one ruling.
 pub(crate) fn settle_supervised_fault(record: FaultRecord, ruling: FaultRuling) {
     AUTHORITY.settle(record, ruling);

@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-held-stop-nested-give-up-answers-a-later-crash"
+intent = "A crash that came after a stop is recovered when a nested supervisor beside it gives up over a crash the stop met and the group restarts, also if the later crash's hook answers first."
+source = "cases/supervisor-held-stop-nested-give-up-answers-a-later-crash.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "worker starts\nsibling starts\nsibling answers\nworker answers\nworker starts\nsibling starts\nStopped\n"
+exit = 0

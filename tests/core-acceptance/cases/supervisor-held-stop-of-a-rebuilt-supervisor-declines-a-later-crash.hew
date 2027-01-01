@@ -1,0 +1,60 @@
+// A stop of a nested supervisor waits while its group is still being
+// restarted. A child that crashes below it meanwhile gets no restart of its own
+// (HEW-SPEC-2026 §5.3).
+import std.failure.{CrashAction, CrashInfo};
+
+actor Job {
+    let name: string;
+    let delay: duration;
+    let escalates: bool;
+    init(called: string, after: duration, gives_up_above: bool) {
+        name = called;
+        delay = after;
+        escalates = gives_up_above;
+        println(f"{called} starts");
+    }
+    receive fn fail() {
+        panic(name);
+    }
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        sleep(delay);
+        println(f"{name} answers");
+        if escalates { .Escalate } else { .Restart }
+    }
+}
+
+actor Slow {
+    init() {
+        sleep(500ms);
+        println("slow starts");
+    }
+}
+
+supervisor Inner {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child worker: Job { called: "worker", after: 10ms, gives_up_above: false };
+}
+
+supervisor App {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+    child first: Job { called: "first", after: 10ms, gives_up_above: false };
+    child inner: Inner restart: transient;
+    child slow: Slow;
+}
+
+fn main() {
+    let app = spawn App;
+    let _ = app.first.fail();
+    sleep(200ms);
+    stop(app.inner);
+    for _ in 0..2 {
+        println(f"{app.inner.worker.fail():?}");
+        sleep(50ms);
+    }
+    println(f"{stopped(app.inner):?}");
+    stop(app);
+    println(f"{stopped(app):?}");
+}

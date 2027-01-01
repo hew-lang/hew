@@ -211,6 +211,9 @@ fn execute(tree: &Arc<Tree>, command: &Command) {
             tree.arm(node, arming, delay);
         }
         Command::Disarm { arming } => tree.disarm(arming),
+        Command::Declined { fault } => {
+            crate::exit_status::report_declined_fault(FaultRecord::from_raw(fault.0.get()));
+        }
         Command::Settle { fault, outcome } => crate::exit_status::settle_supervised_fault(
             FaultRecord::from_raw(fault.0.get()),
             match outcome {

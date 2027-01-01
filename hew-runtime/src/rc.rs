@@ -483,6 +483,10 @@ impl RcSurvivors {
 }
 
 pub(crate) fn current_allocations() -> Option<Arc<RcAllocations>> {
+    // SAFETY: a published invocation is live while its segment runs.
+    if let Some(invocation) = unsafe { crate::turn_poll::published_invocation().as_ref() } {
+        return invocation.execution().rc_owner.clone();
+    }
     let actor = crate::actor::hew_actor_self();
     if !actor.is_null() {
         // SAFETY: the canonical dispatch context pins its actor incarnation.

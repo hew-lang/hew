@@ -497,7 +497,7 @@ impl AsyncIoOp {
                 runtime_semantic_contract(&[HTTP_REQUEST, INTEGER, PATH, PATH], BitCopy(I32), &[])
             }
             Self::HttpSend => runtime_semantic_contract(
-                &[PATH, PATH, PATH, HEADERS],
+                &[PATH, PATH, PATH, HEADERS, INTEGER],
                 FreshOwned(IoHandle(IoHandleKind::HttpResponse)),
                 &[],
             ),

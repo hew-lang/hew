@@ -21,7 +21,8 @@ fn sent() -> MutexGuard<'static, Vec<(u32, Send)>> {
     SENT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Hand a request to the host, which answers it later.
+/// Hand a request to the host, which answers it later. The host makes the
+/// connection, so a `key_exchange` other than 0 is refused.
 ///
 /// # Safety
 ///
@@ -34,6 +35,7 @@ pub unsafe extern "C" fn hew_async_http_send(
     url: *const HewString,
     body: *const HewString,
     headers: *mut HewVec,
+    key_exchange: i32,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
     // SAFETY: the descriptor and inputs are live through synchronous admission.
@@ -41,7 +43,9 @@ pub unsafe extern "C" fn hew_async_http_send(
         start_operation(
             waker,
             OperationKind::Connect,
-            |operation| match outbound_from_hew(method, url, body, headers).and_then(fetch) {
+            |operation| match outbound_from_hew(method, url, body, headers, key_exchange)
+                .and_then(fetch)
+            {
                 Ok(id) => sent().push((id, operation)),
                 Err(error) => operation.complete(Err(error)),
             },
@@ -51,6 +55,12 @@ pub unsafe extern "C" fn hew_async_http_send(
 
 fn fetch(mut outbound: Outbound) -> Result<u32, HttpFailure> {
     static NEXT: AtomicU32 = AtomicU32::new(1);
+    if outbound.post_quantum {
+        return Err(HttpFailure::invalid_request(
+            "the host of a WebAssembly program makes its connections, so a \
+             post-quantum key exchange cannot be required",
+        ));
+    }
     outbound.method.make_ascii_uppercase();
     let body = match outbound.method.as_str() {
         "GET" | "HEAD" | "DELETE" => Vec::new(),

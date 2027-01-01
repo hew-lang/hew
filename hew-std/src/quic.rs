@@ -717,7 +717,8 @@ fn publish_client(config: Result<ClientConfig, (c_int, String)>) -> *mut HewQuic
 }
 
 /// Create a client endpoint that verifies servers against the Mozilla roots,
-/// or only against the CA certificates in `pem` when `trust` is 1.
+/// or only against the CA certificates in `pem` when bit 0 of `trust` is set.
+/// Bit 1 refuses a key exchange without ML-KEM.
 ///
 /// # Safety
 ///
@@ -727,14 +728,13 @@ pub unsafe extern "C" fn hew_quic_new_client(
     trust: c_int,
     pem: *const BytesTriple,
 ) -> *mut HewQuicEndpoint {
-    let trust = if trust == 0 {
-        crate::tls::Trust::Bundled
-    } else {
-        // SAFETY: the caller keeps the value alive for this borrow.
-        crate::tls::Trust::Pem(unsafe { crate::tls::bytes_view(pem) })
-    };
-    let config = crate::tls::client_config(trust)
-        .map_err(|failure| failure.message.into())
+    // SAFETY: the caller keeps the value alive for this borrow.
+    let pem = unsafe { crate::tls::bytes_view(pem) };
+    let config = crate::tls::client_policy(trust, pem)
+        .ok_or_else(|| format!("unknown trust {trust}").into())
+        .and_then(|(trust, key_exchange)| {
+            crate::tls::client_config(trust, key_exchange).map_err(|failure| failure.message.into())
+        })
         .and_then(|crypto| {
             Ok(ClientConfig::new(Arc::new(
                 quinn::crypto::rustls::QuicClientConfig::try_from(crypto)?,

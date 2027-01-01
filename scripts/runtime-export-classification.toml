@@ -4067,7 +4067,7 @@ result-retention = "transferred"
 [[ownership.contracts]]
 symbol = "hew_http_request_hew"
 result = "fresh"
-params = ["borrow", "borrow", "borrow", "borrow"]
+params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
 resource-result-type = "std.net.http.client.Response"
 release-symbol = "hew_http_response_free"
 discharge-depth = "deep"

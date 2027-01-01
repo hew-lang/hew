@@ -120,7 +120,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_construct_native",
      "{\"native\": \"fn hew_actor_construct_native( *mut c_void, usize, "
-     "HewDispatchFn, unsafe extern \\\"C\\\" fn(*mut c_void), HewStateCloneFn, "
+     "HewDispatchFn, unsafe extern \\\"C\\\" fn(*mut c_void), "
      "Option<hew_cabi::value::HewValueReleaseStart>, i32, i32, i32, u64, "
      "Option<HewSysDispatchFn>, Option<HewNativeCrashFn>, *mut *mut HewFault, "
      "Option<mailbox::HewCoalesceMatchFn>, i32, "
@@ -128,7 +128,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "HewReleaseCursor, *mut HewCoroState, u32, *const "
      "hew_cabi::value::HewValueLayout, ) -> HewLocalPidId\", "
      "\"wasm32-wasip1\": \"fn hew_actor_construct_native( *mut c_void, usize, "
-     "HewDispatchFn, unsafe extern \\\"C\\\" fn(*mut c_void), HewStateCloneFn, "
+     "HewDispatchFn, unsafe extern \\\"C\\\" fn(*mut c_void), "
      "Option<hew_cabi::value::HewValueReleaseStart>, i32, i32, i32, u64, "
      "Option<HewSysDispatchFn>, Option<HewNativeCrashFn>, *mut *mut HewFault, "
      "Option<mailbox::HewCoalesceMatchFn>, i32, "

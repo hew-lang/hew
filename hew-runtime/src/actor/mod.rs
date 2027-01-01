@@ -1020,22 +1020,6 @@ pub const HEW_PRIORITY_LOW: i32 = 2;
 
 // ── Actor struct ────────────────────────────────────────────────────────
 
-/// Codegen-emitted deep-clone function for an actor's state.
-///
-/// **Contract**:
-/// - `src` points to a valid wrapper of the actor's state type
-///   (its declared size).
-/// - Returns a freshly heap-allocated wrapper (a sized-block allocation the
-///   runtime releases with `buf_free`) whose owned heap fields
-///   (`Vec`, `String`, IO handles…) are independent deep clones — no byte
-///   aliasing with `src`.
-/// - Returns `NULL` on allocation failure.
-///
-/// **`extern "C-unwind"`** so a panic from a generated Drop/Clone helper can
-/// unwind into the runtime's `catch_unwind` guards; a clone that allocates is
-/// more likely to panic than a drop.
-pub type HewStateCloneFn = unsafe extern "C-unwind" fn(*const c_void) -> *mut c_void;
-
 /// One actor.
 #[repr(C)]
 pub struct HewActor {
@@ -1090,11 +1074,6 @@ pub struct HewActor {
     /// no owned fields, and wired via [`hew_actor_set_state_drop`]. It runs
     /// after `terminate_fn`'s `#[on(stop)]` hooks have finished.
     pub state_drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
-
-    /// Optional deep clone of the actor's state, generated when the state has
-    /// an owned heap field, always together with [`state_drop_fn`]; see
-    /// [`HewStateCloneFn`].
-    pub state_clone_fn: Option<HewStateCloneFn>,
 
     /// Guard flag ensuring the terminate callback runs exactly once.
     pub terminate_called: AtomicBool,

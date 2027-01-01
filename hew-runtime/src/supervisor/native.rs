@@ -1245,9 +1245,6 @@ mod tests {
         state: *mut HewCoroState,
     ) -> *mut c_void {
         unsafe extern "C" fn release_state(_state: *mut c_void) {}
-        unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
-            crate::mem::buf_alloc(1)
-        }
         CONSTRUCTED.set(CONSTRUCTED.get() + 1);
         // SAFETY: the invocation keeps its state and output slot live, and
         // the fixture owns the construction it nests in that state.
@@ -1261,7 +1258,6 @@ mod tests {
                 1,
                 end_on_first_message,
                 release_state,
-                clone_state,
                 None,
                 0,
                 0,

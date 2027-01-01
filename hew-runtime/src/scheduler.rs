@@ -6243,7 +6243,6 @@ mod tests {
             coalesce_match_fn: None,
             terminate_fn: None,
             state_drop_fn: None,
-            state_clone_fn: None,
             terminate_called: AtomicBool::new(false),
             terminate_finished: AtomicBool::new(false),
             dispatch_active: AtomicBool::new(false),
@@ -8558,7 +8557,6 @@ mod tests {
             coalesce_match_fn: None,
             terminate_fn: None,
             state_drop_fn: None,
-            state_clone_fn: None,
             terminate_called: AtomicBool::new(false),
             terminate_finished: AtomicBool::new(false),
             dispatch_active: AtomicBool::new(false),
@@ -8765,10 +8763,6 @@ mod tests {
 
     static CATCH_UNWIND_STATE_DROP_COUNT: AtomicU64 = AtomicU64::new(0);
 
-    unsafe extern "C-unwind" fn catch_unwind_state_clone(_state: *const c_void) -> *mut c_void {
-        ptr::null_mut()
-    }
-
     unsafe extern "C" fn catch_unwind_state_drop(_state: *mut c_void) {
         CATCH_UNWIND_STATE_DROP_COUNT.fetch_add(1, Ordering::SeqCst);
     }
@@ -8877,7 +8871,6 @@ mod tests {
         actor.mailbox = mailbox.cast();
         actor.state = ptr::from_mut(&mut state).cast();
         actor.state_size = std::mem::size_of::<u64>();
-        actor.state_clone_fn = Some(catch_unwind_state_clone);
         actor.state_drop_fn = Some(catch_unwind_state_drop);
         actor
             .actor_state

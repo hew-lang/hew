@@ -1855,18 +1855,6 @@ mod tests {
         ptr::null_mut()
     }
 
-    unsafe extern "C-unwind" fn external_trap_state_clone(state: *const c_void) -> *mut c_void {
-        // SAFETY: the fixture lends an initialized scalar state record.
-        let copy = unsafe { *state.cast::<ExternalTrapHooks>() };
-        // This allocation matches the runtime state wrapper convention.
-        let allocation = crate::mem::buf_alloc(std::mem::size_of::<ExternalTrapHooks>()) // ALLOCATOR-PAIRING: GlobalAlloc
-            .cast::<ExternalTrapHooks>();
-        assert!(!allocation.is_null());
-        // SAFETY: the allocation has the exact state size and alignment.
-        unsafe { allocation.write(copy) };
-        allocation.cast()
-    }
-
     unsafe extern "C" fn external_trap_state_drop(state: *mut c_void) {
         // SAFETY: the fixture keeps this initialized state live through terminal cleanup.
         let state = unsafe { &mut *state.cast::<ExternalTrapHooks>() };
@@ -1934,7 +1922,6 @@ mod tests {
         let mut hooks = ExternalTrapHooks::default();
         actor.state = (&raw mut hooks).cast();
         actor.state_drop_fn = Some(external_trap_state_drop);
-        actor.state_clone_fn = Some(external_trap_state_clone);
         actor.state_size = std::mem::size_of::<ExternalTrapHooks>();
         actor.native = Some(super::NativeActor::with_crash(Some(external_trap_hook)));
 

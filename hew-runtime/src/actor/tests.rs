@@ -1397,7 +1397,6 @@ fn make_stop_test_actor_with_id(
             coalesce_match_fn: None,
             terminate_fn: None,
             state_drop_fn: None,
-            state_clone_fn: None,
             terminate_called: AtomicBool::new(false),
             terminate_finished: AtomicBool::new(false),
             dispatch_active: AtomicBool::new(false),
@@ -3611,12 +3610,11 @@ fn free_waits_for_send_pin_drain_before_finalize() {
 /// install a system dispatch pointer, because the slot has no parameter in
 /// any spawn argument list.
 ///
-/// All four entry points are exercised, including both `HewActorOpts`
-/// forms — `HewActorOpts` is the only spawn argument that is a struct, so
-/// it is the only one where a field could be added without changing a
-/// function signature, and it is therefore the one worth pinning. Add a
-/// system-dispatch parameter or field to any of them and wire it through,
-/// and this test fails on that entry point.
+/// All three entry points are exercised. `HewActorOpts` is the only spawn
+/// argument that is a struct, so it is the only one where a field could be
+/// added without changing a function signature, and it is therefore the one
+/// worth pinning. Add a system-dispatch parameter or field to any of them and
+/// wire it through, and this test fails on that entry point.
 #[test]
 fn no_spawn_entry_point_installs_a_system_dispatch() {
     let _guard = crate::runtime_test_guard();
@@ -3635,10 +3633,8 @@ fn no_spawn_entry_point_installs_a_system_dispatch() {
     };
 
     // SAFETY: null state with size 0 and a valid dispatch are valid spawn
-    // arguments for every entry point; `opts` outlives both calls, and the
-    // adopt form is documented to take ownership of the cloned-state
-    // pointer, which is null here.
-    let spawned: [(&str, *mut HewActor); 4] = unsafe {
+    // arguments for every entry point; `opts` outlives the call.
+    let spawned: [(&str, *mut HewActor); 3] = unsafe {
         [
             (
                 "hew_actor_spawn",
@@ -3651,10 +3647,6 @@ fn no_spawn_entry_point_installs_a_system_dispatch() {
             (
                 "hew_actor_spawn_opts",
                 hew_actor_spawn_opts(&raw const opts),
-            ),
-            (
-                "hew_actor_spawn_opts_adopt",
-                hew_actor_spawn_opts_adopt(&raw const opts, ptr::null_mut()),
             ),
         ]
     };
@@ -4355,24 +4347,6 @@ fn native_graceful_stop_drains_accepted_turns_before_completion() {
         unsafe { std::ptr::drop_in_place(state.cast::<StopState>()) };
     }
 
-    unsafe extern "C-unwind" fn clone_state(state: *const c_void) -> *mut c_void {
-        // SAFETY: the source is an initialized StopState owned by the actor.
-        let source = unsafe { &*state.cast::<StopState>() };
-        let copy = crate::mem::buf_try_alloc(std::mem::size_of::<StopState>()).cast::<StopState>();
-        if !copy.is_null() {
-            // SAFETY: the allocation has room for one StopState.
-            unsafe {
-                copy.write(StopState {
-                    entered: source.entered.clone(),
-                    release: source.release.clone(),
-                    turns: source.turns.clone(),
-                    drops: source.drops.clone(),
-                });
-            }
-        }
-        copy.cast()
-    }
-
     unsafe extern "C-unwind" fn dispatch(
         _ctx: *mut crate::execution_context::HewExecutionContext,
         state: *mut c_void,
@@ -4421,7 +4395,6 @@ fn native_graceful_stop_drains_accepted_turns_before_completion() {
             std::mem::size_of::<StopState>(),
             dispatch,
             drop_state,
-            clone_state,
             None,
             0,
             0,
@@ -6880,9 +6853,6 @@ fn native_actor_construction_refuses_a_null_construction_and_drops_the_state() {
     unsafe extern "C" fn drop_state_count(_state: *mut c_void) {
         STATE_DROPS.fetch_add(1, Ordering::SeqCst);
     }
-    unsafe extern "C-unwind" fn clone_noop(_state: *const c_void) -> *mut c_void {
-        ptr::null_mut()
-    }
 
     let _guard = crate::runtime_test_guard();
     // SAFETY: every refused call takes a null or a state that it releases.
@@ -6912,7 +6882,6 @@ fn native_actor_construction_refuses_a_null_construction_and_drops_the_state() {
                 8,
                 noop_dispatch,
                 drop_state_count,
-                clone_noop,
                 None,
                 0,
                 0,
@@ -6988,9 +6957,6 @@ fn publish_native_test_actor_with(
     overflow: i32,
 ) -> crate::lifetime::local_handles::HewLocalPidId {
     unsafe extern "C" fn release_state(_state: *mut c_void) {}
-    unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
-        crate::mem::buf_alloc(1)
-    }
     let mut fault = ptr::null_mut();
     let (_construction_ready, construction_waker) = crate::wake::blocking::Readiness::new();
     // SAFETY: the test retains this descriptor throughout synchronous construction.
@@ -7005,7 +6971,6 @@ fn publish_native_test_actor_with(
             1,
             dispatch,
             release_state,
-            clone_state,
             None,
             capacity,
             capacity,

@@ -292,6 +292,10 @@ fn generate_still_refuses_crypto_random_and_encrypt_seal() {
             "encrypt_seal",
             "import std.crypto.encrypt;\nimport std.fs;\nfn main() { let _ = encrypt.seal(\"0123456789abcdef0123456789abcdef\".to_bytes(), \"x\"); fs.write(\"out/x.hew\", \"pub fn x() -> i64 { 1 }\").expect(\"out\"); }\n",
         ),
+        (
+            "sign_generate",
+            "import std.crypto.sign;\nimport std.fs;\nfn main() { let _ = sign.generate(); fs.write(\"out/x.hew\", \"pub fn x() -> i64 { 1 }\").expect(\"out\"); }\n",
+        ),
     ] {
         let dir = support::tempdir();
         let root = dir.path();

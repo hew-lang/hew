@@ -137,6 +137,17 @@ fn is_doc_comment(token: &hew_lexer::Token<'_>) -> bool {
     )
 }
 
+/// Whether `text` written right after `before` still reads as the same tokens.
+fn stays_apart(before: &str, text: &str) -> bool {
+    let joined = format!("{before}{text}");
+    let spans = |source| {
+        hew_lexer::lex(source)
+            .into_iter()
+            .map(|(_, span)| (span.start, span.end))
+    };
+    spans(&joined).eq(spans(before).chain(std::iter::once((before.len(), joined.len()))))
+}
+
 fn format_source_with_tokens(
     source: &str,
     program: &Program,
@@ -1566,21 +1577,27 @@ impl<'a> Formatter<'a> {
     /// puts its comments in place, doc comments included.
     fn attribute_text(&self, span: &Span) -> String {
         let mut out = String::new();
-        let mut previous: Option<&str> = None;
+        // Where the last two tokens start in `out`.
+        let mut before: Option<usize> = None;
+        let mut last: Option<usize> = None;
         for (kind, token) in hew_lexer::lex(&self.source[span.clone()]) {
             if is_doc_comment(&kind) {
                 continue;
             }
             let text = &self.source[span.start + token.start..span.start + token.end];
-            if let Some(previous) = previous {
-                let tight = matches!(previous, "#[" | "(" | ".")
-                    || matches!(text, ")" | "]" | "," | "(" | "." | ":");
-                if previous == "," || !tight {
+            if let Some(start) = last {
+                let previous = &out[start..];
+                let tight = previous != ","
+                    && (matches!(previous, "#[" | "(" | ".")
+                        || matches!(text, ")" | "]" | "," | "(" | "." | ":"));
+                // `1 . 5` and `. .` are other tokens once they touch.
+                let recent = &out[before.unwrap_or(start)..];
+                if !(tight && stays_apart(recent, text)) {
                     out.push(' ');
                 }
             }
+            before = last.replace(out.len());
             out.push_str(text);
-            previous = Some(text);
         }
         out
     }

@@ -1,0 +1,25 @@
+[[case]]
+id = "generator-helper-gives-way"
+intent = "A generator that computes in a function it calls lets other work run, whatever reads it, and ends with its reader."
+source = "cases/generator-helper-gives-way.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+workers = [1, 2]
+
+[case.expected]
+stdout = """
+0: 3
+-2
+1: 3
+-2
+2: 3
+-2
+3: 3
+-2
+4: 3
+-2
+5: 3
+-2
+"""
+exit = 0

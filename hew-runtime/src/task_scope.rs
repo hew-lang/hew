@@ -186,6 +186,10 @@ pub struct HewTaskScope {
     /// The count of open scopes this one is part of, where the actor's own
     /// turn opened it. The actor outlives every scope of its turn.
     turn_scopes: *const std::sync::atomic::AtomicUsize,
+    /// Its own code asked it to cancel its tasks, for a cancellation it read
+    /// or a failure it drains. A cancellation of an outer scope alone does not
+    /// set this.
+    cancelled: std::sync::atomic::AtomicBool,
 }
 
 impl Drop for HewTaskScope {

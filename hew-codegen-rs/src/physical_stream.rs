@@ -415,9 +415,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok(())
     }
 
-    /// `try_recv()` over a stream: one non-blocking take that resumes with
+    /// `try_recv()` over a stream: one take that doesn't wait. It resumes with
     /// `Some` when an element was written and `None` when the stream is empty
-    /// or finished.
+    /// or finished. While a generator computes its next item, the reader gives
+    /// way with it and asks again.
     #[allow(
         clippy::too_many_arguments,
         reason = "the take names its handle, slot, element layout, witness and both result halves"
@@ -452,6 +453,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .i32_type()
                 .fn_type(&vec![pointer.into(); args.len()], false),
         )?;
+        let ask = self
+            .ctx
+            .append_basic_block(self.value, "stream.try_next.ask");
+        self.builder
+            .build_unconditional_branch(ask)
+            .llvm_ctx("ask for a stream element")?;
+        self.builder.position_at_end(ask);
         let status = suspend::call_value(&self.builder, take, &args, "stream.try_next.status")?
             .into_int_value();
         let fault = self
@@ -483,18 +491,34 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let none = self
             .ctx
             .append_basic_block(self.value, "stream.try_next.none");
-        let taken = self
-            .builder
-            .build_int_compare(
-                IntPredicate::NE,
-                status,
-                self.ctx.i32_type().const_zero(),
-                "stream.try_next.taken",
-            )
-            .llvm_ctx("observe a non-parking stream take")?;
+        let computing = self
+            .ctx
+            .append_basic_block(self.value, "stream.try_next.computing");
         self.builder
-            .build_conditional_branch(taken, some, none)
+            .build_switch(
+                status,
+                some,
+                &[
+                    (self.ctx.i32_type().const_zero(), none),
+                    (self.ctx.i32_type().const_all_ones(), computing),
+                ],
+            )
             .llvm_ctx("dispatch non-parking stream receive outcome")?;
+        self.builder.position_at_end(computing);
+        let wait = self.begin_wait()?;
+        self.free_handle("hew_coro_state_give_way", wait.state())?;
+        let resumed = self
+            .ctx
+            .append_basic_block(self.value, "stream.try_next.resumed");
+        self.wait_here(wait, TurnWait::Unchanged, resumed)?;
+        self.builder.position_at_end(resumed);
+        // The body observes a cancellation of its reader, so the next ask
+        // reports one.
+        wait.end(self)?;
+        self.stack_wait.set(None);
+        self.builder
+            .build_unconditional_branch(ask)
+            .llvm_ctx("ask for the element again")?;
         self.builder.position_at_end(some);
         if !content.is_null() {
             self.wrap_transport_item(slot, option, status)?;

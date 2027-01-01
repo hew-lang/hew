@@ -866,6 +866,9 @@ categories = ["stdlib", "crypto"]
 
 [[feature]]
 id = "crypto-sign"
+generate = "refuse"
+generate_functions = ["std.crypto.sign.generate"]
+generate_endpoints = ["hew_sign_key_generate"]
 label = "std.crypto.sign operations"
 prose_label = "`std.crypto.sign.*`"
 checker = "pass"

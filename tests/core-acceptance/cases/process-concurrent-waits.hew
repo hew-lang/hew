@@ -9,7 +9,8 @@ import std.process;
 // exit. An unrelated actor still answers while every child runs.
 actor Waiter {
     receive fn run(flag: string) -> bool {
-        let script = "while [ ! -e \"$1\" ]; do sleep 0.05; done";
+        // A child also ends with this program, which a test may stop early.
+        let script = "while [ ! -e \"$1\" ] && kill -0 $PPID; do sleep 0.05; done";
         let child = process.start(process.command("sh", ["-c", script, "sh", flag])).expect("sh starts");
         child.wait().expect("wait") == process.ExitStatus.Exited(0)
     }

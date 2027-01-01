@@ -212,6 +212,16 @@ pub unsafe extern "C" fn hew_coro_sleep_until_new(
 /// `sleep` must be a live operation owned by this caller.
 #[no_mangle]
 pub unsafe extern "C" fn hew_coro_sleep_status(sleep: *const HewCoroSleep) -> i32 {
+    // SAFETY: forwarded from the caller.
+    let status = unsafe { timer_status(sleep) };
+    crate::program_end::wait_status(status, CoroStatus::Pending as i32)
+}
+
+/// The status of a timer that bounds another operation.
+///
+/// # Safety
+/// As [`hew_coro_sleep_status`].
+pub(crate) unsafe fn timer_status(sleep: *const HewCoroSleep) -> i32 {
     if sleep.is_null() {
         return CoroStatus::Fault as i32;
     }

@@ -52,7 +52,8 @@ fn main() fails net.NetError {
     let port = server.port();
     match http.listen(f"127.0.0.1:{port}") {
         .Ok(_) => println("second listener bound"),
-        .Err(error) => println(f"second listener: {f"{error}".contains("in use")}"),
+        .Err(.AddressInUse(_)) => println("second listener: true"),
+        .Err(error) => println(f"second listener: {error}"),
     }
     match http.listen("nonsense") {
         .Ok(_) => println("nonsense bound"),

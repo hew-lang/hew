@@ -1481,16 +1481,19 @@ pub(crate) const fn can_direct_drop_or_noop(layout: &HewValueLayout) -> bool {
     layout.release_start.is_none() && (layout.drop_fn.is_none() || layout.can_direct_drop())
 }
 
-/// Retire one physical interest. Read accounting data while it is pinned,
-/// then let only the terminal release enter the slot walker.
-pub(crate) unsafe fn last_map(m: *mut HewLayoutHashMap) -> bool {
+/// Retire one physical interest using a pre-fetched budget owner.
+#[inline]
+unsafe fn last_map_with_owner(
+    m: *mut HewLayoutHashMap,
+    owner: Option<&crate::owned_value_budget::ValueOwner>,
+) -> bool {
     // SAFETY: caller transfers a live physical map owner.
     unsafe {
-        let owner = crate::owned_value_budget::current_owner();
-        let release = owner
-            .as_ref()
-            .filter(|_| (*m).owners.load(Ordering::Acquire) != 1)
-            .map(|owner| crate::owned_value_budget::prepare_shared_map_release(owner, m));
+        if (*m).owners.load(Ordering::Acquire) == 1 {
+            return true;
+        }
+        let release =
+            owner.map(|owner| crate::owned_value_budget::prepare_shared_map_release(owner, m));
         if (*m).owners.fetch_sub(1, Ordering::Release) == 1 {
             // Every other owner's use happens before the teardown. This is a
             // load and not a fence, which ThreadSanitizer does not model.
@@ -1501,6 +1504,81 @@ pub(crate) unsafe fn last_map(m: *mut HewLayoutHashMap) -> bool {
             release.commit();
         }
         false
+    }
+}
+
+/// Retire one physical interest. Read accounting data while it is pinned,
+/// then let only the terminal release enter the slot walker.
+pub(crate) unsafe fn last_map(m: *mut HewLayoutHashMap) -> bool {
+    let owner = crate::owned_value_budget::current_owner();
+    // SAFETY: caller transfers a live physical map owner.
+    unsafe { last_map_with_owner(m, owner.as_ref()) }
+}
+
+/// Release every occupied slot of a map whose key and value descriptors are
+/// both no-drop or certified `DIRECT_DROP`, in exact key-then-value slot order.
+///
+/// # Safety
+/// `m` is exclusively owned (`last_map` returned `true`) and both descriptors
+/// satisfy [`can_direct_drop_or_noop`].
+#[expect(
+    clippy::cast_ptr_alignment,
+    reason = "slot_key/slot_val preserve the element descriptor's declared alignment"
+)]
+unsafe fn release_direct_drop_map_with_owner(
+    m: *mut HewLayoutHashMap,
+    owner: Option<&crate::owned_value_budget::ValueOwner>,
+) {
+    // SAFETY: caller holds exclusive ownership of `m` and its entry buffer;
+    // `m`'s retained `CodeRoot`s remain live until `free_map_storage_with_owner`.
+    unsafe {
+        let map = &*m;
+        let entries = map.entries;
+        let cap = map.cap;
+        let stride = map.stride;
+        let key_offset = map.key_offset;
+        let val_offset = map.val_offset;
+        let key_layout = &map.key_layout.value;
+        let val_layout = &map.val_layout;
+        let key_is_string = is_direct_drop_string(key_layout);
+        let val_is_string = is_direct_drop_string(val_layout);
+        let key_drop = if key_is_string {
+            None
+        } else {
+            key_layout.drop_fn
+        };
+        let val_drop = if val_is_string {
+            None
+        } else {
+            val_layout.drop_fn
+        };
+        if !entries.is_null() {
+            for index in 0..cap {
+                let base = entries.add(index * stride);
+                if *base != OCCUPIED {
+                    continue;
+                }
+                if key_is_string {
+                    let s = base
+                        .add(key_offset)
+                        .cast::<*mut hew_cabi::string::HewString>()
+                        .read();
+                    crate::string::release_owned(s, owner);
+                } else if let Some(drop_fn) = key_drop {
+                    drop_fn(base.add(key_offset).cast());
+                }
+                if val_is_string {
+                    let s = base
+                        .add(val_offset)
+                        .cast::<*mut hew_cabi::string::HewString>()
+                        .read();
+                    crate::string::release_owned(s, owner);
+                } else if let Some(drop_fn) = val_drop {
+                    drop_fn(base.add(val_offset).cast());
+                }
+            }
+        }
+        free_map_storage_with_owner(m, owner);
     }
 }
 
@@ -1518,11 +1596,18 @@ pub(crate) unsafe fn release_map(m: *mut HewLayoutHashMap, deferred: bool) {
     }
     // SAFETY: caller guarantees the allocation contract.
     unsafe {
-        if !last_map(m) {
+        let owner = crate::owned_value_budget::current_owner();
+        if !last_map_with_owner(m, owner.as_ref()) {
             return;
         }
         if !map_needs_slot_drop(m) {
-            free_map_storage(m);
+            free_map_storage_with_owner(m, owner.as_ref());
+            return;
+        }
+        if can_direct_drop_or_noop(&(*m).key_layout.value)
+            && can_direct_drop_or_noop(&(*m).val_layout)
+        {
+            release_direct_drop_map_with_owner(m, owner.as_ref());
             return;
         }
         let item = ReleaseItem::Map { map: m };
@@ -1597,9 +1682,23 @@ pub(crate) unsafe fn release_slot_chunk(
 ///
 /// `m` must be a map allocation whose occupied slots are already released.
 pub(crate) unsafe fn free_map_storage(m: *mut HewLayoutHashMap) {
+    let owner = crate::owned_value_budget::current_owner();
+    // SAFETY: caller guarantees the allocation contract.
+    unsafe { free_map_storage_with_owner(m, owner.as_ref()) };
+}
+
+/// Release the map's entry buffer and header using a pre-fetched budget owner.
+///
+/// # Safety
+///
+/// `m` must be a map allocation whose occupied slots are already released.
+unsafe fn free_map_storage_with_owner(
+    m: *mut HewLayoutHashMap,
+    owner: Option<&crate::owned_value_budget::ValueOwner>,
+) {
     // SAFETY: caller guarantees the allocation contract.
     let map_ref = unsafe { &*m };
-    if let Some(owner) = crate::owned_value_budget::current_owner() {
+    if let Some(owner) = owner {
         let bytes =
             managed::backing_bytes(map_ref, map_ref.cap).unwrap_or_else(|_| std::process::abort());
         owner.release_backing(map_ref.entries.cast(), bytes);
@@ -2301,5 +2400,278 @@ mod review_tests {
             hew_hashmap_free_layout(shared_mut);
             hew_hashmap_free_layout(unique_with_tombstones);
         }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises custom direct-drop key/value callbacks across insert, tombstone remove, and teardown"
+    )]
+    fn release_direct_drop_map_preserves_key_then_value_order() {
+        use hew_cabi::map::HewMapKeyLayout;
+        use std::sync::Mutex;
+
+        static EVENTS: Mutex<Vec<(&'static str, i64)>> = Mutex::new(Vec::new());
+
+        unsafe extern "C" fn hash_id(
+            slot: *const c_void,
+            out: *mut u64,
+            fault: *mut *mut c_void,
+        ) -> i32 {
+            // SAFETY: slot holds an initialized i64 and outputs are writable.
+            unsafe {
+                let id = slot.cast::<i64>().read();
+                out.write(id.cast_unsigned());
+                fault.write(ptr::null_mut());
+            }
+            0
+        }
+        unsafe extern "C" fn eq_id(
+            a: *const c_void,
+            b: *const c_void,
+            out: *mut bool,
+            fault: *mut *mut c_void,
+        ) -> i32 {
+            // SAFETY: both slots hold i64s and outputs are writable.
+            unsafe {
+                out.write(a.cast::<i64>().read() == b.cast::<i64>().read());
+                fault.write(ptr::null_mut());
+            }
+            0
+        }
+        unsafe extern "C" fn clone_id(src: *const c_void, dst: *mut c_void) -> i32 {
+            // SAFETY: src and dst are valid i64 slots.
+            unsafe { dst.cast::<i64>().write(src.cast::<i64>().read()) };
+            0
+        }
+        unsafe extern "C-unwind" fn drop_key(slot: *mut c_void) {
+            // SAFETY: slot holds an initialized i64.
+            let id = unsafe { slot.cast::<i64>().read() };
+            EVENTS.lock().unwrap().push(("key", id));
+        }
+        unsafe extern "C-unwind" fn drop_val(slot: *mut c_void) {
+            // SAFETY: slot holds an initialized i64.
+            let id = unsafe { slot.cast::<i64>().read() };
+            EVENTS.lock().unwrap().push(("val", id));
+        }
+
+        let key_layout = HewMapKeyLayout {
+            value: HewValueLayout {
+                code_owner: ptr::null(),
+                managed: ptr::null(),
+                release_start: None,
+                size: core::mem::size_of::<i64>(),
+                align: core::mem::align_of::<i64>(),
+                ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+                release_flags: HewValueLayout::DIRECT_DROP,
+                clone_fn: Some(clone_id),
+                drop_fn: Some(drop_key),
+            },
+            hash_fn: Some(hash_id),
+            eq_fn: Some(eq_id),
+        };
+        let val_layout = HewValueLayout {
+            code_owner: ptr::null(),
+            managed: ptr::null(),
+            release_start: None,
+            size: core::mem::size_of::<i64>(),
+            align: core::mem::align_of::<i64>(),
+            ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: HewValueLayout::DIRECT_DROP,
+            clone_fn: Some(clone_id),
+            drop_fn: Some(drop_val),
+        };
+
+        EVENTS.lock().unwrap().clear();
+        // SAFETY: map and descriptors are owned by this test.
+        unsafe {
+            let mut map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const val_layout);
+            for (k, v) in [(1_i64, 10_i64), (2, 20), (3, 30)] {
+                let mut probe = HewLayoutMapProbe::empty();
+                assert!(hew_hashmap_probe_begin(
+                    &raw mut probe,
+                    map,
+                    (&raw const k).cast(),
+                    1,
+                ));
+                loop {
+                    match hew_hashmap_probe_step(&raw mut probe) {
+                        0 => break,
+                        1 => {
+                            let mut h = 0;
+                            let mut f = ptr::null_mut();
+                            assert_eq!(
+                                hash_id(
+                                    hew_hashmap_probe_left(&raw const probe),
+                                    &raw mut h,
+                                    &raw mut f
+                                ),
+                                0
+                            );
+                            hew_hashmap_probe_submit_hash(&raw mut probe, h);
+                        }
+                        2 => {
+                            let mut eq = false;
+                            let mut f = ptr::null_mut();
+                            assert_eq!(
+                                eq_id(
+                                    hew_hashmap_probe_left(&raw const probe),
+                                    hew_hashmap_probe_right(&raw const probe),
+                                    &raw mut eq,
+                                    &raw mut f
+                                ),
+                                0
+                            );
+                            hew_hashmap_probe_submit_eq(&raw mut probe, eq);
+                        }
+                        other => panic!("unexpected status {other}"),
+                    }
+                }
+                let (mut rel, mut status) = (ptr::null_mut(), 0);
+                assert!(hew_hashmap_probe_insert_take_checked(
+                    &raw mut probe,
+                    &raw mut map,
+                    (&raw const v).cast(),
+                    &raw mut rel,
+                    &raw mut status,
+                ));
+                assert_eq!(status, 0);
+                release_walker::hew_release_sync(rel);
+            }
+            let k2 = 2_i64;
+            let mut p_rem = HewLayoutMapProbe::empty();
+            assert!(hew_hashmap_probe_begin(
+                &raw mut p_rem,
+                map,
+                (&raw const k2).cast(),
+                0,
+            ));
+            loop {
+                match hew_hashmap_probe_step(&raw mut p_rem) {
+                    0 => break,
+                    1 => {
+                        let mut h = 0;
+                        let mut f = ptr::null_mut();
+                        assert_eq!(
+                            hash_id(
+                                hew_hashmap_probe_left(&raw const p_rem),
+                                &raw mut h,
+                                &raw mut f
+                            ),
+                            0
+                        );
+                        hew_hashmap_probe_submit_hash(&raw mut p_rem, h);
+                    }
+                    2 => {
+                        let mut eq = false;
+                        let mut f = ptr::null_mut();
+                        assert_eq!(
+                            eq_id(
+                                hew_hashmap_probe_left(&raw const p_rem),
+                                hew_hashmap_probe_right(&raw const p_rem),
+                                &raw mut eq,
+                                &raw mut f
+                            ),
+                            0
+                        );
+                        hew_hashmap_probe_submit_eq(&raw mut p_rem, eq);
+                    }
+                    other => panic!("unexpected status {other}"),
+                }
+            }
+            let (mut removed_v, mut rel) = (0_i64, ptr::null_mut());
+            assert!(hew_hashmap_probe_remove_take(
+                &raw mut p_rem,
+                &raw mut map,
+                (&raw mut removed_v).cast(),
+                &raw mut rel,
+            ));
+            release_walker::hew_release_sync(rel);
+            EVENTS.lock().unwrap().clear();
+
+            hew_hashmap_free_layout_walk(map);
+        }
+        let log = EVENTS.lock().unwrap().clone();
+        assert_eq!(
+            log.len(),
+            4,
+            "must drop exactly 2 live entries (key+val each)"
+        );
+        assert_eq!(log[0].0, "key");
+        assert_eq!(log[1].0, "val");
+        assert_eq!(log[1].1, log[0].1 * 10);
+        assert_eq!(log[2].0, "key");
+        assert_eq!(log[3].0, "val");
+        assert_eq!(log[3].1, log[2].1 * 10);
+        let mut keys_dropped = vec![log[0].1, log[2].1];
+        keys_dropped.sort_unstable();
+        assert_eq!(keys_dropped, vec![1, 3]);
+    }
+
+    #[test]
+    fn release_direct_drop_map_refunds_managed_budget() {
+        use crate::layout_intrinsics::{hew_layout_key_string, hew_layout_val_string};
+        use crate::owned_value_budget::{with_value_owner, ValueOwner};
+        use hew_cabi::managed::HewManagedValueDescriptor;
+        use hew_cabi::string::string_from_str;
+
+        static MAP_DESC: HewManagedValueDescriptor = HewManagedValueDescriptor {
+            slot_bytes: 8,
+            visit: Some(crate::owned_value_budget::visit::hew_managed_visit_map),
+        };
+        let handle_layout = HewValueLayout {
+            managed: &raw const MAP_DESC,
+            ..crate::layout_intrinsics::hew_layout_val_i64
+        };
+        let owner = ValueOwner::new(Some(4096));
+        with_value_owner(&Some(owner.clone()), || {
+            // SAFETY: map and strings are charged and freed under `owner`.
+            unsafe {
+                let mut status = 0;
+                let mut map = hew_hashmap_new_with_layout_checked(
+                    &raw const hew_layout_key_string,
+                    &raw const hew_layout_val_string,
+                    &raw const handle_layout,
+                    &raw mut status,
+                );
+                assert_eq!(status, 0);
+                for i in 0..6 {
+                    let k = string_from_str(&format!("key-{i}"));
+                    let v = string_from_str(&format!("value-{i}"));
+                    let mut p = HewLayoutMapProbe::empty();
+                    assert!(hew_hashmap_probe_ready(
+                        &raw mut p,
+                        map,
+                        (&raw const k).cast(),
+                        hew_cabi::map::HewMapDirectKeyKind::String as i32,
+                        1,
+                    ));
+                    let mut rel = ptr::null_mut();
+                    assert!(hew_hashmap_probe_insert_clone_checked(
+                        &raw mut p,
+                        &raw mut map,
+                        (&raw const v).cast(),
+                        &raw mut rel,
+                        &raw mut status,
+                    ));
+                    assert_eq!(status, 0);
+                    release_walker::hew_release_sync(rel);
+                    crate::string::hew_string_drop(k);
+                    crate::string::hew_string_drop(v);
+                }
+                assert!(owner.live_bytes() > 0);
+                let shared = hew_hashmap_clone_layout_checked(
+                    map,
+                    &raw const handle_layout,
+                    &raw mut status,
+                );
+                assert_eq!(status, 0);
+                let live_shared = owner.live_bytes();
+                hew_hashmap_free_layout(map);
+                assert_eq!(owner.live_bytes(), live_shared);
+                hew_hashmap_free_layout_walk(shared);
+                assert_eq!(owner.live_bytes(), 0);
+            }
+        });
     }
 }

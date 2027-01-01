@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-leaves-a-supervisor-of-background-children"
+intent = "A nested supervisor of background children alone holds no program open."
+source = "cases/program-end-leaves-a-supervisor-of-background-children.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "main is done\n"
+exit = 0
+reports = ""

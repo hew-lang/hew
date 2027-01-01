@@ -137,8 +137,17 @@ pub(super) unsafe fn start_supervisor(sup: *mut HewSupervisor) -> bool {
         // SAFETY: the live supervisor stays valid until it is unregistered.
         unsafe { roots::hew_shutdown_register_supervisor(sup) };
     }
+    let background_sets = {
+        let roster = supervisor.roster.lock_or_recover();
+        let mut sets = roster
+            .declarations
+            .iter()
+            .filter(|entry| entry.spec.role_kind == super::declaration::ROLE_KIND_SET);
+        sets.all(|entry| entry.spec.is_background())
+    };
     supervisor.book.tree.report(Event::Started {
         node: supervisor.book.node,
+        background_sets,
     });
     true
 }

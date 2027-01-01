@@ -123,8 +123,9 @@ pub(crate) struct Declared {
     /// The role's place in start order.
     pub(crate) start: u32,
     pub(crate) backoff: Option<Backoff>,
-    /// Its actor is `#[background]`: nothing that it alone does holds the
-    /// program (spec 5.9.1).
+    /// Its actor is `#[background]`, or every child of its supervisor is:
+    /// nothing that it alone does holds the program (spec 5.9.1). The book
+    /// learns it of a supervisor once that has started.
     pub(crate) background: bool,
 }
 
@@ -277,6 +278,8 @@ pub(crate) enum Event {
     /// Every child of `node` started once.
     Started {
         node: NodeId,
+        /// Each set it declares, empty or not, is of `#[background]` actors.
+        background_sets: bool,
     },
     /// A supervised actor crashed. Published before its caller is answered. A
     /// fault in a stop hook is not one: it counts on its own (spec 5.10.3 rule 4).
@@ -506,9 +509,13 @@ impl Forest {
                 role,
                 occupant,
             } => self.install(node, role, occupant, now),
-            Event::Started { node } => {
+            Event::Started {
+                node,
+                background_sets,
+            } => {
                 if let Some(state) = self.nodes.get_mut(&node) {
                     state.starting = false;
+                    self.mark_background(node, background_sets);
                     self.resume_waiting(node, now);
                 }
             }
@@ -768,6 +775,7 @@ impl Forest {
                     node,
                     role,
                     occupant: Some(occupant),
+                    background: self.is_background(node, role),
                     owner: None,
                 },
             );
@@ -944,7 +952,7 @@ impl Forest {
             self.commands.push(Command::Settle {
                 fault,
                 outcome,
-                background: self.is_background(crash.node, crash.role),
+                background: crash.background,
             });
         }
     }

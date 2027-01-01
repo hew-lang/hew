@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-reports-a-stuck-group-restart"
+intent = "A group restart that can never finish because a background child is stuck is a stall, and the report names the ordinary child."
+source = "cases/program-end-reports-a-stuck-group-restart.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "started\n"
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   App#3/worker: restart pending\n"

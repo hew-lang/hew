@@ -743,6 +743,7 @@ impl Forest {
                     node,
                     role,
                     occupant: None,
+                    background: self.is_background(node, role),
                     owner: Some(id),
                 },
             );

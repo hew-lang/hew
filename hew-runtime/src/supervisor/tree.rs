@@ -589,11 +589,12 @@ pub(crate) fn restarting_faults() -> Vec<(FaultId, bool)> {
         .collect()
 }
 
-/// The roles that wait out a delay after an end that was no crash.
-pub(crate) fn delayed_returns() -> Vec<crate::exit_status::RoleLabel> {
+/// The roles that a restart has yet to bring back, except `#[background]` ones
+/// and those an ordinary crash stands for.
+pub(crate) fn foreground_returns() -> Vec<crate::exit_status::RoleLabel> {
     trees()
         .iter()
-        .flat_map(|tree| tree.read(|forest| forest.delayed_returns().collect::<Vec<_>>()))
+        .flat_map(|tree| tree.read(Forest::foreground_returns))
         .filter_map(|(node, role)| {
             let pin = pin_current_supervisor(token_of(node.0))?;
             super::lifecycle::label_of(pin.supervisor(), role)
@@ -601,11 +602,10 @@ pub(crate) fn delayed_returns() -> Vec<crate::exit_status::RoleLabel> {
         .collect()
 }
 
-/// Whether a restart is under way in any tree: any, or one that is not
-/// waiting out a delay.
-#[cfg(target_arch = "wasm32")]
-pub(super) fn is_restarting(delayed: bool) -> bool {
+/// Whether a restart is under way in any tree that is `wanted`, by whether it
+/// waits out a delay.
+pub(crate) fn any_restart(wanted: impl Fn(bool) -> bool) -> bool {
     trees()
         .iter()
-        .any(|tree| tree.read(|forest| forest.is_restarting(delayed)))
+        .any(|tree| tree.read(|forest| forest.restarts().any(&wanted)))
 }

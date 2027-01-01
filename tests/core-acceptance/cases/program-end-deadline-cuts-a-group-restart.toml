@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-deadline-cuts-a-group-restart"
+intent = "A shutdown deadline cuts a group restart that waits for a background child, and the report names the ordinary child."
+source = "cases/program-end-deadline-cuts-a-group-restart.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "started\n"
+exit = 1
+reports = "hew: shutdown deadline (300ms) reached; cancelled 1 actor\nhew:   App#3/worker: restart pending\n"

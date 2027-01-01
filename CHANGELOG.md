@@ -114,6 +114,11 @@
   `main` returns. It could end before the supervisor decided to restart the
   child, and then exited 1. A program could also end, or stop with "program
   cannot finish", just as a restart delay ran out.
+- A program with a `#[background]` actor waits for the replacement of a child
+  that `stop` or `terminate` ended. It ended while the replacement's `init`
+  still waited. A group restart under way when `main` returns also brings back
+  every child it takes, when a `#[background]` one of them is slow to stop or
+  start, and so does a nested supervisor that returns after a delay.
 - A Ctrl-C or SIGTERM that arrives just before `main` starts to wait ends
   `main` there. When the stop finished what `main` was about to wait for, such
   as a call to an actor whose listener loop it ended, `main` could take the

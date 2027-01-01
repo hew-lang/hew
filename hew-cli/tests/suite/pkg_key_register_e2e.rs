@@ -1,6 +1,6 @@
 //! Behaviour of `hew pkg key register`.
 //!
-//! Publishing signs with `~/.hew/keys/id_ed25519`, and the registry rejects a
+//! Publishing signs with `~/.hew/keys/id_mldsa65_ed25519`, and the registry rejects a
 //! signature from a key it has never seen — its own diagnostic tells the user
 //! to run `hew pkg key register`. Before that subcommand existed the only way to
 //! register an existing key was to delete it and generate a replacement,
@@ -66,10 +66,11 @@ fn write_named_registry(home: &Path, api_url: &str) {
 fn key_register_with_an_existing_key_registers_it_and_exits_zero() {
     let home = support::tempdir();
     generate_signing_key(home.path());
-    let expected_public_key = fs::read_to_string(home.path().join(".hew/keys/id_ed25519.pub"))
-        .expect("read generated public key")
-        .trim()
-        .to_owned();
+    let expected_public_key =
+        fs::read_to_string(home.path().join(".hew/keys/id_mldsa65_ed25519.pub"))
+            .expect("read generated public key")
+            .trim()
+            .to_owned();
     let (port, request_rx) = spawn_recording_canned_response_server(
         "200 OK",
         r#"{"fingerprint":"SHA256:0hOtRl0FvXqAr7cUf3jTSTfvhO2fYnTEXPz1yeF3aRM"}"#,
@@ -100,7 +101,7 @@ fn key_register_with_an_existing_key_registers_it_and_exits_zero() {
     assert_eq!(request.path, "/keys");
     let body: serde_json::Value =
         serde_json::from_slice(&request.body).expect("registration JSON body");
-    assert_eq!(body["key_type"], "ed25519");
+    assert_eq!(body["key_type"], "mldsa65-ed25519");
     assert_eq!(body["public_key"], expected_public_key);
 }
 
@@ -128,6 +129,25 @@ fn key_register_without_a_key_names_generate() {
         stderr.contains("hew pkg key generate"),
         "stderr does not name the command that creates a key:\n{stderr}"
     );
+}
+
+#[test]
+fn an_ed25519_key_is_left_alone_and_replaced_by_generate() {
+    let home = support::tempdir();
+    write_named_registry(home.path(), "http://127.0.0.1:9");
+    let old = home.path().join(".hew/keys/id_ed25519");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, "old key").unwrap();
+
+    let register = ["register", "--registry", REGISTRY_NAME];
+    let output = key_command(home.path(), &register);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(5), "{stderr}");
+    assert!(stderr.contains("is an Ed25519 key"), "{stderr}");
+    assert!(stderr.contains("hew pkg key generate"), "{stderr}");
+
+    generate_signing_key(home.path());
+    assert_eq!(fs::read_to_string(&old).unwrap(), "old key");
 }
 
 #[test]

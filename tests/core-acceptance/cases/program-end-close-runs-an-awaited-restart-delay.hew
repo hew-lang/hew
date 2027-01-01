@@ -1,0 +1,31 @@
+// An accepted turn that waits for a crashed child is work after a shutdown
+// request, so the child's restart delay runs for it (HEW-SPEC-2026 §5.9.3).
+import std.restart;
+
+actor Worker {
+    receive fn crash() {
+        panic("worker");
+    }
+    receive fn save() -> string {
+        "saved"
+    }
+}
+
+actor Client {
+    receive fn save(worker: Worker) {
+        restarted(worker);
+        println(worker.save().expect("the worker is back"));
+    }
+}
+
+supervisor Tree {
+    child worker: Worker backoff: restart.exponential(initial: 250ms);
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let client = spawn Client;
+    let _ = tree.worker.crash();
+    let _ = mailbox(client).save(tree.worker);
+    shutdown();
+}

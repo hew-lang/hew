@@ -1,0 +1,53 @@
+// After a shutdown request, an actor that waits for a whole supervisor does
+// not keep a child's restart delays running (HEW-SPEC-2026 §5.9.3). Only the
+// stop can end that wait, so it is a stall, as it is when no child crashed.
+import std.restart;
+
+actor Gate {
+    var starts: i64 = 0;
+    receive fn next() -> i64 {
+        starts += 1;
+        starts
+    }
+}
+
+actor Broken {
+    init(gate: Gate) {
+        if gate.next().expect("gate") > 1 {
+            panic("the replacement fails");
+        }
+    }
+    receive fn crash() {
+        panic("broken");
+    }
+}
+
+actor Steady {
+    #[on(stop)]
+    fn finish() {
+        println("steady stops");
+    }
+}
+
+supervisor Tree(gate: Gate) {
+    intensity: 1000000 within 1s;
+    child steady: Steady;
+    child broken: Broken { gate: gate } backoff: restart.exponential(initial: 100ms, maximum: 100ms);
+}
+
+actor Watcher {
+    receive fn watch(tree: Tree) {
+        let _ = stopped(tree);
+        println("not reached");
+    }
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let tree = spawn Tree { gate: gate };
+    let watcher = spawn Watcher;
+    let _ = tree.broken.crash();
+    let _ = mailbox(watcher).watch(tree);
+    sleep(250ms);
+    shutdown();
+}

@@ -31,7 +31,7 @@ pub enum ApiError {
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Http(msg) => write!(f, "HTTP error: {msg}"),
+            Self::Http(msg) => write!(f, "cannot reach the registry: {msg}"),
             Self::Server { status, message } => write!(f, "registry error ({status}): {message}"),
             Self::Parse(msg) => write!(f, "parse error: {msg}"),
             Self::NotAuthenticated => write!(f, "not authenticated; run `hew pkg login`"),
@@ -43,7 +43,18 @@ impl std::error::Error for ApiError {}
 
 impl From<reqwest::Error> for ApiError {
     fn from(error: reqwest::Error) -> Self {
-        Self::Http(error.to_string())
+        use std::error::Error as _;
+
+        // The outer error names only the URL; the innermost says what happened.
+        let mut message = error.to_string();
+        let mut cause = error.source();
+        while let Some(source) = cause {
+            cause = source.source();
+            if cause.is_none() {
+                let _ = write!(message, ": {source}");
+            }
+        }
+        Self::Http(message)
     }
 }
 
@@ -122,6 +133,17 @@ pub struct RegistryKeyResponse {
     pub key_id: String,
     pub public_key: String,
     pub algorithm: String,
+    /// The key that signs proofs, on a registry that makes them.
+    #[serde(default)]
+    pub proof_key: Option<ProofKeyResponse>,
+}
+
+/// The registry's proof key.
+#[derive(Debug, Deserialize)]
+pub struct ProofKeyResponse {
+    pub key_id: String,
+    pub public_key: String,
+    pub algorithm: String,
 }
 
 /// Publish request body.
@@ -180,6 +202,7 @@ pub struct RegistryClient {
     api_url: String,
     wire_names: WireNames,
     fallback_urls: Vec<RegistryEndpoint>,
+    signing_keys: Option<Vec<String>>,
     /// CDN base URL for package downloads.
     cdn_url: Option<String>,
     token: Option<String>,
@@ -205,65 +228,55 @@ impl RegistryClient {
         version: &str,
         identity: &crate::native_prebuilt::NativeIdentity,
     ) -> Result<crate::native_prebuilt::NativeRecord, ApiError> {
-        let url = self.native_url(name, version, identity)?;
-        let response = self.http()?.get(&url).send()?;
-        if !response.status().is_success() {
-            return Err(self.parse_error_response(response));
-        }
-        read_registry_json(response)
+        self.try_with_fallback(|base_url, mode| {
+            let url = Self::native_url(base_url, mode, name, version, identity)?;
+            let response = self.http()?.get(&url).send()?;
+            if !response.status().is_success() {
+                return Err(self.parse_error_response(response));
+            }
+            read_registry_json(response)
+        })
     }
 
     fn native_url(
-        &self,
+        base_url: &str,
+        mode: WireNames,
         name: &str,
         version: &str,
         identity: &crate::native_prebuilt::NativeIdentity,
     ) -> Result<String, ApiError> {
-        let name = package_name::to_wire(name, self.wire_names).map_err(ApiError::Parse)?;
+        let name = package_name::to_wire(name, mode).map_err(ApiError::Parse)?;
         validate_version(version)?;
         let route = identity.route().map_err(ApiError::Parse)?;
         Ok(format!(
-            "{}/packages/{name}/{version}/native/{route}",
-            self.api_url
+            "{base_url}/packages/{name}/{version}/native/{route}"
         ))
     }
 
-    pub(crate) fn verify_native_registry_signature(
-        &self,
-        name: &str,
-        version: &str,
-        source_checksum: &str,
-        identity: &crate::native_prebuilt::NativeIdentity,
-        record: &crate::native_prebuilt::NativeRecord,
-    ) -> Result<(), String> {
-        if record.registry_sig.is_empty()
-            || record.registry_key_fp.is_empty()
-            || record.published_at.is_empty()
-        {
-            return Err(
-                "native artifact requires a complete registry countersignature".to_string(),
-            );
-        }
-        if record.source_checksum != source_checksum {
-            return Err("native registry source checksum mismatch".to_string());
-        }
-        let name = package_name::to_wire(name, self.wire_names)?;
-        let canonical = format!(
-            "registry:native:v1:{name}@{version}:{}:{}:{}:{}:{source_checksum}:{}:{}:{}",
-            identity.target,
-            identity.hew,
-            identity.rustc_release,
-            identity.rustc_host,
-            record.cksum,
-            record.sig,
-            record.published_at,
-        );
-        crate::cli::verify_registry_message(
-            self,
-            &canonical,
-            &record.registry_sig,
-            Some(&record.registry_key_fp),
-        )
+    /// The registry's proof for one published version.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Server`] with status 404 when the version has no
+    /// proof, and [`ApiError`] on other HTTP or parse failures.
+    pub fn get_proof(&self, name: &str, version: &str) -> Result<crate::trust::Proof, ApiError> {
+        validate_version(version)?;
+        self.try_with_fallback(|base_url, mode| {
+            let name = package_name::to_wire(name, mode).map_err(ApiError::Parse)?;
+            let response = self
+                .http()?
+                .get(format!("{base_url}/packages/{name}/{version}/proof"))
+                .send()?;
+            if response.status().as_u16() != 200 {
+                return Err(self.parse_error_response(response));
+            }
+            read_registry_json(response)
+        })
+    }
+
+    /// `name` as this registry spells it.
+    pub(crate) fn wire_name(&self, name: &str) -> Result<String, String> {
+        package_name::to_wire(name, self.wire_names)
     }
 
     /// Publish a signed native archive through the ordinary publisher grant.
@@ -281,19 +294,35 @@ impl RegistryClient {
         use base64::Engine as _;
 
         let token = self.token.as_ref().ok_or(ApiError::NotAuthenticated)?;
-        let url = self.native_url(&descriptor.name, &descriptor.version, &descriptor.identity)?;
-        let body = serde_json::json!({
-            "tarball": base64::engine::general_purpose::STANDARD.encode(bytes),
-            "checksum": crate::tarball::checksum_bytes(bytes),
-            "signature": signature,
-            "key_fingerprint": fingerprint,
-        });
-        let response = self
-            .http()?
-            .put(&url)
-            .bearer_auth(token)
-            .json(&body)
+        let checksum = crate::tarball::checksum_bytes(bytes);
+        let url = Self::native_url(
+            &self.api_url,
+            self.wire_names,
+            &descriptor.name,
+            &descriptor.version,
+            &descriptor.identity,
+        )?;
+        let put = || Ok::<_, ApiError>(self.http()?.put(&url).bearer_auth(token));
+        let mut response = put()?
+            .header("Content-Type", "application/zstd")
+            .header("X-Checksum-Sha256", &checksum)
+            .header("X-Signature", signature)
+            .header("X-Key-Fingerprint", fingerprint)
+            .body(bytes.to_vec())
             .send()?;
+        // A private registry may know only the JSON upload of Hew 0.15, and refuses
+        // another body as malformed. That form never took a larger archive.
+        if response.status().as_u16() == 400 && bytes.len() <= crate::tarball::SOURCE_LIMITS.packed
+        {
+            response = put()?
+                .json(&serde_json::json!({
+                    "tarball": base64::engine::general_purpose::STANDARD.encode(bytes),
+                    "checksum": checksum,
+                    "signature": signature,
+                    "key_fingerprint": fingerprint,
+                }))
+                .send()?;
+        }
         if !matches!(response.status().as_u16(), 200 | 201) {
             return Err(self.parse_error_response(response));
         }
@@ -307,6 +336,21 @@ impl RegistryClient {
         let cfg = config::load_config()
             .unwrap_or_else(|error| crate::failure::exit(crate::failure::Kind::File, error));
         Self::new_with_config(&cfg)
+    }
+
+    /// Create a client for a registry that the provided config names.
+    #[must_use]
+    pub fn for_remote(cfg: &config::PkgConfig, remote: &config::RemoteRegistry) -> Self {
+        let mut client = Self::with_url(remote.api.clone());
+        if let Some(mode) = remote.wire_names {
+            client = client.with_wire_names(mode);
+        }
+        client.signing_keys = cfg.signing_keys(&client.api_url);
+        match (remote.fallback_api.clone(), remote.fallback_wire_names) {
+            (Some(url), Some(mode)) => client.with_fallback_wire_names(url, mode),
+            (Some(url), None) => client.with_fallback(url),
+            (None, _) => client,
+        }
     }
 
     /// Create a client using the provided config.
@@ -329,6 +373,7 @@ impl RegistryClient {
         {
             client = client.with_wire_names(mode);
         }
+        client.signing_keys = cfg.signing_keys(&client.api_url);
         client.cdn_url = endpoints.cdn;
         if let Some(url) = fallback_api {
             let mode = cfg
@@ -347,6 +392,8 @@ impl RegistryClient {
         Self {
             api_url: config::registry_identity(api_url.as_ref()),
             wire_names: WireNames::for_api(api_url.as_ref()),
+            signing_keys: config::PkgConfig::default()
+                .signing_keys(&config::registry_identity(api_url.as_ref())),
             fallback_urls: Vec::new(),
             cdn_url: None,
             token: None,
@@ -385,6 +432,19 @@ impl RegistryClient {
     pub fn with_wire_names(mut self, mode: WireNames) -> Self {
         self.wire_names = mode;
         self
+    }
+
+    /// Trust proofs signed with these registry keys, and no others.
+    #[must_use]
+    pub fn with_signing_keys(mut self, fingerprints: Vec<String>) -> Self {
+        self.signing_keys = Some(fingerprints);
+        self
+    }
+
+    /// The fingerprints this registry must sign its proofs with, when known.
+    #[must_use]
+    pub fn signing_keys(&self) -> Option<&[String]> {
+        self.signing_keys.as_deref()
     }
 
     /// Add an explicitly selected mirror and its independent wire-name mode.
@@ -791,7 +851,7 @@ impl RegistryClient {
 
         let body = serde_json::json!({
             "public_key": public_key_b64,
-            "key_type": "ed25519",
+            "key_type": crate::signing::KEY_TYPE,
         });
 
         let resp = self
@@ -873,8 +933,8 @@ impl RegistryClient {
     /// # Errors
     ///
     /// Returns [`ApiError`] on HTTP failures.
-    pub fn download_tarball(&self, url: &str) -> Result<Vec<u8>, ApiError> {
-        self.download_tarball_with_package(url, None)
+    pub fn download_native_archive(&self, url: &str) -> Result<Vec<u8>, ApiError> {
+        self.download(url, None, crate::tarball::NATIVE_LIMITS)
     }
 
     /// Download an identified package, using explicit CDN and mirror archive
@@ -892,13 +952,14 @@ impl RegistryClient {
     ) -> Result<Vec<u8>, ApiError> {
         package_name::to_wire(name, self.wire_names).map_err(ApiError::Parse)?;
         validate_version(version)?;
-        self.download_tarball_with_package(url, Some((name, version)))
+        self.download(url, Some((name, version)), crate::tarball::SOURCE_LIMITS)
     }
 
-    fn download_tarball_with_package(
+    fn download(
         &self,
         url: &str,
         package: Option<(&str, &str)>,
+        limits: crate::tarball::Limits,
     ) -> Result<Vec<u8>, ApiError> {
         let do_download = |download_url: &str| -> Result<Vec<u8>, ApiError> {
             use std::io::Read as _;
@@ -910,10 +971,10 @@ impl RegistryClient {
                 return Err(self.parse_error_response(resp));
             }
             let mut data = Vec::new();
-            resp.take(crate::tarball::MAX_TARBALL_SIZE as u64 + 1)
+            resp.take(limits.packed as u64 + 1)
                 .read_to_end(&mut data)
                 .map_err(|e| ApiError::Http(e.to_string()))?;
-            if data.len() > crate::tarball::MAX_TARBALL_SIZE {
+            if data.len() > limits.packed {
                 return Err(ApiError::Parse(
                     "archive exceeds compressed size limit".to_string(),
                 ));
@@ -1015,7 +1076,7 @@ impl RegistryClient {
     }
 
     /// Check whether an error is retriable (network error or server 5xx).
-    fn is_retriable(err: &ApiError) -> bool {
+    pub(crate) fn is_retriable(err: &ApiError) -> bool {
         match err {
             ApiError::Http(_) => true,
             ApiError::Server { status, .. } => *status >= 500,
@@ -1413,6 +1474,14 @@ mod tests {
             client.cdn_url.as_deref(),
             Some(config::DEFAULT_REGISTRY_CDN)
         );
+        assert_eq!(
+            client
+                .fallback_urls
+                .iter()
+                .map(|endpoint| endpoint.api_url.as_str())
+                .collect::<Vec<_>>(),
+            [config::DEFAULT_FALLBACK_API]
+        );
         assert!(client.token.is_none());
     }
 
@@ -1506,6 +1575,32 @@ mod tests {
     #[test]
     fn percent_encode_encodes_special() {
         assert_eq!(percent_encode("a/b+c"), "a%2Fb%2Bc");
+    }
+
+    #[test]
+    fn a_named_registry_keeps_its_own_fallback() {
+        let cfg: config::PkgConfig = toml::from_str(
+            r#"
+            [registries.internal]
+            index = ""
+            api = "https://internal.example/api/v1"
+            wire-names = "slash"
+            fallback-api = "https://copy.example/api/v1"
+            signing-keys = ["SHA256:a"]
+            "#,
+        )
+        .unwrap();
+        let remote = &cfg.registries.as_ref().unwrap()["internal"];
+        let client = RegistryClient::for_remote(&cfg, remote);
+        assert_eq!(client.wire_names, WireNames::Slash);
+        assert_eq!(
+            client.signing_keys.as_deref(),
+            Some(&["SHA256:a".to_string()][..])
+        );
+        assert_eq!(
+            client.fallback_urls[0].api_url,
+            "https://copy.example/api/v1"
+        );
     }
 
     #[test]

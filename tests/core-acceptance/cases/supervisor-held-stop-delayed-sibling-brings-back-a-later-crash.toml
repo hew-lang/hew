@@ -4,6 +4,7 @@ intent = "A child that crashes after a stop reads as restarting while the delaye
 source = "cases/supervisor-held-stop-delayed-sibling-brings-back-a-later-crash.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+not_starved = "Its calls have to come within a restart delay of 300 ms."
 engines = ["threads", "driver", "wasi"]
 
 [case.expected]

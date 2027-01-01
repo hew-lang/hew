@@ -1,0 +1,103 @@
+// The restart of `sibling` and `last` is under way when a stop of the supervisor
+// arrives, so the stop waits for it. `worker` was asked to stop with no restart
+// left, and crashes before its end is over. That does not make the supervisor
+// give up: the restart finishes first (HEW-SPEC-2026 §5.3).
+actor Gate {
+    var in_turn: bool;
+    var in_hook: bool;
+    var worker_may_crash: bool;
+    var others_may_go: bool;
+    receive fn enter_turn() {
+        in_turn = true;
+    }
+    receive fn is_in_turn() -> bool {
+        in_turn
+    }
+    receive fn enter_hook() {
+        in_hook = true;
+    }
+    receive fn is_in_hook() -> bool {
+        in_hook
+    }
+    receive fn let_worker_crash() {
+        worker_may_crash = true;
+    }
+    receive fn may_worker_crash() -> bool {
+        worker_may_crash
+    }
+    receive fn let_others_go() {
+        others_may_go = true;
+    }
+    receive fn may_others_go() -> bool {
+        others_may_go
+    }
+}
+
+actor Worker {
+    let gate: Gate;
+    init(held_by: Gate) {
+        gate = held_by;
+        println("worker starts");
+    }
+    receive fn ping() {}
+    receive fn work() {
+        let _ = gate.enter_turn();
+        while !gate.may_worker_crash().expect("the gate runs") {
+            sleep(1ms);
+        }
+        panic("worker");
+    }
+}
+
+actor Sibling {
+    init() {
+        println("sibling starts");
+    }
+    receive fn fail() {
+        panic("sibling");
+    }
+}
+
+actor Last {
+    let gate: Gate;
+    init(held_by: Gate) {
+        gate = held_by;
+        println("last starts");
+    }
+    receive fn nop() {}
+    #[on(stop)]
+    fn leave() {
+        let _ = gate.enter_hook();
+        while !gate.may_others_go().expect("the gate runs") {
+            sleep(1ms);
+        }
+    }
+}
+
+supervisor App(gate: Gate) {
+    strategy: rest_for_one;
+    intensity: 1 within 60s;
+    child worker: Worker { held_by: gate };
+    child sibling: Sibling;
+    child last: Last { held_by: gate };
+}
+
+fn main() {
+    let gate = spawn Gate { in_turn: false, in_hook: false, worker_may_crash: false, others_may_go: false };
+    let app = spawn App { gate: gate };
+    let _ = mailbox(app.worker).work();
+    while !gate.is_in_turn().expect("the gate runs") {
+        sleep(1ms);
+    }
+    let _ = mailbox(app.sibling).fail();
+    while !gate.is_in_hook().expect("the gate runs") {
+        sleep(1ms);
+    }
+    stop(app.worker);
+    stop(app);
+    let _ = gate.let_worker_crash();
+    println(f"worker: {stopped(app.worker):?}");
+    let _ = gate.let_others_go();
+    println(f"app: {stopped(app):?}");
+    stop(gate);
+}

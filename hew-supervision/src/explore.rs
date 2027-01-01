@@ -872,7 +872,12 @@ impl World {
     /// that still ends holds the program itself.
     fn check_work(&self) {
         let forest = &self.forest;
-        let owed = forest.foreground_returns();
+        // A cut ends every restart, and each role is gone once the last end
+        // that could still bring it back has arrived.
+        if forest.cut {
+            return;
+        }
+        let owed = forest.foreground_returns(true);
         // A crash that a restart answers stands for all that the restart takes.
         let crashed = |node: NodeId, role: RoleIx| {
             forest.recoveries.of(node, role).any(|(id, _)| {
@@ -880,8 +885,45 @@ impl World {
                 crashes.any(|id| !forest.faults[&id].background)
             })
         };
+        // Without the delays, as after a shutdown request, every other restart
+        // still holds the program for each ordinary child it has yet to bring
+        // back, and no delay does.
+        let without = forest.foreground_returns(false);
+        let restarts = forest.recoveries.walk();
+        let (delayed, active): (Vec<_>, Vec<_>) =
+            restarts.partition(|(_, recovery)| matches!(recovery.phase, Phase::Delayed { .. }));
+        for (id, recovery) in &active {
+            let ordinary = |id| {
+                forest
+                    .faults
+                    .answered_by(id)
+                    .any(|id| !forest.faults[&id].background)
+            };
+            let node = recovery.node;
+            for role in recovery.failed.iter().chain(&recovery.taken) {
+                let crash = forest
+                    .recoveries
+                    .of(node, *role)
+                    .any(|(id, _)| active.iter().any(|(at, _)| *at == id) && ordinary(id));
+                assert!(
+                    recovery.back.contains(role)
+                        || forest.is_background(node, *role)
+                        || ordinary(*id)
+                        || crash
+                        || without.contains(&(node, *role)),
+                    "{node:?} {role:?} is being restarted, but holds no program"
+                );
+            }
+        }
+        for (node, role) in &without {
+            let mut restarts = forest.recoveries.of(*node, *role);
+            assert!(
+                restarts.any(|(id, _)| delayed.iter().all(|(at, _)| *at != id)),
+                "{node:?} {role:?} holds the program only for a delay"
+            );
+        }
         for (node, state) in &forest.nodes {
-            let held = forest.upward(*node).any(|at| forest.nodes[&at].held);
+            let held = forest.holds_stop(*node);
             for (role, slot) in state.roles.walk() {
                 let down = slot.occupant.is_none() && !slot.declared.background;
                 let returns = matches!(forest.own_ruling(*node, role), Ruling::Returning { .. });
@@ -2405,6 +2447,39 @@ fn every_ordering_of_background_children() {
         }
     }
     run(&shapes, &budgets(), &[Answer::Restart]);
+}
+
+/// A child that was asked to end crashes as it does, before or after a stop that
+/// waits for the crash of its sibling. The child can be a supervisor.
+#[test]
+fn every_ordering_of_a_crash_during_a_requested_end() {
+    let pairs = |first: &Child, intensity| {
+        let mut shapes = Vec::new();
+        for strategy in STRATEGIES {
+            for sibling in [actor(Permanent), delayed(actor(Transient))] {
+                for pair in [[first, &sibling], [&sibling, first]] {
+                    shapes.push((
+                        format!("{strategy:?} ({intensity}) {pair:?}"),
+                        tree(strategy, intensity, pair.map(Clone::clone).to_vec()),
+                    ));
+                }
+            }
+        }
+        shapes
+    };
+    let budget = [Budget {
+        crashes: 2,
+        role_requests: vec![Request::Stop],
+        node_requests: vec![Request::Stop],
+        ..Budget::default()
+    }];
+    let answers = [Answer::Restart, Answer::GiveUp, Answer::Escalate];
+    for intensity in 0..2 {
+        run(&pairs(&actor(Permanent), intensity), &budget, &answers);
+    }
+    let below = tree(Strategy::OneForOne, 0, vec![actor(Permanent)]);
+    let below = nested(Permanent, below);
+    run(&pairs(&below, 0), &budget, &[Answer::Restart]);
 }
 
 #[test]

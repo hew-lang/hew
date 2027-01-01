@@ -1,7 +1,7 @@
 // Children that crash while accepted work finishes are restarted after their
-// backoff, which is work. A deadline that arrives first cuts it: the report
-// counts each pending restart and names the role that crashed, also when its
-// own supervisor gave up and is what restarts, and the run exits 1.
+// backoff if that work waits for them. A deadline that arrives first cuts it:
+// the report names each role that crashed, also when its own supervisor gave
+// up and is what restarts, and the run exits 1.
 //
 // Negative control: with `within: 4s` both restarts take effect at 3s and the
 // run exits 0.
@@ -42,6 +42,9 @@ actor Caller {
         sleep(1s);
         let _ = mailbox(self.app.worker).fail();
         let _ = mailbox(self.app.group.member).fail();
+        sleep(1ms);
+        restarted(self.app.worker);
+        restarted(self.app.group.member);
     }
 }
 

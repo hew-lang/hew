@@ -4,6 +4,7 @@ intent = "A crash hook's GiveUp and Escalate count for a crash that follows a st
 source = "cases/supervisor-stop-outranks-a-crash-hook.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+not_starved = "Each stop has to come within a turn of 100 ms."
 engines = ["threads", "driver", "wasi"]
 
 [case.expected]

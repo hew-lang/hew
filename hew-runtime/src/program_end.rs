@@ -811,12 +811,26 @@ fn stdin_released() -> bool {
     false
 }
 
-/// Whether `next`, the earliest timer, is the shutdown deadline of a program
-/// that waits for standard input after a signal: no timer comes due before
-/// the cut, so there is nothing to wait for.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn is_moot_deadline(next: crate::timer_deadline::Deadline) -> bool {
-    next.saturated_nanos() == PROGRAM.due_at_ns.load(Ordering::SeqCst) && stdin_released()
+/// Whether a pending timer of `wheel` can wake the program. Two kinds cannot: a
+/// restart delay that a shutdown request left without a purpose, and, in a
+/// program that waits for standard input after a signal, the shutdown deadline
+/// with all that comes due after it.
+///
+/// # Safety
+/// The wheel must be live for this call.
+pub(crate) unsafe fn has_waking_timer(wheel: *mut crate::timer_wheel::HewTimerWheel) -> bool {
+    let delays_yield = crate::supervisor::delays_yield();
+    let cut_at_ns = if stdin_released() {
+        PROGRAM.due_at_ns.load(Ordering::SeqCst)
+    } else {
+        NO_DEADLINE
+    };
+    let wakes = |callback, deadline: crate::timer_deadline::Deadline| {
+        (cut_at_ns == NO_DEADLINE || deadline.saturated_nanos() < cut_at_ns)
+            && !(delays_yield && crate::supervisor::ends_a_delay(callback))
+    };
+    // SAFETY: forwarded from the caller.
+    unsafe { crate::timer_wheel::timer_wheel_holds(wheel, wakes) }
 }
 
 /// Whether a request was made.
@@ -1544,12 +1558,17 @@ fn stuck_while(still: impl Fn() -> Option<u64>) -> bool {
 
 /// Whether `main` can wake nothing: it has not started or has ended, it waits
 /// at a suspension, or it is the caller, waiting on the program's end. The
-/// park it waits in, or zero.
+/// park it waits in, or zero. While a Close wakes what waits for it nothing is
+/// still; the Close raises an edge when it is through.
 fn main_is_still() -> Option<u64> {
+    let state = lock();
+    if state.admission == Admission::Notifying {
+        return None;
+    }
     if crate::coro_root::current_context_is_process_root() {
         return Some(0);
     }
-    match lock().main {
+    match state.main {
         MainTask::Live(main) => main.wait(),
         MainTask::Unreachable | MainTask::Cancelled | MainTask::Returned => Some(0),
     }
@@ -1894,9 +1913,9 @@ pub(crate) fn reach_safepoint() {
     }
 }
 
-/// A turn ended or suspended: a cut that watches it decides it now. In a
-/// program that declares a `#[background]` type, where a worker may never park,
-/// a foreground turn's end is an edge of its own.
+/// A turn or task ended or suspended: a cut that watches it decides it now.
+/// In a program that declares a `#[background]` type, where a worker may never
+/// park, each of these in the foreground is an edge of its own.
 pub(crate) fn turn_left(background: bool) {
     if PROGRAM.watching.load(Ordering::Acquire)
         || (!background && crate::actor_names::has_background())
@@ -2381,23 +2400,24 @@ fn is_winding_up(actor: &crate::actor::HewActor) -> bool {
 }
 
 /// Describe one actor if it holds work: a turn queued, running or suspended,
-/// queued messages, or a pending one-shot timer. A suspended turn whose ask
-/// was cancelled no longer holds the program, as the scheduler's drain rule
-/// has it. Nothing a `#[background]` actor does holds it.
+/// queued messages, a live task, or a pending one-shot timer. A suspended turn
+/// whose ask was cancelled no longer holds the program, as the scheduler's drain
+/// rule has it. Nothing a `#[background]` actor does holds it.
 fn describe(actor: &crate::actor::HewActor, running: Option<&[RunningTurn]>) -> Option<ActorWork> {
     if actor.is_background() {
         return None;
     }
-    let activity = turn_activity(actor, running, suspended_turn_holds_work);
+    let turn = turn_activity(actor, running, suspended_turn_holds_work);
     let queued = queued_messages(actor);
     let timer_pending =
         crate::timer_periodic::has_pending_one_shot_for(std::ptr::from_ref(actor).cast_mut());
-    if activity.is_none() && queued <= 0 && !timer_pending {
+    let task = turn.is_none() && holds_live_task(actor);
+    if turn.is_none() && !task && queued <= 0 && !timer_pending {
         return None;
     }
     let type_name = crate::actor_names::type_of(actor)
         .unwrap_or_else(|| crate::actor_names::UNNAMED.to_owned());
-    let handler = activity
+    let handler = turn
         .as_ref()
         .and_then(|activity| turn_handler(actor, activity, running.unwrap_or_default()));
     // The registry holds `Type.handler`; the line already names the type.
@@ -2406,6 +2426,7 @@ fn describe(actor: &crate::actor::HewActor, running: Option<&[RunningTurn]>) -> 
             .and_then(|rest| rest.strip_prefix('.'))
             .map_or_else(|| name.clone(), str::to_owned)
     });
+    let activity = turn.or_else(|| task.then_some(Activity::Suspended(Some(Wait::Task))));
     Some(ActorWork {
         id: actor.id,
         type_name,
@@ -2415,6 +2436,22 @@ fn describe(actor: &crate::actor::HewActor, running: Option<&[RunningTurn]>) -> 
         queued: queued.max(0),
         timer_pending,
     })
+}
+
+/// Whether `actor` has a live task that does more than wait for the shutdown
+/// while no turn of its own is at work: a generator the actor holds started it
+/// in an earlier turn, or the turn itself only waits for the shutdown. The
+/// tasks of an actor under construction belong to its pending spawn or restart.
+fn holds_live_task(actor: &crate::actor::HewActor) -> bool {
+    let state = actor.actor_state.load(Ordering::Acquire);
+    let rests = state == HewActorState::Idle as i32
+        || state == HewActorState::Suspended as i32
+        || (state == HewActorState::Running as i32 && crate::turn_wait::turn_waiting(actor));
+    if !rests {
+        return false;
+    }
+    let tasks = actor.turn().live_tasks();
+    !tasks.is_empty() && observer::any_works(&tasks)
 }
 
 /// What `actor`'s turn is doing, if it has one. A suspended turn counts only

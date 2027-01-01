@@ -145,6 +145,15 @@ pub fn issue_with_region(
     Ok(bytes)
 }
 
+/// Check that this authority can enrol a node in `region`, before the node gets a key.
+///
+/// # Errors
+/// Returns the error that [`issue_with_region`] would.
+pub fn check_authority(path: &Path, region: Option<&str>) -> io::Result<()> {
+    let key = AUTHORITY_KEY.load(path)?;
+    issue_with_region(path, key.public(), region).map(drop)
+}
+
 /// Publish an enrollment bundle without replacing a different existing bundle.
 ///
 /// # Errors

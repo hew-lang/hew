@@ -1,9 +1,8 @@
 //! Remote publish against a stateful loopback registry.
 //!
-//! The registry stores real records: it hashes each uploaded archive,
-//! counter-signs the canonical `registry:v1:` message with its own key and
-//! serves the publisher key it was given, so read-back runs the same
-//! signature checks `hew pkg install` uses. Tamper switches corrupt what it
+//! The registry stores real records: it hashes each uploaded archive and
+//! signs a proof of it with its own key, so read-back runs the same checks
+//! `hew pkg install` uses. Tamper switches corrupt what it
 //! serves after an upload. Every test asserts the requests the registry saw,
 //! not internal calls.
 
@@ -27,6 +26,7 @@ use tiny_http::{Header, Response, Server};
 
 const NAME: &str = "acme.widget";
 const VERSION: &str = "1.0.0";
+const PUBLISHED_AT: &str = "2026-10-18T00:00:00.000Z";
 const CHILD_ARGS: &str = "HEW_PUBLISH_TEST_ARGS";
 /// Stands for the install that a build does on the way.
 const BUILD: &str = "build";
@@ -38,12 +38,14 @@ const BUILD: &str = "build";
 enum Tamper {
     None,
     Cksum,
-    KeyFp,
+    PublisherKey,
     Name,
     Sig,
     RegistrySig,
-    NoRegistrySig,
+    NoProof,
     Archive,
+    /// Answer everything with 502, as a proxy does for a registry that is down.
+    Down,
 }
 
 #[derive(Default)]
@@ -52,10 +54,13 @@ struct State {
     records: BTreeMap<(String, String), Value>,
     /// `(wire name, version)` -> stored archive bytes.
     archives: BTreeMap<(String, String), Vec<u8>>,
+    /// `(wire name, version)` -> the registry's proof.
+    proofs: BTreeMap<(String, String), Value>,
     native_records: BTreeMap<String, Value>,
     native_archives: BTreeMap<String, Vec<u8>>,
     native_misses: usize,
-    native_conflict: bool,
+    /// What the next native upload meets.
+    native_obstacle: Option<NativeObstacle>,
     /// Publisher fingerprint -> base64 public key.
     keys: BTreeMap<String, String>,
     /// `METHOD path` for every request, in arrival order.
@@ -87,7 +92,7 @@ struct State {
     accepted_puts: usize,
 }
 
-type KeyPairBytes = [u8; 32];
+type KeyPairBytes = [u8; 64];
 
 struct MockRegistry {
     origin: String,
@@ -108,7 +113,7 @@ impl MockRegistry {
         let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
         let origin = format!("http://{}", server.server_addr());
         let state = Arc::new(Mutex::new(State::default()));
-        let registry_key = Arc::new(KeyPair::generate());
+        let registry_key = Arc::new(KeyPair::generate().unwrap());
         let worker = {
             let server = Arc::clone(&server);
             let state = Arc::clone(&state);
@@ -119,30 +124,36 @@ impl MockRegistry {
                     let method = request.method().as_str().to_owned();
                     let url = request.url().to_owned();
                     let path = url.split('?').next().unwrap().to_owned();
-                    let bearer = request
-                        .headers()
-                        .iter()
-                        .find(|header| header.field.equiv("Authorization"))
-                        .map(|header| {
-                            header
-                                .value
-                                .as_str()
-                                .trim_start_matches("Bearer ")
-                                .to_owned()
-                        });
+                    let header = |name: &'static str| {
+                        let headers = request.headers().iter();
+                        let mut named = headers.filter(|header| header.field.equiv(name));
+                        named.next().map(|header| header.value.as_str().to_owned())
+                    };
+                    let bearer = header("Authorization")
+                        .map(|value| value.trim_start_matches("Bearer ").to_owned());
+                    let native = NativeHeaders {
+                        content_type: header("Content-Type"),
+                        checksum: header("X-Checksum-Sha256"),
+                        signature: header("X-Signature"),
+                        key_fingerprint: header("X-Key-Fingerprint"),
+                    };
                     let mut body = Vec::new();
                     let _ = request.as_reader().read_to_end(&mut body);
-                    let (status, reply) = if path == "/oidc" {
-                        issue_oidc_token(&state, &url)
-                    } else {
-                        route(
-                            &state,
-                            &registry_key,
-                            &origin,
-                            (&method, &path, bearer.as_deref()),
-                            &body,
-                        )
-                    };
+                    let (status, reply) =
+                        if matches!(state.lock().unwrap().tamper, Some(Tamper::Down)) {
+                            (502, b"<html>Bad gateway</html>".to_vec())
+                        } else if path == "/oidc" {
+                            issue_oidc_token(&state, &url)
+                        } else {
+                            route(
+                                &state,
+                                &registry_key,
+                                &origin,
+                                (&method, &path, bearer.as_deref()),
+                                &native,
+                                &body,
+                            )
+                        };
                     let response = Response::from_data(reply)
                         .with_status_code(status)
                         .with_header(
@@ -283,7 +294,12 @@ fn store(
     publisher: &KeyPair,
 ) {
     let cksum = hew_pkg::tarball::checksum_bytes(archive);
-    let sig = publisher.sign(cksum.as_bytes());
+    let sig = publisher
+        .sign(
+            "hew.publish.source.v1",
+            &format!("{}@{version}\n{cksum}", name.replace('/', ".")),
+        )
+        .unwrap();
     insert_record(
         state,
         registry_key,
@@ -292,6 +308,43 @@ fn store(
         &sig,
         &publisher.fingerprint(),
     );
+}
+
+/// The proof a registry signs for a publisher's `message` and signature.
+fn make_proof(
+    registry_key: &KeyPair,
+    context: &str,
+    message: &str,
+    publisher_key: &str,
+    publisher_sig: &str,
+) -> Value {
+    let publisher = base64::engine::general_purpose::STANDARD
+        .decode(publisher_key)
+        .unwrap();
+    let message = format!(
+        "{message}\n{}\n{publisher_sig}\n{PUBLISHED_AT}",
+        hew_pkg::signing::compute_fingerprint(&publisher)
+    );
+    json!({
+        "publisher_key": publisher_key,
+        "publisher_sig": publisher_sig,
+        "published_at": PUBLISHED_AT,
+        "registry_key": registry_key.public_key_base64(),
+        "registry_sig": registry_key.sign(context, &message).unwrap(),
+    })
+}
+
+/// Apply a tamper switch to a proof. `None` removes it.
+fn tampered_proof(mut proof: Value, tamper: Tamper) -> Option<Value> {
+    let other = KeyPair::generate().unwrap();
+    match tamper {
+        Tamper::NoProof => return None,
+        Tamper::PublisherKey => proof["publisher_key"] = json!(other.public_key_base64()),
+        Tamper::Sig => proof["publisher_sig"] = json!(other.sign("other", "other").unwrap()),
+        Tamper::RegistrySig => proof["registry_sig"] = json!(other.sign("other", "other").unwrap()),
+        _ => {}
+    }
+    Some(proof)
 }
 
 /// Store an accepted archive with the record the registry would write.
@@ -304,9 +357,13 @@ fn insert_record(
     key_fp: &str,
 ) {
     let cksum = hew_pkg::tarball::checksum_bytes(&archive);
-    let published_at = "2026-10-18T00:00:00.000Z";
-    let registry_sig = registry_key
-        .sign(format!("registry:v1:{name}@{version}:{cksum}:{sig}:{published_at}").as_bytes());
+    let proof = make_proof(
+        registry_key,
+        "hew.registry.source.v1",
+        &format!("{}@{version}\n{cksum}", name.replace('/', ".")),
+        &state.keys[key_fp],
+        sig,
+    );
     let key = (name.to_owned(), version.to_owned());
     state.records.insert(
         key.clone(),
@@ -316,14 +373,12 @@ fn insert_record(
             "deps": [],
             "features": {},
             "cksum": cksum,
-            "sig": sig,
-            "key_fp": key_fp,
+            "sig": "",
+            "key_fp": "",
             "yanked": false,
-            "registry_sig": registry_sig,
-            "registry_key_fp": registry_key.fingerprint(),
-            "published_at": published_at,
         }),
     );
+    state.proofs.insert(key.clone(), proof);
     state.archives.insert(key, archive);
 }
 
@@ -372,7 +427,7 @@ fn exchange_grant(state: &mut State, body: &[u8]) -> (u16, Vec<u8>) {
     let token = format!("grant-{}", state.exchanges.len());
     state.grants.push(token.clone());
     let key_fingerprint = if state.grant_wrong_key {
-        KeyPair::generate().fingerprint()
+        KeyPair::generate().unwrap().fingerprint()
     } else {
         fingerprint
     };
@@ -393,6 +448,7 @@ fn route(
     registry_key: &KeyPair,
     origin: &str,
     (method, path, bearer): (&str, &str, Option<&str>),
+    native: &NativeHeaders,
     body: &[u8],
 ) -> (u16, Vec<u8>) {
     let mut state = state.lock().unwrap();
@@ -407,7 +463,7 @@ fn route(
         }
         "PUT" => {
             let reply = if path.contains("/native/") {
-                accept_native_upload(&mut state, registry_key, path, body)
+                accept_native_upload(&mut state, registry_key, path, native, body)
             } else {
                 accept_upload(&mut state, registry_key, path, body)
             };
@@ -419,85 +475,93 @@ fn route(
             }
             reply
         }
-        "GET" if path == "/api/v1/registry-key" => (
-            200,
-            serde_json::to_vec(&json!({
-                "key_id": "registry",
-                "public_key": registry_key.public_key_base64(),
-                "algorithm": "ed25519",
-            }))
-            .unwrap(),
-        ),
-        "GET" if path.starts_with("/api/v1/keys/") => {
-            let fingerprint = percent_decode(path.strip_prefix("/api/v1/keys/").unwrap());
-            match state.keys.get(&fingerprint) {
-                Some(public_key) => (
-                    200,
-                    serde_json::to_vec(&json!({
-                        "fingerprint": fingerprint,
-                        "public_key": public_key,
-                        "key_type": "ed25519",
-                        "github_user": "publisher",
-                        "github_id": 1,
-                    }))
-                    .unwrap(),
-                ),
-                None => not_found(),
-            }
-        }
-        "GET" if path.contains("/native/") => serve_native(&mut state, registry_key, origin, path),
+        "GET" if path.contains("/native/") => serve_native(&mut state, origin, path),
+        "GET" if path.ends_with("/proof") => serve_proof(&state, path),
         "GET" if path.starts_with("/tarballs/") => serve_archive(&mut state, path),
-        "GET" => serve_record(&state, registry_key, origin, path),
+        "GET" => serve_record(&state, origin, path),
         _ => (405, br#"{"error":"method"}"#.to_vec()),
     }
+}
+
+#[derive(PartialEq)]
+enum NativeObstacle {
+    /// The registry takes only the form that Hew 0.15 sends.
+    JsonOnly,
+    /// Another publisher uploads the same archive first.
+    Conflict,
+}
+
+/// What a native upload says about its body, which is the archive.
+struct NativeHeaders {
+    content_type: Option<String>,
+    checksum: Option<String>,
+    signature: Option<String>,
+    key_fingerprint: Option<String>,
 }
 
 fn accept_native_upload(
     state: &mut State,
     registry_key: &KeyPair,
     path: &str,
-    body: &[u8],
+    headers: &NativeHeaders,
+    bytes: &[u8],
 ) -> (u16, Vec<u8>) {
     let (source_path, route) = path.split_once("/native/").unwrap();
     let (name, version) = package_version(source_path).unwrap();
     let Some(source) = state.records.get(&(name.clone(), version.clone())) else {
         return not_found();
     };
-    let body: Value = serde_json::from_slice(body).unwrap();
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(body["tarball"].as_str().unwrap())
-        .unwrap();
-    let archive = publish::NativeArchive::from_bytes(bytes.clone()).unwrap();
+    if state.native_obstacle == Some(NativeObstacle::JsonOnly) {
+        let Ok(body) = serde_json::from_slice::<Value>(bytes) else {
+            return (400, b"Invalid native publication body".to_vec());
+        };
+        let field = |name: &str| body[name].as_str().map(str::to_owned);
+        let headers = NativeHeaders {
+            content_type: Some("application/zstd".to_owned()),
+            checksum: field("checksum"),
+            signature: field("signature"),
+            key_fingerprint: field("key_fingerprint"),
+        };
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(field("tarball").unwrap())
+            .unwrap();
+        state.native_obstacle = None;
+        return accept_native_upload(state, registry_key, path, &headers, &bytes);
+    }
+    assert_eq!(headers.content_type.as_deref(), Some("application/zstd"));
+    let archive = publish::NativeArchive::from_bytes(bytes.to_vec()).unwrap();
     assert_eq!(archive.descriptor().source_checksum, source["cksum"]);
-    let checksum = hew_pkg::tarball::checksum_bytes(&bytes);
-    assert_eq!(body["checksum"], checksum);
-    let signature = body["signature"].as_str().unwrap();
-    let canonical = format!(
-        "registry:native:v1:{name}@{version}:{}:{}:{checksum}:{signature}:2026-01-02T03:04:05Z",
-        route.replace('/', ":"),
-        source["cksum"].as_str().unwrap()
+    let checksum = hew_pkg::tarball::checksum_bytes(bytes);
+    assert_eq!(headers.checksum.as_ref(), Some(&checksum));
+    let signature = headers.signature.as_deref().unwrap();
+    let source_checksum = source["cksum"].as_str().unwrap();
+    let proof = make_proof(
+        registry_key,
+        "hew.registry.native.v1",
+        &format!(
+            "{}@{version}\n{}\n{source_checksum}\n{checksum}",
+            name.replace('/', "."),
+            route.replace('/', "\n"),
+        ),
+        &state.keys[headers.key_fingerprint.as_deref().unwrap()],
+        signature,
     );
-    let record = json!({"cksum":checksum,"sig":signature,"key_fp":body["key_fingerprint"],
-        "source_checksum":source["cksum"],"registry_sig":registry_key.sign(canonical.as_bytes()),
-        "registry_key_fp":"registry","published_at":"2026-01-02T03:04:05Z"});
+    let record = json!({"cksum": checksum, "source_checksum": source_checksum, "proof": proof});
     if state.native_records.contains_key(path) {
         return (409, b"conflict".to_vec());
     }
     state.native_records.insert(path.to_owned(), record);
-    state.native_archives.insert(path.to_owned(), bytes);
-    if state.native_conflict {
-        state.native_conflict = false;
+    state
+        .native_archives
+        .insert(path.to_owned(), bytes.to_vec());
+    if state.native_obstacle == Some(NativeObstacle::Conflict) {
+        state.native_obstacle = None;
         return (409, b"racing publisher".to_vec());
     }
     (201, br#"{"ok":true}"#.to_vec())
 }
 
-fn serve_native(
-    state: &mut State,
-    registry_key: &KeyPair,
-    origin: &str,
-    path: &str,
-) -> (u16, Vec<u8>) {
+fn serve_native(state: &mut State, origin: &str, path: &str) -> (u16, Vec<u8>) {
     if let Some(key) = path.strip_suffix("/download") {
         if state.native_misses > 0 {
             state.native_misses -= 1;
@@ -514,18 +578,11 @@ fn serve_native(
     };
     let mut record = record.clone();
     record["dl"] = json!(format!("{origin}{path}/download"));
-    match state.native_tamper.unwrap_or(Tamper::None) {
+    let tamper = state.native_tamper.unwrap_or(Tamper::None);
+    match tamper {
         Tamper::Cksum => record["cksum"] = json!(format!("sha256:{}", "0".repeat(64))),
-        Tamper::KeyFp => record["key_fp"] = json!(KeyPair::generate().fingerprint()),
-        Tamper::Sig => record["sig"] = json!(registry_key.sign(b"wrong bytes")),
-        Tamper::RegistrySig => {
-            record["registry_sig"] = json!(registry_key.sign(b"wrong native identity"));
-        }
-        Tamper::NoRegistrySig => {
-            record.as_object_mut().unwrap().remove("registry_sig");
-        }
         Tamper::Name => record["source_checksum"] = json!(format!("sha256:{}", "0".repeat(64))),
-        Tamper::None | Tamper::Archive => {}
+        _ => record["proof"] = json!(tampered_proof(record["proof"].take(), tamper)),
     }
     (200, serde_json::to_vec(&record).unwrap())
 }
@@ -615,8 +672,19 @@ fn serve_versions(state: &State, origin: &str, path: &str) -> (u16, Vec<u8>) {
     )
 }
 
+/// `GET /packages/{name}/{version}/proof`, with any tamper switch applied.
+fn serve_proof(state: &State, path: &str) -> (u16, Vec<u8>) {
+    let proof = package_version(path.strip_suffix("/proof").unwrap())
+        .and_then(|key| state.proofs.get(&key).cloned())
+        .and_then(|proof| tampered_proof(proof, state.tamper.unwrap_or(Tamper::None)));
+    match proof {
+        Some(proof) => (200, serde_json::to_vec(&proof).unwrap()),
+        None => not_found(),
+    }
+}
+
 /// `GET /packages/{name}/{version}`, with any tamper switch applied.
-fn serve_record(state: &State, registry_key: &KeyPair, origin: &str, path: &str) -> (u16, Vec<u8>) {
+fn serve_record(state: &State, origin: &str, path: &str) -> (u16, Vec<u8>) {
     let Some((name, version)) = package_version(path) else {
         return serve_versions(state, origin, path);
     };
@@ -627,22 +695,8 @@ fn serve_record(state: &State, registry_key: &KeyPair, origin: &str, path: &str)
     record["dl"] = json!(format!("{origin}/tarballs/{name}/{version}.tar.zst"));
     match state.tamper.unwrap_or(Tamper::None) {
         Tamper::Cksum => record["cksum"] = json!(format!("sha256:{}", "0".repeat(64))),
-        Tamper::KeyFp => record["key_fp"] = json!(KeyPair::generate().fingerprint()),
         Tamper::Name => record["name"] = json!("acme.other"),
-        Tamper::Sig => {
-            let sig = record["sig"].as_str().unwrap();
-            let flipped = if sig.ends_with('0') { '1' } else { '0' };
-            record["sig"] = json!(format!("{}{flipped}", &sig[..sig.len() - 1]));
-        }
-        Tamper::RegistrySig => {
-            record["registry_sig"] = json!(registry_key.sign(b"registry:v1:something else"));
-        }
-        Tamper::NoRegistrySig => {
-            let record = record.as_object_mut().unwrap();
-            record.remove("registry_sig");
-            record.remove("published_at");
-        }
-        Tamper::None | Tamper::Archive => {}
+        _ => {}
     }
     (
         200,
@@ -750,17 +804,18 @@ fn version_path() -> String {
 fn upload_is_read_back_and_verified() {
     let mock = MockRegistry::start();
     let (_dir, package) = packed(1);
-    let publisher = KeyPair::generate();
+    let publisher = KeyPair::generate().unwrap();
 
     let outcome = run(&mock, &package, false, &publisher).unwrap();
 
     let stored = mock.stored().expect("record stored");
     assert_eq!(stored["cksum"], package.archive.checksum.as_str());
-    assert_eq!(stored["key_fp"], publisher.fingerprint().as_str());
+    let proof = mock.state.lock().unwrap().proofs[&(NAME.to_owned(), VERSION.to_owned())].clone();
+    assert_eq!(proof["publisher_key"], publisher.public_key_base64());
     assert_eq!(
         outcome,
         Outcome::Published {
-            signature: stored["sig"].as_str().unwrap().to_owned(),
+            signature: proof["publisher_sig"].as_str().unwrap().to_owned(),
             key_fingerprint: publisher.fingerprint(),
         }
     );
@@ -775,12 +830,9 @@ fn upload_is_read_back_and_verified() {
         "{log:?}"
     );
     assert!(
-        after
-            .iter()
-            .any(|line| line.starts_with("GET /api/v1/keys/")),
+        after.contains(&format!("GET {}/proof", version_path()).as_str()),
         "{log:?}"
     );
-    assert!(after.contains(&"GET /api/v1/registry-key"), "{log:?}");
     assert!(
         after.contains(&format!("GET /tarballs/{NAME}/{VERSION}.tar.zst").as_str()),
         "{log:?}"
@@ -793,7 +845,7 @@ fn refused_upload_is_a_remote_error_without_readback() {
     let (_dir, package) = packed(1);
     mock.state.lock().unwrap().fail_puts = true;
 
-    let error = run(&mock, &package, false, &KeyPair::generate()).unwrap_err();
+    let error = run(&mock, &package, false, &KeyPair::generate().unwrap()).unwrap_err();
 
     assert!(matches!(error, PublishError::Remote(_)), "{error}");
     assert!(
@@ -811,7 +863,7 @@ fn refused_upload_is_a_remote_error_without_readback() {
 fn slash_wire_names_upload_read_back_and_skip() {
     let mock = MockRegistry::start_with(WireNames::Slash);
     let (_dir, package) = packed(1);
-    let publisher = KeyPair::generate();
+    let publisher = KeyPair::generate().unwrap();
 
     let outcome = run(&mock, &package, false, &publisher).unwrap();
 
@@ -837,16 +889,16 @@ fn slash_wire_names_upload_read_back_and_skip() {
 fn each_tampered_readback_is_refused() {
     for tamper in [
         Tamper::Cksum,
-        Tamper::KeyFp,
+        Tamper::PublisherKey,
         Tamper::Name,
         Tamper::Sig,
         Tamper::RegistrySig,
-        Tamper::NoRegistrySig,
+        Tamper::NoProof,
         Tamper::Archive,
     ] {
         let mock = MockRegistry::start();
         let (_dir, package) = packed(1);
-        let publisher = KeyPair::generate();
+        let publisher = KeyPair::generate().unwrap();
         mock.register_key(&publisher);
         let secret = *publisher.secret_key_bytes();
         // Tamper only with what is served after the upload is stored.
@@ -878,7 +930,7 @@ fn each_tampered_readback_is_refused() {
 fn readback_retries_a_missing_archive_then_verifies() {
     let mock = MockRegistry::start();
     let (_dir, package) = packed(1);
-    let publisher = KeyPair::generate();
+    let publisher = KeyPair::generate().unwrap();
     mock.miss_archive_downloads(3);
     let slept = Mutex::new(Vec::new());
     mock.register_key(&publisher);
@@ -908,7 +960,7 @@ fn readback_gives_up_after_three_retries() {
     let (_dir, package) = packed(1);
     mock.miss_archive_downloads(4);
 
-    let error = run(&mock, &package, false, &KeyPair::generate()).unwrap_err();
+    let error = run(&mock, &package, false, &KeyPair::generate().unwrap()).unwrap_err();
 
     assert!(matches!(error, PublishError::Readback { .. }), "{error}");
     assert!(error.to_string().contains("404"), "{error}");
@@ -920,9 +972,9 @@ fn readback_gives_up_after_three_retries() {
 fn identical_version_is_skipped_without_upload() {
     let mock = MockRegistry::start();
     let (_dir, package) = packed(1);
-    mock.seed(&package.archive.data, &KeyPair::generate());
+    mock.seed(&package.archive.data, &KeyPair::generate().unwrap());
 
-    let outcome = run(&mock, &package, false, &KeyPair::generate()).unwrap();
+    let outcome = run(&mock, &package, false, &KeyPair::generate().unwrap()).unwrap();
 
     assert_eq!(outcome, Outcome::Skipped(Skip::Identical));
     assert_eq!(mock.puts(), 0, "{:?}", mock.log());
@@ -933,9 +985,9 @@ fn different_content_is_drift_without_upload() {
     let mock = MockRegistry::start();
     let (_dir, package) = packed(1);
     let (_other_dir, other) = packed(2);
-    mock.seed(&other.archive.data, &KeyPair::generate());
+    mock.seed(&other.archive.data, &KeyPair::generate().unwrap());
 
-    let error = run(&mock, &package, false, &KeyPair::generate()).unwrap_err();
+    let error = run(&mock, &package, false, &KeyPair::generate().unwrap()).unwrap_err();
 
     let message = error.to_string();
     assert!(
@@ -951,9 +1003,12 @@ fn different_content_is_drift_without_upload() {
 fn recompressed_identical_tree_is_skipped() {
     let mock = MockRegistry::start();
     let (_dir, package) = packed(1);
-    mock.seed(&reencoded(&package.archive.data), &KeyPair::generate());
+    mock.seed(
+        &reencoded(&package.archive.data),
+        &KeyPair::generate().unwrap(),
+    );
 
-    let outcome = run(&mock, &package, false, &KeyPair::generate()).unwrap();
+    let outcome = run(&mock, &package, false, &KeyPair::generate().unwrap()).unwrap();
 
     assert_eq!(outcome, Outcome::Skipped(Skip::SameTree));
     assert_eq!(mock.puts(), 0);
@@ -964,9 +1019,12 @@ fn recompressed_changed_tree_is_drift() {
     let mock = MockRegistry::start();
     let (_dir, package) = packed(1);
     let (_other_dir, other) = packed(3);
-    mock.seed(&reencoded(&other.archive.data), &KeyPair::generate());
+    mock.seed(
+        &reencoded(&other.archive.data),
+        &KeyPair::generate().unwrap(),
+    );
 
-    let error = run(&mock, &package, false, &KeyPair::generate()).unwrap_err();
+    let error = run(&mock, &package, false, &KeyPair::generate().unwrap()).unwrap_err();
 
     assert!(matches!(error, PublishError::Drift { .. }), "{error}");
     assert_eq!(mock.puts(), 0);
@@ -976,9 +1034,9 @@ fn recompressed_changed_tree_is_drift() {
 fn conflict_with_matching_record_converges_without_second_put() {
     let mock = MockRegistry::start();
     let (_dir, package) = packed(1);
-    mock.conflict_with(package.archive.data.clone(), &KeyPair::generate());
+    mock.conflict_with(package.archive.data.clone(), &KeyPair::generate().unwrap());
 
-    let outcome = run(&mock, &package, false, &KeyPair::generate()).unwrap();
+    let outcome = run(&mock, &package, false, &KeyPair::generate().unwrap()).unwrap();
 
     assert_eq!(outcome, Outcome::Skipped(Skip::Identical));
     assert_eq!(mock.puts(), 1, "{:?}", mock.log());
@@ -989,9 +1047,9 @@ fn conflict_with_differing_record_is_drift() {
     let mock = MockRegistry::start();
     let (_dir, package) = packed(1);
     let (_other_dir, other) = packed(2);
-    mock.conflict_with(other.archive.data.clone(), &KeyPair::generate());
+    mock.conflict_with(other.archive.data.clone(), &KeyPair::generate().unwrap());
 
-    let error = run(&mock, &package, false, &KeyPair::generate()).unwrap_err();
+    let error = run(&mock, &package, false, &KeyPair::generate().unwrap()).unwrap_err();
 
     assert!(matches!(error, PublishError::Drift { .. }), "{error}");
     assert_eq!(mock.puts(), 1, "{:?}", mock.log());
@@ -1022,7 +1080,7 @@ fn dry_run_reports_drift() {
     let mock = MockRegistry::start();
     let (_dir, package) = packed(1);
     let (_other_dir, other) = packed(2);
-    mock.seed(&other.archive.data, &KeyPair::generate());
+    mock.seed(&other.archive.data, &KeyPair::generate().unwrap());
 
     let error = publish::publish_remote(
         mock.client(),
@@ -1146,7 +1204,7 @@ fn command_skips_an_identical_version_without_credentials() {
     let project = tempfile::tempdir().unwrap();
     write_package(project.path(), 1);
     let package = publish::prepare(project.path(), &|_| Ok(())).unwrap();
-    mock.seed(&package.archive.data, &KeyPair::generate());
+    mock.seed(&package.archive.data, &KeyPair::generate().unwrap());
     let hew_home = tempfile::tempdir().unwrap();
 
     let output = hew_publish(&mock, project.path(), hew_home.path(), &[]);
@@ -1166,7 +1224,7 @@ fn command_publishes_verifies_and_writes_no_local_copy() {
     let project = tempfile::tempdir().unwrap();
     write_package(project.path(), 1);
     let hew_home = tempfile::tempdir().unwrap();
-    let publisher = KeyPair::generate();
+    let publisher = KeyPair::generate().unwrap();
     hew_pkg::signing::save_keypair(&hew_home.path().join("keys"), &publisher).unwrap();
     fs::write(
         hew_home.path().join("credentials.toml"),
@@ -1189,6 +1247,184 @@ fn command_publishes_verifies_and_writes_no_local_copy() {
         !hew_home.path().join("packages").exists(),
         "a remote publish must not write a local copy"
     );
+}
+
+// ── Installing against known registry keys ───────────────────────────────────
+
+/// Install `NAME` from `mock` into a new project with a new cache, trusting
+/// `signing_keys` when given.
+fn install(mock: &MockRegistry, signing_keys: Option<&[String]>) -> Output {
+    let hew_home = tempfile::tempdir().unwrap();
+    if let Some(keys) = signing_keys {
+        fs::write(
+            hew_home.path().join("config.toml"),
+            format!("[registry]\nsigning-keys = {keys:?}\n"),
+        )
+        .unwrap();
+    }
+    let project = tempfile::tempdir().unwrap();
+    write_named_package(
+        project.path(),
+        "consumer",
+        "0.1.0",
+        &format!("\n[dependencies]\n\"{NAME}\" = \"{VERSION}\"\n"),
+        "fn main() {}\n",
+    );
+    let output = hew_command(mock, project.path(), hew_home.path(), &["install"]);
+    assert_eq!(
+        project
+            .path()
+            .join(".hew/packages/acme/widget/widget.hew")
+            .is_file(),
+        output.status.success(),
+        "{output:?}"
+    );
+    output
+}
+
+#[test]
+fn a_registry_with_known_keys_needs_a_valid_proof_for_each_package() {
+    let mock = MockRegistry::start();
+    let (_dir, package) = packed(1);
+    mock.seed(&package.archive.data, &KeyPair::generate().unwrap());
+    let known = [mock.registry_key.fingerprint()];
+
+    let output = install(&mock, Some(&known));
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("unsigned"), "{stderr}");
+
+    let output = install(&mock, Some(&[KeyPair::generate().unwrap().fingerprint()]));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("not one of the keys trusted"), "{stderr}");
+
+    for (tamper, expected) in [
+        (Tamper::NoProof, "cannot get the registry's proof"),
+        (Tamper::PublisherKey, "registry signature invalid"),
+        (Tamper::Sig, "registry signature invalid"),
+        (Tamper::RegistrySig, "registry signature invalid"),
+        (Tamper::Archive, "integrity check failed"),
+    ] {
+        mock.set_tamper(tamper);
+        let output = install(&mock, Some(&known));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{tamper:?}: {output:?}");
+        assert!(stderr.contains(expected), "{tamper:?}: {stderr}");
+    }
+}
+
+#[test]
+fn a_package_cached_without_a_proof_is_fetched_again_once_keys_are_known() {
+    let mock = MockRegistry::start();
+    let (_dir, package) = packed(1);
+    mock.seed(&package.archive.data, &KeyPair::generate().unwrap());
+    let hew_home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    write_named_package(
+        project.path(),
+        "consumer",
+        "0.1.0",
+        &format!("\n[dependencies]\n\"{NAME}\" = \"{VERSION}\"\n"),
+        "fn main() {}\n",
+    );
+    let run = |arguments: &[&str]| {
+        let output = hew_command(&mock, project.path(), hew_home.path(), arguments);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), stderr)
+    };
+    let trust = |keys: &[String]| {
+        fs::write(
+            hew_home.path().join("config.toml"),
+            format!("[registry]\nsigning-keys = {keys:?}\n"),
+        )
+        .unwrap();
+    };
+
+    mock.set_tamper(Tamper::NoProof);
+    let (installed, stderr) = run(&["install"]);
+    assert!(!installed, "{stderr}");
+    assert!(stderr.contains("pass `--allow-unsigned`"), "{stderr}");
+    let (installed, stderr) = run(&["install", "--allow-unsigned"]);
+    assert!(installed, "{stderr}");
+    assert!(stderr.contains("is unsigned"), "{stderr}");
+    let (installed, stderr) = run(&["install", "--offline"]);
+    assert!(installed, "{stderr}");
+
+    trust(&[mock.registry_key.fingerprint()]);
+    let (installed, stderr) = run(&["install", "--offline"]);
+    assert!(!installed, "{stderr}");
+    assert!(stderr.contains("run `hew pkg install` online"), "{stderr}");
+    for arguments in [
+        &["install", "--locked"][..],
+        &["install"],
+        &["install", "--allow-unsigned"],
+    ] {
+        let (installed, stderr) = run(arguments);
+        assert!(!installed, "{arguments:?}: {stderr}");
+        assert!(stderr.contains("proof"), "{arguments:?}: {stderr}");
+    }
+
+    mock.set_tamper(Tamper::None);
+    let (installed, stderr) = run(&["install"]);
+    assert!(installed, "{stderr}");
+    for arguments in [&["install", "--locked"][..], &["install", "--offline"]] {
+        let (installed, stderr) = run(arguments);
+        assert!(installed, "{arguments:?}: {stderr}");
+    }
+
+    trust(&[KeyPair::generate().unwrap().fingerprint()]);
+    let (installed, stderr) = run(&["install", "--offline"]);
+    assert!(!installed, "{stderr}");
+}
+
+#[test]
+fn an_unreachable_registry_points_to_the_package_cache() {
+    let hew_home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    write_named_package(
+        project.path(),
+        "consumer",
+        "0.1.0",
+        &format!("\n[dependencies]\n\"{NAME}\" = \"{VERSION}\"\n"),
+        "fn main() {}\n",
+    );
+    let mock = MockRegistry::start();
+    let (_dir, package) = packed(1);
+    mock.seed(&package.archive.data, &KeyPair::generate().unwrap());
+    let run = |arguments: &[&str]| {
+        let output = hew_command(&mock, project.path(), hew_home.path(), arguments);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), stderr)
+    };
+
+    mock.set_tamper(Tamper::Down);
+    let (installed, stderr) = run(&["install"]);
+    assert!(!installed, "{stderr}");
+    assert!(stderr.contains("cannot reach the registry at "), "{stderr}");
+    assert!(stderr.contains("is not in the package cache"), "{stderr}");
+
+    mock.set_tamper(Tamper::None);
+    let (installed, stderr) = run(&["install"]);
+    assert!(installed, "{stderr}");
+
+    mock.set_tamper(Tamper::Down);
+    let (installed, stderr) = run(&["install"]);
+    assert!(!installed, "{stderr}");
+    assert!(stderr.contains("add `--offline`"), "{stderr}");
+    let (installed, stderr) = run(&["install", "--offline"]);
+    assert!(installed, "{stderr}");
+}
+
+#[test]
+fn a_registry_with_unknown_keys_still_needs_a_valid_proof() {
+    let mock = MockRegistry::start();
+    let (_dir, package) = packed(1);
+    mock.seed(&package.archive.data, &KeyPair::generate().unwrap());
+    let output = install(&mock, None);
+    assert!(output.status.success(), "{output:?}");
+
+    mock.set_tamper(Tamper::Sig);
+    assert!(!install(&mock, None).status.success());
 }
 
 // ── Names and compiler ranges ───────────────────────────────────────────────
@@ -1347,7 +1583,7 @@ fn install_in_a_member_links_siblings_and_locks_relative_paths() {
 /// A home with a registered signing key and a token, ready to upload.
 fn publisher_home(mock: &MockRegistry) -> (TempDir, KeyPair) {
     let hew_home = tempfile::tempdir().unwrap();
-    let publisher = KeyPair::generate();
+    let publisher = KeyPair::generate().unwrap();
     hew_pkg::signing::save_keypair(&hew_home.path().join("keys"), &publisher).unwrap();
     fs::write(
         hew_home.path().join("credentials.toml"),
@@ -1404,7 +1640,9 @@ fn workspace_uploads_in_dependency_order_and_verifies_each_record() {
             record["cksum"],
             hew_pkg::tarball::checksum_bytes(&archive).as_str()
         );
-        assert_eq!(record["key_fp"], publisher.fingerprint().as_str());
+        let proof =
+            mock.state.lock().unwrap().proofs[&(name.to_owned(), VERSION.to_owned())].clone();
+        assert_eq!(proof["publisher_key"], publisher.public_key_base64());
         assert!(
             stdout.contains(&format!("Published {name}@1.0.0 to registry")),
             "{stdout}"
@@ -1505,7 +1743,12 @@ fn published_members_are_skipped_and_drift_uploads_nothing() {
     let root = tempfile::tempdir().unwrap();
     abc_workspace(root.path(), "acme.a");
     let a = publish::prepare(&root.path().join("a"), &|_| Ok(())).unwrap();
-    mock.seed_package("acme.a", "1.0.0", &a.archive.data, &KeyPair::generate());
+    mock.seed_package(
+        "acme.a",
+        "1.0.0",
+        &a.archive.data,
+        &KeyPair::generate().unwrap(),
+    );
     let (hew_home, _) = publisher_home(&mock);
 
     let output = hew_publish(&mock, root.path(), hew_home.path(), &["--workspace"]);
@@ -1529,8 +1772,18 @@ fn published_members_are_skipped_and_drift_uploads_nothing() {
     // members, is drift for both, and nothing uploads.
     let mock = MockRegistry::start();
     let (_other, other) = packed(7);
-    mock.seed_package("acme.a", "1.0.0", &other.archive.data, &KeyPair::generate());
-    mock.seed_package("acme.c", "1.0.0", &other.archive.data, &KeyPair::generate());
+    mock.seed_package(
+        "acme.a",
+        "1.0.0",
+        &other.archive.data,
+        &KeyPair::generate().unwrap(),
+    );
+    mock.seed_package(
+        "acme.c",
+        "1.0.0",
+        &other.archive.data,
+        &KeyPair::generate().unwrap(),
+    );
     let (hew_home, _) = publisher_home(&mock);
     let output = hew_publish(&mock, root.path(), hew_home.path(), &["--workspace"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1951,15 +2204,13 @@ fn trusted_publishing_exchanges_once_and_writes_no_credentials() {
     let state = mock.state.lock().unwrap();
     assert_eq!(state.oidc_audiences, std::slice::from_ref(&mock.origin));
     assert_eq!(state.exchanges.len(), 1);
-    let exchanged = base64::engine::general_purpose::STANDARD
-        .decode(&state.exchanges[0])
-        .unwrap();
+    let exchanged = state.exchanges[0].clone();
     drop(state);
-    let exchanged_fingerprint = hew_pkg::signing::compute_fingerprint(&exchanged);
     assert_eq!(mock.puts(), 2);
     for name in ["acme.a", "acme.b"] {
-        let record = mock.stored_package(name, "1.0.0").unwrap();
-        assert_eq!(record["key_fp"], exchanged_fingerprint.as_str());
+        let proof =
+            mock.state.lock().unwrap().proofs[&(name.to_owned(), VERSION.to_owned())].clone();
+        assert_eq!(proof["publisher_key"], exchanged);
         assert!(
             stdout.contains(&format!("Published {name}@1.0.0 to registry")),
             "{stdout}"
@@ -2188,7 +2439,7 @@ fn prepared_plan_retains_the_stored_source_archive_identity() {
     let (_dir, package) = packed(1);
     let stored = reencoded(&package.archive.data);
     let stored_checksum = hew_pkg::tarball::checksum_bytes(&stored);
-    mock.seed(&stored, &KeyPair::generate());
+    mock.seed(&stored, &KeyPair::generate().unwrap());
     let plan = publish::prepare_remote(&mock.client(), std::slice::from_ref(&package)).unwrap();
     assert_eq!(plan.sources()[0].source_checksum(), stored_checksum);
     assert_ne!(
@@ -2212,6 +2463,10 @@ fn native_package() -> (TempDir, PackedPackage) {
 }
 
 fn native_archive(root: &Path, source_checksum: &str) -> Vec<u8> {
+    native_archive_of(root, source_checksum, b"!<arch>\n")
+}
+
+fn native_archive_of(root: &Path, source_checksum: &str, library: &[u8]) -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
     fs::copy(root.join("hew.toml"), dir.path().join("hew.toml")).unwrap();
     fs::write(dir.path().join("native.json"), serde_json::to_vec(&json!({
@@ -2219,7 +2474,7 @@ fn native_archive(root: &Path, source_checksum: &str) -> Vec<u8> {
         "identity":{"target":"x86_64-unknown-linux-gnu","hew":"0.6.3","rustc_release":"1.96.0","rustc_host":"x86_64-unknown-linux-gnu"},
         "library":"libwidget.a"
     })).unwrap()).unwrap();
-    fs::write(dir.path().join("libwidget.a"), b"!<arch>\n").unwrap();
+    fs::write(dir.path().join("libwidget.a"), library).unwrap();
     let mut builder = tar::Builder::new(Vec::new());
     for name in ["hew.toml", "native.json", "libwidget.a"] {
         let data = fs::read(dir.path().join(name)).unwrap();
@@ -2251,6 +2506,72 @@ impl publish::Auth for NativeAuth<'_> {
 }
 
 #[test]
+fn a_native_library_may_be_larger_than_a_source_archive() {
+    let mock = MockRegistry::start();
+    let (dir, package) = native_package();
+    // Bytes that do not compress, then many that do: over the limits of a
+    // source archive both packed and unpacked.
+    let mut next = 1_u32;
+    let mut library: Vec<u8> = std::iter::repeat_with(|| {
+        next ^= next << 13;
+        next ^= next >> 17;
+        next ^= next << 5;
+        next.to_le_bytes()
+    })
+    .take(3 << 20)
+    .flatten()
+    .collect();
+    library.resize(70 << 20, 0);
+    let archive = native_archive_of(dir.path(), &package.archive.checksum, &library);
+    assert!(archive.len() > hew_pkg::tarball::SOURCE_LIMITS.packed);
+    let archives = [publish::NativeArchive::from_bytes(archive).unwrap()];
+    let source = [package];
+    let mut auth = NativeAuth {
+        mock: &mock,
+        keypair: KeyPair::generate().unwrap(),
+        calls: 0,
+    };
+    let plan = publish::prepare_with_native(&mock.client(), &source, &archives).unwrap();
+    // Publishing downloads the archive again and compares it.
+    publish::publish_prepared(
+        mock.client(),
+        &plan,
+        false,
+        &mut auth,
+        &no_sleep,
+        &mut |_, _| {},
+    )
+    .unwrap();
+    assert!(mock.put_paths()[1].contains("/native/"));
+}
+
+#[test]
+fn a_registry_that_takes_only_json_still_gets_native_archives() {
+    let mock = MockRegistry::start();
+    mock.state.lock().unwrap().native_obstacle = Some(NativeObstacle::JsonOnly);
+    let (dir, package) = native_package();
+    let archive = native_archive(dir.path(), &package.archive.checksum);
+    let archives = [publish::NativeArchive::from_bytes(archive).unwrap()];
+    let source = [package];
+    let mut auth = NativeAuth {
+        mock: &mock,
+        keypair: KeyPair::generate().unwrap(),
+        calls: 0,
+    };
+    let plan = publish::prepare_with_native(&mock.client(), &source, &archives).unwrap();
+    publish::publish_prepared(
+        mock.client(),
+        &plan,
+        false,
+        &mut auth,
+        &no_sleep,
+        &mut |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(mock.state.lock().unwrap().native_archives.len(), 1);
+}
+
+#[test]
 fn unified_publication_uploads_source_then_native_and_retries_missing_native() {
     let mock = MockRegistry::start();
     let (dir, package) = native_package();
@@ -2262,7 +2583,7 @@ fn unified_publication_uploads_source_then_native_and_retries_missing_native() {
     let archives = [publish::NativeArchive::from_bytes(built.data).unwrap()];
     let mut auth = NativeAuth {
         mock: &mock,
-        keypair: KeyPair::generate(),
+        keypair: KeyPair::generate().unwrap(),
         calls: 0,
     };
     let source = [package];
@@ -2314,7 +2635,7 @@ fn native_source_binding_uses_the_stored_archive_before_authentication() {
     let (dir, package) = native_package();
     let stored = reencoded(&package.archive.data);
     let checksum = hew_pkg::tarball::checksum_bytes(&stored);
-    mock.seed(&stored, &KeyPair::generate());
+    mock.seed(&stored, &KeyPair::generate().unwrap());
     let wrong =
         [
             publish::NativeArchive::from_bytes(native_archive(
@@ -2333,7 +2654,7 @@ fn native_source_binding_uses_the_stored_archive_before_authentication() {
     let plan = publish::prepare_with_native(&mock.client(), &source, &correct).unwrap();
     let mut auth = NativeAuth {
         mock: &mock,
-        keypair: KeyPair::generate(),
+        keypair: KeyPair::generate().unwrap(),
         calls: 0,
     };
     publish::publish_prepared(
@@ -2352,16 +2673,16 @@ fn native_source_binding_uses_the_stored_archive_before_authentication() {
 fn native_readback_rejects_corrupt_receipts_and_archive_bytes() {
     for tamper in [
         Tamper::Cksum,
-        Tamper::KeyFp,
+        Tamper::PublisherKey,
         Tamper::Sig,
         Tamper::RegistrySig,
-        Tamper::NoRegistrySig,
+        Tamper::NoProof,
         Tamper::Archive,
         Tamper::Name,
     ] {
         let mock = MockRegistry::start();
         let (dir, package) = native_package();
-        mock.seed(&package.archive.data, &KeyPair::generate());
+        mock.seed(&package.archive.data, &KeyPair::generate().unwrap());
         let archives = [publish::NativeArchive::from_bytes(native_archive(
             dir.path(),
             &package.archive.checksum,
@@ -2372,7 +2693,7 @@ fn native_readback_rejects_corrupt_receipts_and_archive_bytes() {
         mock.state.lock().unwrap().native_tamper = Some(tamper);
         let mut auth = NativeAuth {
             mock: &mock,
-            keypair: KeyPair::generate(),
+            keypair: KeyPair::generate().unwrap(),
             calls: 0,
         };
         let error = publish::publish_prepared(
@@ -2407,12 +2728,12 @@ fn native_conflict_converges_and_readback_retries_visibility_lag() {
     let plan = publish::prepare_with_native(&mock.client(), &source, &archives).unwrap();
     {
         let mut state = mock.state.lock().unwrap();
-        state.native_conflict = true;
+        state.native_obstacle = Some(NativeObstacle::Conflict);
         state.native_misses = 2;
     }
     let mut auth = NativeAuth {
         mock: &mock,
-        keypair: KeyPair::generate(),
+        keypair: KeyPair::generate().unwrap(),
         calls: 0,
     };
     publish::publish_prepared(
@@ -2521,7 +2842,8 @@ fn local_publication_installs_locks_and_builds_retained_native_source() {
     let mock = MockRegistry::start();
     let (dir, _) = native_package();
     let home = tempfile::tempdir().unwrap();
-    hew_pkg::signing::save_keypair(&home.path().join("keys"), &KeyPair::generate()).unwrap();
+    hew_pkg::signing::save_keypair(&home.path().join("keys"), &KeyPair::generate().unwrap())
+        .unwrap();
     let output = hew_publish(&mock, dir.path(), home.path(), &["--local"]);
     assert!(output.status.success(), "{output:?}");
     let app = tempfile::tempdir().unwrap();
@@ -2626,7 +2948,7 @@ fn a_build_pins_the_native_prebuilt_of_a_second_platform() {
     let archives = [publish::NativeArchive::from_bytes(built.data).unwrap()];
     let mut auth = NativeAuth {
         mock: &mock,
-        keypair: KeyPair::generate(),
+        keypair: KeyPair::generate().unwrap(),
         calls: 0,
     };
     let source = [package];
@@ -2686,7 +3008,8 @@ fn local_cache_is_ignored_by_online_resolution() {
     let mock = MockRegistry::start();
     let (dir, _) = packed(1);
     let home = tempfile::tempdir().unwrap();
-    hew_pkg::signing::save_keypair(&home.path().join("keys"), &KeyPair::generate()).unwrap();
+    hew_pkg::signing::save_keypair(&home.path().join("keys"), &KeyPair::generate().unwrap())
+        .unwrap();
     let output = hew_publish(&mock, dir.path(), home.path(), &["--local"]);
     assert!(output.status.success(), "{output:?}");
     fs::write(
@@ -2714,12 +3037,12 @@ fn prepared_publication_cannot_change_registry_destination() {
     let first = MockRegistry::start();
     let second = MockRegistry::start();
     let (_, source) = packed(1);
-    first.seed(&source.archive.data, &KeyPair::generate());
+    first.seed(&source.archive.data, &KeyPair::generate().unwrap());
     let sources = [source];
     let plan = publish::prepare_remote(&first.client(), &sources).unwrap();
     let mut auth = NativeAuth {
         mock: &second,
-        keypair: KeyPair::generate(),
+        keypair: KeyPair::generate().unwrap(),
         calls: 0,
     };
     let mut reports = Vec::new();

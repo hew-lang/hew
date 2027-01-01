@@ -1574,7 +1574,6 @@ unsafe fn finish_failed_resume(
     }
 
     if !checked {
-        crate::execution_context::reply_channel_swap_unwind();
         // SAFETY: this frame owns the activation whose resume unwound, and
         // `resume_context` is still installed.
         unsafe { crate::actor_native::retire_unwound_turn(a) };

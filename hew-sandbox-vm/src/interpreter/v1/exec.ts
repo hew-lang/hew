@@ -1556,7 +1556,11 @@ class ExecutorV1 {
     return {
       accountActor: executionContext.actor,
       rcOwner: fn.actor_construction
-        ? { blocks: new Set(), closed: false }
+        ? {
+            blocks: new Set(),
+            closed: false,
+            builder: executionContext.actor,
+          }
         : (caller?.rcOwner ??
           executionContext.rcOwner ??
           executionContext.actor?.rcOwner ??
@@ -1901,7 +1905,8 @@ class ExecutorV1 {
   }
 
   private adoptManaged(root: ManagedRoot, owner: WaitOwner): void {
-    if (!this.managed.needsAdoption(root.type)) return;
+    const arriving = "layout" in owner ? owner.rcOwner.arriving : undefined;
+    if (!arriving?.size && !this.managed.needsAdoption(root.type)) return;
     this.managed.collect(
       root,
       new Map(),
@@ -1918,7 +1923,11 @@ class ExecutorV1 {
           if (row.kind !== "shared")
             throw new Error("Rc has no canonical payload descriptor");
           const cell = value.cell;
-          if (cell.owner !== actor.rcOwner && !cell.dying) {
+          if (
+            (arriving?.delete(cell) || cell.owner !== actor.rcOwner) &&
+            cell.owner?.builder !== actor &&
+            !cell.dying
+          ) {
             cell.owner?.blocks.delete(cell);
             cell.owner = actor.rcOwner;
             cell.managedPayload = row.payload;
@@ -1930,6 +1939,22 @@ class ExecutorV1 {
             if (!cell.managedLease && actor.budget)
               cell.managedLease = actor.budget.retain({ value, type });
           }
+        } else if (value.kind === "weak" && arriving?.delete(value.cell)) {
+          // Nothing else names this cell, so it comes along with the state.
+          if (row.kind !== "shared")
+            throw new Error("Weak has no canonical payload descriptor");
+          const cell = value.cell;
+          const held = {
+            value: cell.value,
+            type: row.payload,
+            slots: true,
+            identity: cell,
+          };
+          cell.managedPayload = row.payload;
+          cell.managedLease?.release();
+          cell.managedLease = undefined;
+          if (actor.budget) cell.managedLease = actor.budget.retain(held);
+          else this.adoptManaged(held, actor);
         } else if (row.kind === "generator")
           this.rehomeFrame(this.generatorFor(value).frame, actor);
         else if (value.kind === "task")
@@ -7908,6 +7933,8 @@ class ExecutorV1 {
           terminalHook: null,
           closed: [],
         };
+        actor.rcOwner.builder = null;
+        actor.rcOwner.arriving = new Set(actor.rcOwner.blocks);
         this.actors.register(actor);
         if (this.host.observe.hot && layout.state_type != null)
           this.managed.produced({
@@ -8026,10 +8053,16 @@ class ExecutorV1 {
             });
           } catch (error) {
             if (!(error instanceof HeapExceeded)) throw error;
+            this.running = false;
             failed({ kind: "trap", trap: "heap_exceeded" });
             return;
           }
-        }
+        } else if (layout.state_type != null)
+          this.adoptManaged(
+            { value: actor.state, type: layout.state_type, slots: true },
+            actor,
+          );
+        actor.rcOwner.arriving = undefined;
         if (layout.init == null) {
           start();
           return;

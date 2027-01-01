@@ -372,6 +372,11 @@
   collection no longer stops the program with an internal error when another
   copy of that character is in use. A bounds fault now names an index beyond
   2^53 exactly.
+- In the browser playground, an `Rc` cycle left by the initializer of an
+  actor's field is released when that actor ends, as in a native program. It
+  waited for the actor that started the new one. An actor whose first state is
+  over its `#[max_heap]` limit is refused. The program stopped there with an
+  internal error.
 - `hew fmt` formats a file with a `///` comment inside the attribute of a macro
   call. It refused the file, because the comment swallowed the rest of the
   attribute.

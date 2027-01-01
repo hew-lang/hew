@@ -56,6 +56,7 @@ impl Child {
             set: self.set,
             start: place,
             backoff: self.delayed.then(|| Backoff::new(1, 1)),
+            background: false,
         }
     }
 }
@@ -547,7 +548,7 @@ impl World {
                 assert!(known, "disarms a delay that is not armed");
                 self.disarmed.insert(arming);
             }
-            Command::Settle { fault, outcome } => self.settled(case, fault, outcome),
+            Command::Settle { fault, outcome, .. } => self.settled(case, fault, outcome),
             Command::FailProgram => self.failed_program = true,
             Command::Escalated { node, answered } => {
                 assert!(self.gave_up.insert(node), "gives up twice");
@@ -1368,7 +1369,13 @@ impl World {
                 } else {
                     step(true, format!("{node:?} is constructed"), &|w| {
                         w.sups.get_mut(&node).unwrap().building = None;
-                        w.event(case, Event::Started { node });
+                        w.event(
+                            case,
+                            Event::Started {
+                                node,
+                                background_sets: false,
+                            },
+                        );
                     });
                 }
                 continue;

@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-stop-hook-reads-ended-signals"
+intent = "The stream of termination signals has ended by the time a stop hook of a finished program reads it."
+source = "cases/program-end-stop-hook-reads-ended-signals.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver"]
+
+[case.expected]
+stdout = "main returns\na signal came: false\n"
+exit = 0
+reports = ""

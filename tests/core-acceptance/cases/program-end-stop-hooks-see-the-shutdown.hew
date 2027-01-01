@@ -1,0 +1,23 @@
+// Nothing requests the end of this program. Its stop hooks can still wait for
+// the shutdown, which has come by the time they run.
+import std.os;
+
+actor Session {
+    receive fn nop() {}
+
+    #[on(stop)]
+    fn leave() {
+        os.wait_for_shutdown();
+        println("session saw the shutdown");
+    }
+}
+
+supervisor App {
+    child worker: Session;
+}
+
+fn main() {
+    let app = spawn App;
+    let session = spawn Session;
+    println("main returns");
+}

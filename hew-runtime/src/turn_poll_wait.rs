@@ -250,7 +250,7 @@ pub(crate) fn take_wait_park() -> Option<Arc<WaitSignal>> {
     PARKED_FOR.with(RefCell::take)
 }
 
-#[cfg(all(test, hew_stack_switch))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn test_wait_signal() -> Arc<WaitSignal> {
     Arc::new(WaitSignal::new())
 }

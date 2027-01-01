@@ -1813,6 +1813,11 @@ fn settle_idle(actor: *mut HewActor, a: &HewActor, mailbox: *mut HewMailbox) {
     {
         return;
     }
+    #[cfg(test)]
+    crate::supervisor::order_hooks::hit(
+        crate::supervisor::order_hooks::Point::TurnSettled,
+        usize::try_from(a.id).unwrap_or(0),
+    );
     let wake = || {
         a.actor_state
             .compare_exchange(

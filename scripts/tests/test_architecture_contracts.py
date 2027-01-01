@@ -334,7 +334,10 @@ def test_generator_host_access_requires_the_gate() -> None:
         gated = """
 pub unsafe extern "C" fn hew_pid() -> i32 { crate::generator::refuse("x"); 1 }
 fn open() { crate::generator::host("use the network", || TcpListener::bind((a(), 0))); }
-#[cfg(test)]
+#[cfg(all(
+    test,
+    unix
+))]
 mod tests { fn t() { url("http://{"); '{'; TcpListener::bind(x); } }
 #[cfg(test)]
 mod helpers;

@@ -46,17 +46,27 @@ impl Drop for HewNativeActorObservation {
     }
 }
 
-/// Begin a monitor (kind 0) or link (kind 1), capturing the current execution
-/// context once. Kind 2 is a link that a partition only removes
+/// The actor an invocation runs for, or none outside every actor.
+pub(crate) fn observing_actor(
+    state: &crate::coro_state::HewCoroState,
+) -> Option<crate::lifetime::live_actors::ActorPin> {
+    crate::lifetime::live_actors::pin_incarnation(state.execution().actor_turn)
+}
+
+/// Begin a monitor (kind 0) or link (kind 1) for the actor `state` runs for.
+/// `init` and a start hook run on the spawner's turn, and a forked task on a
+/// turn of its own, so the actor this thread dispatches is not the one that
+/// observes. Kind 2 is a link that a partition only removes
 /// (`LinkPartition.Unlink`); a local link has no partition, so it is kind 1
 /// there. Local registration completes inline; imported setup suspends.
 /// # Safety
-/// The caller borrows the actor token and wake descriptor throughout creation.
+/// The caller borrows the actor token throughout creation, and `state` is the
+/// live invocation making the call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_native_actor_observe_new(
     token: crate::lifetime::local_handles::HewLocalPidId,
     kind: u8,
-    waker: *const crate::wake::HewWaker,
+    state: *const crate::coro_state::HewCoroState,
 ) -> *mut HewNativeActorObservation {
     let unlink_on_partition = kind == 2;
     let mut operation = HewNativeActorObservation {
@@ -68,29 +78,34 @@ pub unsafe extern "C" fn hew_native_actor_observe_new(
         status: None,
         taken: false,
     };
-    let actor = crate::actor::hew_actor_self();
-    if actor.is_null() {
+    // SAFETY: the caller lends its live invocation.
+    let observer = unsafe { state.as_ref() }.and_then(observing_actor);
+    let Some(observer) = observer else {
         operation.status = Some(HEW_OBSERVATION_NO_CONTEXT);
-    } else if kind > 2 {
+        return Box::into_raw(Box::new(operation));
+    };
+    if kind > 2 {
         operation.status = Some(-crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED);
-    } else {
-        // SAFETY: the current activation owns its actor allocation.
-        operation.actor_id = unsafe { (*actor).id };
-        // SAFETY: forwarded live wake descriptor contract.
-        if unsafe {
-            crate::platform::host_io::try_start_imported_observation(&mut operation, token, waker)
-        } {
-            return Box::into_raw(Box::new(operation));
-        }
-        operation.status = Some(if kind == 0 {
-            // SAFETY: the local stack output is writable.
-            unsafe { crate::monitor::hew_native_actor_monitor(token, &raw mut operation.ref_id) }
-        } else {
-            let (status, selected) = crate::link::link_actor_for_observation(token);
-            operation.local_link = selected;
-            status
-        });
+        return Box::into_raw(Box::new(operation));
     }
+    operation.actor_id = observer.actor().id;
+    // SAFETY: the invocation retains its wake descriptor through this call.
+    if unsafe {
+        crate::platform::host_io::try_start_imported_observation(
+            &mut operation,
+            token,
+            crate::coro_state::hew_coro_state_waker(state),
+        )
+    } {
+        return Box::into_raw(Box::new(operation));
+    }
+    operation.status = Some(if kind == 0 {
+        crate::monitor::monitor_for_observation(observer.actor(), token, &mut operation.ref_id)
+    } else {
+        let (status, selected) = crate::link::link_for_observation(observer.actor(), token);
+        operation.local_link = selected;
+        status
+    });
     Box::into_raw(Box::new(operation))
 }
 

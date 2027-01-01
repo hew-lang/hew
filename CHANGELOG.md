@@ -70,9 +70,11 @@
 
 ### Fixed
 
-- `hew test`, `hew run --deterministic` and `hew generate` no longer use all of
-  the memory on a generic function that calls itself with its arguments in
-  other orders, or on callbacks that a chain of functions wraps more than once.
+- `link`, `monitor` and `unlink` act for the actor whose code calls them in
+  `init`, in an `#[on(start)]` hook and in a task the actor forks. They acted
+  for the actor that spawned it, so that actor received the notice or the
+  crash, and answered `LinkError.NoContext` when `main` did the spawning or a
+  task made the call.
 - A Ctrl-C or SIGTERM that arrives just before `main` starts to wait ends
   `main` there. When the stop finished what `main` was about to wait for, such
   as a call to an actor whose listener loop it ended, `main` could take the
@@ -81,6 +83,9 @@
   extensions in any case, `std.encoding.csv` takes time in proportion to its
   input, and closing a QUIC endpoint no longer waits for its peers.
 - `hew fmt` replaces a file in one step, so an interrupted run leaves it whole.
+- `hew test`, `hew run --deterministic` and `hew generate` no longer use all of
+  the memory on a generic function that calls itself with its arguments in
+  other orders, or on callbacks that a chain of functions wraps more than once.
 - A generator that waits at a `yield` follows the cancellation of whoever reads
   it next. One first read inside a `scope within` failed with a deadline fault
   at every read after that scope's time had run out, also outside the scope.

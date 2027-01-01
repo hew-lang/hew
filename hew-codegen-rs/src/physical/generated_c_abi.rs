@@ -784,7 +784,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_native_actor_observe_new", Some(Abi::Scalar("wCpp", "")), Some(Abi::Scalar("wCpp", ""))),
     ("hew_native_actor_observe_poll", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_native_actor_observe_take", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
-    ("hew_native_actor_unlink", Some(Abi::Scalar("wv", "")), Some(Abi::Scalar("wv", ""))),
+    ("hew_native_actor_unlink", Some(Abi::Scalar("pwv", "")), Some(Abi::Scalar("pwv", ""))),
     ("hew_native_runtime_finish", Some(Abi::Scalar("ii", "")), Some(Abi::Scalar("ii", ""))),
     ("hew_node_api_connect", Some(Abi::Scalar("pi", "")), None),
     ("hew_node_api_connect_string", Some(Abi::Scalar("pi", "")), None),

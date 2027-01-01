@@ -2284,8 +2284,18 @@ fn foreground_work(exclude_periodic: bool) -> bool {
             .any(|live| {
                 crate::lifetime::live_actors::pin_incarnation(live).is_some_and(|pin| {
                     let actor = pin.actor();
-                    let Some(work) = describe(actor, None) else {
-                        return !actor.is_background() && is_winding_up(actor);
+                    let work = describe(actor, None);
+                    #[cfg(test)]
+                    crate::supervisor::order_hooks::hit(
+                        crate::supervisor::order_hooks::Point::TurnSought,
+                        usize::try_from(actor.id).unwrap_or(0),
+                    );
+                    // Read after the turn, which can become the end meanwhile.
+                    if !actor.is_background() && is_winding_up(actor) {
+                        return true;
+                    }
+                    let Some(work) = work else {
+                        return false;
                     };
                     if !exclude_periodic
                         || work.timer_pending
@@ -2316,15 +2326,30 @@ fn foreground_work(exclude_periodic: bool) -> bool {
     held || moves() != opening
 }
 
-/// Whether `actor` crashed or stopped and its end is yet to be published. Its
-/// worker still has the cleanup to run and the observers and the supervisor to
-/// tell, though no turn of its own is left.
+/// Whether `actor` is on its way to its end, which is yet to be published: from
+/// the moment its turn fails or a stop is asked of it. Its worker may still
+/// have cleanup and a hook to run, and the observers and the supervisor to
+/// tell, though no turn of its own shows. A turn that waits decides for itself,
+/// as [`describe`] has it.
 fn is_winding_up(actor: &crate::actor::HewActor) -> bool {
-    let state = actor.actor_state.load(Ordering::Acquire);
-    (state == HewActorState::Crashed as i32 || state == HewActorState::Stopped as i32)
-        && actor
-            .native_completion()
-            .is_some_and(|completion| !completion.is_settled())
+    let Some(completion) = actor.native_completion() else {
+        return false;
+    };
+    // Read the state first: cleanup hands the actor back to the scheduler, and
+    // its state then no longer tells, but the completion already does.
+    let state = actor.actor_state.load(Ordering::SeqCst);
+    let over = [
+        HewActorState::Crashing,
+        HewActorState::Crashed,
+        HewActorState::Stopped,
+    ]
+    .iter()
+    .any(|ending| state == *ending as i32);
+    let waits = state == HewActorState::Suspended as i32 || crate::turn_wait::turn_waiting(actor);
+    let ending = over
+        || ((completion.cause().is_some() || completion.cleanup_in_progress())
+            && (!waits || suspended_turn_holds_work(actor)));
+    ending && !completion.is_settled()
 }
 
 /// Describe one actor if it holds work: a turn queued, running or suspended,

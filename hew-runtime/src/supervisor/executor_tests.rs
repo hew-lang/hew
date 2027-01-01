@@ -564,6 +564,108 @@ fn a_crash_is_work_until_its_supervisor_rules() {
     );
 }
 
+const FAIL: i32 = 1;
+
+/// Meets the test in every turn, and crashes in the one for [`FAIL`].
+unsafe extern "C-unwind" fn meeting_dispatch(
+    _context: *mut crate::execution_context::HewExecutionContext,
+    _state: *mut c_void,
+    message: i32,
+    _data: *mut c_void,
+    _size: usize,
+    _borrow_mode: i32,
+) -> *mut c_void {
+    meet();
+    if message == FAIL {
+        actor::hew_panic();
+    }
+    ptr::null_mut()
+}
+
+/// Every replacement meets the test in its `init`, where it sends itself a
+/// message.
+unsafe extern "C-unwind" fn spawn_self_starting(
+    owner: HewLocalPidId,
+    _config: *const c_void,
+    result: *mut HewLocalPidId,
+    _fault: *mut *mut HewFault,
+    state: *mut HewCoroState,
+) -> *mut c_void {
+    // SAFETY: these are the constructor's own live arguments, and the actor is
+    // fresh.
+    unsafe {
+        let token = build_native(state, meeting_dispatch, keep_nothing, |actor| {
+            if BUILDS.fetch_add(1, Ordering::AcqRel) > 0 {
+                meet();
+                actor::hew_actor_send(actor, FAIL + 1, ptr::null_mut(), 0);
+            }
+        });
+        let token = token.expect("nothing cancels this build");
+        finish_construction(owner, token, result, state)
+    }
+}
+
+/// A child's turn crashes, and its supervisor restarts it after a delay. The
+/// test stops a thread at each step between the message that fails and the
+/// replacement's first turn.
+#[test]
+fn a_crash_is_work_at_every_step_to_the_replacements_first_turn() {
+    let gate = reset();
+    let child = HewNativeChildSpec {
+        spawn: Some(spawn_self_starting),
+        ..delayed_child(RESTART_PERMANENT)
+    };
+    with_idle_tree(&[child], |sup| {
+        let meets = |step: &str| {
+            gate.wait();
+            assert!(goes_on(), "{step}");
+            gate.wait();
+        };
+        let passes = |point: Point| {
+            order::wait_held(point);
+            assert!(goes_on(), "{point:?}");
+            order::release(point);
+        };
+        let child = first_child(sup);
+        let id = usize::try_from(child.actor_id()).unwrap();
+        // SAFETY: the test keeps the tree live.
+        let (token, book) = unsafe { ((*sup).local_pid_id.as_usize(), &(*sup).book) };
+        for (point, who) in [
+            (Point::TurnCrashed, id),
+            (Point::ActorEnd, id),
+            (Point::DelayArming, token),
+            (Point::TurnOver, id),
+            (Point::RestartDecided, token),
+            (Point::Constructing, sup as usize),
+            (Point::Replaced, sup as usize),
+        ] {
+            order::hold(point, who);
+        }
+        let pin = crate::lifetime::live_actors::pin_incarnation(child).expect("a live child");
+        // SAFETY: the pin keeps the child live.
+        unsafe { actor::hew_actor_send(pin.as_ptr(), FAIL, ptr::null_mut(), 0) };
+        drop(pin);
+        meets("its turn");
+        passes(Point::TurnCrashed);
+        passes(Point::ActorEnd);
+        passes(Point::DelayArming);
+        passes(Point::TurnOver);
+        wait_until(|| book.tree.has_armed() && nothing_moves());
+        assert!(goes_on(), "its delay");
+        let at = sup as usize;
+        let timer = std::thread::spawn(move || {
+            // SAFETY: as above.
+            unsafe { super::test_tree::end_delays(at as *mut HewSupervisor) };
+        });
+        passes(Point::RestartDecided);
+        passes(Point::Constructing);
+        meets("its replacement's init");
+        passes(Point::Replaced);
+        meets("its replacement's first turn");
+        timer.join().unwrap();
+    });
+}
+
 /// An actor without a supervisor crashed, and its observers have yet to hear.
 #[test]
 fn an_unsupervised_crash_is_work_until_it_is_published() {
@@ -584,6 +686,64 @@ fn an_unsupervised_crash_is_work_until_it_is_published() {
         order::wait_held(Point::ActorEnd);
         assert!(goes_on());
         order::release(Point::ActorEnd);
+    });
+}
+
+/// Runs `test` with an actor without a supervisor that meets the test in its
+/// one turn, for `message`, and with the actor's id.
+fn with_actor_in_its_turn(message: i32, test: impl FnOnce(&Barrier, *mut HewActor, usize)) {
+    let gate = reset();
+    with_idle_tree(&[], |_| {
+        // SAFETY: the fresh actor is live until the test lets it end.
+        unsafe {
+            let actor = actor::hew_actor_spawn(ptr::null_mut(), 0, Some(meeting_dispatch));
+            make_native(actor);
+            let id = usize::try_from((*actor).id).unwrap();
+            actor::hew_actor_send(actor, message, ptr::null_mut(), 0);
+            gate.wait();
+            test(&gate, actor, id);
+        }
+    });
+}
+
+/// An actor crashed and has cleanup to run, which goes back to the scheduler.
+/// The look reads the actor's turn before that and its end after it.
+#[test]
+fn a_crash_is_work_while_its_cleanup_is_queued() {
+    with_actor_in_its_turn(FAIL, |gate, actor, id| {
+        // SAFETY: the actor lives until its cleanup ends, which waits for this
+        // owner.
+        let actor = unsafe { &*actor };
+        let cleanup = &actor.native.as_ref().unwrap().cleanup;
+        assert!(cleanup.register());
+        order::hold(Point::TurnCrashed, id);
+        order::hold(Point::TurnSought, id);
+        order::hold(Point::CleanupQueueing, id);
+        gate.wait();
+        order::wait_held(Point::TurnCrashed);
+        let look = std::thread::spawn(crate::program_end::foreground_work_remains);
+        order::wait_held(Point::TurnSought);
+        order::release(Point::TurnCrashed);
+        order::wait_held(Point::CleanupQueueing);
+        order::release(Point::TurnSought);
+        assert!(look.join().unwrap(), "its end is yet to be published");
+        cleanup.retire_without_release();
+        order::release(Point::CleanupQueueing);
+    });
+}
+
+/// An actor that was asked to stop in its last turn is idle for a moment before
+/// its worker sees the request.
+#[test]
+fn a_stop_is_work_before_the_worker_sees_it() {
+    with_actor_in_its_turn(FAIL + 1, |gate, actor, id| {
+        order::hold(Point::TurnSettled, id);
+        // SAFETY: the actor is in its turn.
+        unsafe { actor::hew_actor_stop(actor) };
+        gate.wait();
+        order::wait_held(Point::TurnSettled);
+        assert!(crate::program_end::foreground_work_remains());
+        order::release(Point::TurnSettled);
     });
 }
 

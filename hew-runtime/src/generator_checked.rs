@@ -4,7 +4,6 @@
 //! edges own cancellation and drain; synchronous release is legal only after
 //! that drain (or before the lazy body has ever been invoked).
 
-use crate::actor_native::lend_scopes_to_turn;
 use crate::actor_native::wait_graph::{Alternatives, Waiter};
 use crate::callable::HewCallableValue;
 use crate::cont::{hew_cont_destroy, hew_cont_done, hew_cont_resume};
@@ -23,7 +22,6 @@ use hew_cabi::value::HewValueLayout;
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
 /// Notifications retain this relay, never a generator or LLVM frame address.
@@ -120,8 +118,6 @@ pub struct HewCheckedGenerator {
     registered: Option<Waiter>,
     /// The reader deadline installed on the last poll of this generator.
     polled_deadline: crate::request_deadline::RequestDeadline,
-    /// The task scopes its body has open.
-    open_scopes: AtomicUsize,
     /// The part of the body's poll suppression that its last reader lent it.
     lent_suppression: u32,
     _code: [crate::code_owner::CodeRoot; 4],
@@ -242,7 +238,6 @@ pub unsafe extern "C" fn hew_checked_generator_new(
         parked: None,
         registered: None,
         polled_deadline: crate::request_deadline::RequestDeadline::default(),
-        open_scopes: AtomicUsize::new(0),
         lent_suppression: 0,
     }))
 }
@@ -473,7 +468,6 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
             // None must suppress fallback to the consumer's actor on a refused
             // transfer, while scheduling and tracing still follow that consumer.
             value_owner: &raw const generator.value_owner,
-            generator_scopes: &raw const generator.open_scopes,
             prev_context: previous,
             ..HewExecutionContext::default()
         };
@@ -497,30 +491,26 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
             );
         }
         if let Some(callable) = generator.callable.take() {
-            generator.frame = lend_scopes_to_turn(&generator.open_scopes, || {
-                // SAFETY: the compiler's once adapter owns environment cleanup on
-                // every terminal path; output/state remain live until frame release.
-                through.call(|| unsafe {
-                    ((*callable.descriptor)
-                        .invoke_once
-                        .unwrap_or_else(|| std::process::abort()))(
-                        callable.environment,
-                        ptr::null(),
-                        generator.output,
-                        (&raw mut generator.producer_fault).cast(),
-                        generator.state.cast(),
-                    )
-                })
+            // SAFETY: the compiler's once adapter owns environment cleanup on
+            // every terminal path; output/state remain live until frame release.
+            generator.frame = through.call(|| unsafe {
+                ((*callable.descriptor)
+                    .invoke_once
+                    .unwrap_or_else(|| std::process::abort()))(
+                    callable.environment,
+                    ptr::null(),
+                    generator.output,
+                    (&raw mut generator.producer_fault).cast(),
+                    generator.state.cast(),
+                )
             });
         } else {
             // SAFETY: Pending/Yielded frames must remain suspended and live.
             if generator.frame.is_null() || unsafe { hew_cont_done(generator.frame) } {
                 std::process::abort();
             }
-            lend_scopes_to_turn(&generator.open_scopes, || {
-                // SAFETY: readiness and unique ownership authorize this resume.
-                through.call(|| unsafe { hew_cont_resume(generator.frame) });
-            });
+            // SAFETY: readiness and unique ownership authorize this resume.
+            through.call(|| unsafe { hew_cont_resume(generator.frame) });
         }
         let _installed = set_current_context(previous);
         let alone = collecting.is_none();

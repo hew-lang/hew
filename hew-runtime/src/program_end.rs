@@ -1674,8 +1674,13 @@ fn write_stall_report() {
     } else {
         actors_verb(work.len(), "waits", "wait")
     };
+    let clock = if crate::driver::a_timer_cannot_come_due() {
+        "; time does not pass in a generator"
+    } else {
+        ""
+    };
     write_report(
-        &format!("program cannot finish: {waiting} on work that cannot arrive"),
+        &format!("program cannot finish: {waiting} on work that cannot arrive{clock}"),
         main,
         &work,
     );

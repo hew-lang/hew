@@ -1,0 +1,17 @@
+[[case]]
+id = "generator-main-sleeps"
+intent = "A generator whose main sleeps fails at once, and the report says that time does not pass in a generator."
+source = "cases/generator-main-sleeps.hew"
+suites = ["acceptance"]
+timeout_seconds = 10
+
+engines = ["driver", "wasi"]
+deterministic = "schedule=fifo,seed=0"
+
+[case.env]
+HEW_GENERATE_POLICY = "x"
+
+[case.expected]
+stdout = "before\n"
+exit = 1
+reports = "hew: program cannot finish: main waits on work that cannot arrive; time does not pass in a generator\nhew:   main: suspended\n"

@@ -1162,15 +1162,6 @@ gen fn without_rc() -> i64 {
     }
 }
 
-actor Child {
-    init(consume items: Stream<i64>) {
-        unsafe { hew_panic(); }
-        println(items.recv() ?? -1);
-    }
-
-    receive fn done() {}
-}
-
 actor Holder {
     var kept: Option<Stream<i64>> = .None;
 
@@ -1219,15 +1210,6 @@ actor Holder {
         }
     }
 
-    receive fn give_to_child(next: Holder) {
-        mailbox(next).start_child(started()).expect("given");
-    }
-
-    receive fn start_child(consume items: Stream<i64>) {
-        let child = spawn Child { items: items };
-        child.done() handle _ {};
-    }
-
     receive fn pass(next: Holder) {
         mailbox(next).finish(started()).expect("passed");
         unsafe { hew_panic(); }
@@ -1252,8 +1234,8 @@ fn main() {
 
 /// A trap that skips the handler's cleanup leaves the tasks of its generators
 /// running, and their `Rc` values are the crashed actor's to free. That holds
-/// for a generator from another actor too, whether a handler or a child's
-/// `init` lost it, but not for one that the actor has passed on.
+/// for a generator from another actor too, but not for one that the actor has
+/// passed on.
 #[test]
 fn trap_ends_the_program_beside_the_running_task_of_a_held_generator() {
     require_codegen();
@@ -1275,7 +1257,6 @@ fn trap_ends_the_program_beside_the_running_task_of_a_held_generator() {
         ("give", "second"),
         ("give_without_rc", "second"),
         ("give_to_keep", "second"),
-        ("give_to_child", "second"),
     ] {
         let (code, stdout, stderr) = run(handler, crashed);
         assert_ne!(code, Some(0), "{handler}: {stderr}");

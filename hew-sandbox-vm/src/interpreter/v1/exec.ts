@@ -1470,6 +1470,11 @@ class ExecutorV1 {
     const { returned, failed } = context;
     context.turn = turn;
     context.returned = (value, released) => {
+      // A generator in a reply leaves the turn with its tasks. They may still
+      // ask this actor, which is free to answer.
+      const layout = context.reply ? this.managed.layoutOf(value) : undefined;
+      if (layout)
+        this.adoptManaged({ value, type: layout.id }, { identity: 0n });
       this.turns.end(turn);
       returned(value, released);
     };

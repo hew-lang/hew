@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-held-stop-finishes-beside-a-spent-role"
+intent = "A restart that a stop waits for finishes although a child without a restart left crashes meanwhile."
+source = "cases/supervisor-held-stop-finishes-beside-a-spent-role.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "worker starts\nsibling starts\nlast starts\nworker: Crashed(Fault)\nsibling starts\nlast starts\napp: Stopped\n"
+exit = 1

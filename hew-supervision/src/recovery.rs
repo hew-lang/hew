@@ -291,11 +291,7 @@ impl Forest {
 
     /// The restart already granted that takes `role` before it builds.
     pub(super) fn taker(&self, node: NodeId, role: RoleIx) -> Option<RecoveryId> {
-        if self.nodes[&node]
-            .failing
-            .get(&role)
-            .is_some_and(|failing| failing.beyond)
-        {
+        if self.is_ruled_out(node, role) {
             return None;
         }
         self.takers(node, role)

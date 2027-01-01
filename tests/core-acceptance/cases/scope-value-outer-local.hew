@@ -1,0 +1,95 @@
+// A `scope` block or a `handle` block can give a local of the enclosing code as
+// its value. The code after the block still has that local, as after `if`.
+
+type Cart {
+    items: Vec<string>;
+}
+
+fn fails(fail: bool) -> Vec<string> {
+    if fail {
+        panic("failed");
+    }
+    ["fresh"]
+}
+
+fn handled(fail: bool) -> string {
+    let kept = ["a", "b"];
+    let got = scope {
+        fails(fail)
+    } handle failure { kept };
+    f"{got:?} {kept:?}"
+}
+
+fn plain() -> string {
+    var kept = ["a", "b"];
+    var got = scope {
+        kept
+    };
+    got.push("c");
+    kept.push("d");
+    f"{got:?} {kept:?}"
+}
+
+fn late() -> string {
+    let text = "text".repeat(2);
+    let got = scope within 1ms {
+        sleep(10s);
+        "slept"
+    } handle failure { text };
+    got + "/" + text
+}
+
+fn own() -> string {
+    let got = scope {
+        let inner = ["inner"];
+        inner
+    } handle failure {
+        let other = ["other"];
+        other
+    };
+    f"{got:?}"
+}
+
+fn nested(fail: bool) -> i64 {
+    let cart = Cart { items: ["x"] };
+    var total = 0;
+    for _ in 0..3 {
+        let got = scope {
+            let inner = scope {
+                cart
+            };
+            let _ = fails(fail);
+            inner
+        } handle failure {
+            scope {
+                cart
+            }
+        };
+        total = total + got.items.len() + cart.items.len();
+    }
+    total
+}
+
+actor Keeper {
+    var kept: Vec<string> = ["state"];
+
+    receive fn read(fail: bool) -> string {
+        let got = scope {
+            fails(fail)
+        } handle failure { kept };
+        kept.push("more");
+        f"{got:?} {kept:?}"
+    }
+}
+
+fn main() {
+    println(handled(false));
+    println(handled(true));
+    println(plain());
+    println(late());
+    println(own());
+    println(f"{nested(false)} {nested(true)}");
+    let keeper = spawn Keeper;
+    println(keeper.read(false).expect("read"));
+    println(keeper.read(true).expect("read"));
+}

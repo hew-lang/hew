@@ -3303,13 +3303,11 @@ impl PublishTally {
 }
 
 fn load_publish_keypair() -> Result<signing::KeyPair, publish::PublishError> {
-    signing::load_keypair(&signing::default_key_dir()).map_err(|error| {
-        publish::PublishError::Auth(match error {
-            signing::SignError::NoKey => {
-                "no signing key found\nRun `hew pkg key generate` to create one.".to_string()
-            }
-            error => error.to_string(),
-        })
+    signing::load_keypair(&signing::default_key_dir()).map_err(|error| match error {
+        signing::SignError::NoKey => publish::PublishError::Auth(
+            "no signing key found\nRun `hew pkg key generate` to create one.".to_string(),
+        ),
+        error => publish::PublishError::Key(error),
     })
 }
 

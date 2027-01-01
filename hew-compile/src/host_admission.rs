@@ -656,7 +656,7 @@ fn callee_env(
         .get(span)
         .into_iter()
         .flatten()
-        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+        .map(|ty| output.instantiate_type(ty, &substitutions))
         .collect();
     bind_type_context(output, &CallableNode::Declaration(callee), &args, &mut env);
     env
@@ -876,7 +876,7 @@ fn iteration_calls(
         let trait_args = call
             .trait_args
             .iter()
-            .map(|arg| arg.substitute_type_params_parallel(substitutions))
+            .map(|arg| output.instantiate_type(arg, substitutions))
             .collect::<Vec<_>>();
         match call.target {
             CallTarget::ImplMethod(method) => {
@@ -912,9 +912,7 @@ fn iteration_calls(
             .zip(args.iter().cloned())
             .collect();
         calls.push((method, args));
-        signature
-            .return_type
-            .substitute_type_params_parallel(&bindings)
+        output.instantiate_type(&signature.return_type, &bindings)
     } else {
         iterable.clone()
     };
@@ -959,7 +957,7 @@ fn actual_type(output: &TypeCheckOutput, value: &ResolvedValue) -> Option<Ty> {
         ),
         _ => return None,
     };
-    Some(ty.substitute_type_params_parallel(&captures.types.iter().cloned().collect()))
+    Some(output.instantiate_type(ty, &captures.types.iter().cloned().collect()))
 }
 
 fn trait_method_arguments(
@@ -979,14 +977,14 @@ fn trait_method_arguments(
             hew_types::MethodCallRewrite::BinderStaticCall(call) => call.trait_args.as_slice(),
             _ => &[],
         })
-        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+        .map(|ty| output.instantiate_type(ty, &substitutions))
         .collect();
     let method_args = output
         .call_type_args
         .get(site)
         .into_iter()
         .flatten()
-        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+        .map(|ty| output.instantiate_type(ty, &substitutions))
         .collect();
     (trait_args, method_args)
 }
@@ -1038,7 +1036,7 @@ fn selected_dynamic_call(
     let trait_args: Vec<_> = slot
         .trait_args
         .iter()
-        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+        .map(|ty| output.instantiate_type(ty, &substitutions))
         .collect();
     let receiver = ResolvedTy::from_ty(&actual_type(output, receiver)?).ok()?;
     selected_trait_call(
@@ -2219,22 +2217,21 @@ impl MadeFunctions {
     }
 }
 
-/// The resources that the reached bodies handle. A generic body can release a
-/// value whose type isn't known there, and that may close any of them.
+/// The resources in the types that the reached bodies handle. A body can
+/// release a value whose type isn't known there, and that may close any of
+/// them.
 #[derive(Default)]
 struct HandledResources {
     closes: Vec<Visit>,
-    seen: HashSet<(DefId, Vec<Ty>, Option<DefId>)>,
+    seen: HashSet<(CallableNode, Vec<Ty>, Option<DefId>)>,
     /// The boundaries that release a value of an unknown type.
     released: HashSet<Option<DefId>>,
 }
 
 impl HandledResources {
     fn add(&mut self, close: Visit, queue: &mut VecDeque<Visit>) {
-        let (CallableNode::Declaration(id), _, args, _, _, boundary) = &close else {
-            return;
-        };
-        if !self.seen.insert((*id, args.clone(), *boundary)) {
+        let (body, _, args, _, _, boundary) = &close;
+        if !self.seen.insert((body.clone(), args.clone(), *boundary)) {
             return;
         }
         if self.released.contains(boundary) {
@@ -2536,6 +2533,7 @@ fn check_profile(
         let mut context_cost = 0;
         let mut grown = GrownInstances::default();
         let mut resources = HandledResources::default();
+        let mut handled_resources = HashSet::new();
         let mut handled_types: HashMap<Option<DefId>, HashSet<ResolvedTy>> = HashMap::new();
         while let Some((
             caller,
@@ -2702,7 +2700,7 @@ fn check_profile(
                     if output.suspension_effects.call_owners.get(span) != Some(&caller) {
                         continue;
                     }
-                    let ty = ty.substitute_type_params_parallel(&substitutions);
+                    let ty = output.instantiate_type(ty, &substitutions);
                     if unbound_parameter(&ty, &substitutions) {
                         continue;
                     }
@@ -2755,7 +2753,7 @@ fn check_profile(
                     if output.suspension_effects.call_owners.get(span) != Some(&caller) {
                         continue;
                     }
-                    let ty = ty.substitute_type_params_parallel(&substitutions);
+                    let ty = output.instantiate_type(ty, &substitutions);
                     if unbound_parameter(&ty, &substitutions) {
                         continue;
                     }
@@ -2840,7 +2838,7 @@ fn check_profile(
                     }
                 }
                 for (span, ty, capability) in value_demands {
-                    let ty = ty.substitute_type_params_parallel(&substitutions);
+                    let ty = output.instantiate_type(&ty, &substitutions);
                     if unbound_parameter(&ty, &substitutions) {
                         continue;
                     }
@@ -2917,34 +2915,40 @@ fn check_profile(
                     .filter_map(|span| Some((Some(span), output.expr_types.get(span)?)))
                     .chain(declared.into_iter().map(|ty| (None, ty)));
                 for (span, ty) in handled {
-                    let ty = ty
-                        .substitute_type_params_parallel(&substitutions)
+                    let ty = output
+                        .instantiate_type(ty, &substitutions)
                         .materialize_literal_defaults();
-                    if let Some(close) = declared_close(output, &ty) {
-                        let args = output
-                            .owned_release_targets(
-                                &value_facts,
-                                &ty,
-                                &HashMap::new(),
-                                &IndirectCallCandidates::unknown(),
-                            )
-                            .into_iter()
-                            .find_map(|target| match target {
-                                CleanupTarget::Body { type_args, .. } => Some(type_args),
-                                _ => None,
-                            })
-                            .unwrap_or_default();
-                        resources.add(
-                            (
-                                CallableNode::Declaration(close),
-                                user_site.clone(),
-                                args,
-                                CandidateEnv::new(),
-                                ancestors.clone(),
-                                boundary,
-                            ),
-                            &mut queue,
-                        );
+                    if handled_resources.insert((ty.clone(), boundary)) {
+                        for release in output.owned_release_targets(
+                            &value_facts,
+                            &ty,
+                            &HashMap::new(),
+                            &IndirectCallCandidates::unknown(),
+                        ) {
+                            let (body, args) = match release {
+                                CleanupTarget::Body {
+                                    body, type_args, ..
+                                } => (body, type_args),
+                                CleanupTarget::Unknown(ty) => match declared_close(output, &ty) {
+                                    Some(close) => (CallableNode::Declaration(close), Vec::new()),
+                                    None => continue,
+                                },
+                                CleanupTarget::Callable { .. } | CleanupTarget::Suspends => {
+                                    continue
+                                }
+                            };
+                            resources.add(
+                                (
+                                    body,
+                                    user_site.clone(),
+                                    args,
+                                    CandidateEnv::new(),
+                                    ancestors.clone(),
+                                    boundary,
+                                ),
+                                &mut queue,
+                            );
+                        }
                     }
                     let bodies = type_bodies.handle(
                         ResolvedTy::from_ty(&ty).ok(),
@@ -3215,6 +3219,10 @@ fn check_profile(
                                                     );
                                                 }
                                             }
+                                        } else {
+                                            // What an unknown function captured
+                                            // is one of the handled resources.
+                                            resources.release_any(boundary, &mut queue);
                                         }
                                     }
                                 }
@@ -3435,7 +3443,7 @@ fn check_profile(
                         .get(&call.span)
                         .into_iter()
                         .flatten()
-                        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+                        .map(|ty| output.instantiate_type(ty, &substitutions))
                         .collect();
                     if checking
                         && values.as_ref().is_none_or(|values| {
@@ -3542,7 +3550,7 @@ fn check_profile(
                         .get(&call.span)
                         .into_iter()
                         .flatten()
-                        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+                        .map(|ty| output.instantiate_type(ty, &substitutions))
                         .collect();
                     let next_args = if output.defs.kind(next) == DeclarationKind::Actor {
                         output
@@ -3551,7 +3559,7 @@ fn check_profile(
                             .and_then(Ty::actor_handle_identity)
                             .map_or(next_args, |(_, args)| {
                                 args.iter()
-                                    .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+                                    .map(|ty| output.instantiate_type(ty, &substitutions))
                                     .collect()
                             })
                     } else if matches!(&caller, CallableNode::Declaration(id) if output.defs.kind(*id) == DeclarationKind::Actor)
@@ -3616,7 +3624,7 @@ fn check_profile(
                     let concrete = receiver_param
                         .and_then(|parameter| substitutions.get(parameter))
                         .or_else(|| output.suspension_effects.receivers.get(&call.span))
-                        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+                        .map(|ty| output.instantiate_type(ty, &substitutions))
                         .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
                         .filter(|ty| !ty.to_ty().has_type_parameters());
                     let receivers = concrete.map_or_else(
@@ -4660,6 +4668,7 @@ fn main() {
         "operator returning a stored function",
         "close in a close",
         "default method",
+        "capture of a stored function",
     ];
 
     /// The implicit calls `attribute` admits in one program, each kind under
@@ -4895,6 +4904,21 @@ fn main() {
             "associated type replaced",
             "MADE fn go<W: Make>(w: W) { var a = w.made(); a = w.made(); }",
             "go(S { n: 1 });",
+        ),
+        (
+            "associated type passed on",
+            "MADE fn take<T>(consume _v: T) {} fn go<W: Make>(w: W) { take(w.made()); }",
+            "go(S { n: 1 });",
+        ),
+        (
+            "item of a borrowed iterator",
+            "RELEASED type A { n: i64; } impl Iterator for A { type Item = R<i64>; fn next(var self) -> Option<R<i64>> { .None } } fn take<I: Iterator>(var i: I) { let _a = i.next(); }",
+            "take(A { n: 1 });",
+        ),
+        (
+            "capture of a stored function",
+            "RELEASED",
+            "let n = R { v: 1 }; let fs: Vec<fn() -> i64> = [move || n.v]; let _ = fs.len();",
         ),
         (
             "iterator item",

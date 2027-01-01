@@ -967,6 +967,9 @@ trait CleanupModel {
     fn reports_projections(&self) -> bool {
         false
     }
+    fn instance(&self, ty: &Ty, substitutions: &HashMap<ParamHead, Ty>) -> Ty {
+        ty.substitute_type_params_parallel(substitutions)
+    }
 }
 
 impl CleanupModel for Checker {
@@ -1051,6 +1054,9 @@ impl CleanupModel for OutputCleanup<'_> {
     fn reports_projections(&self) -> bool {
         true
     }
+    fn instance(&self, ty: &Ty, substitutions: &HashMap<ParamHead, Ty>) -> Ty {
+        self.instantiate_type(ty, substitutions)
+    }
     fn close(&self, ty: &Ty) -> Option<(crate::DefId, Vec<Ty>)> {
         let receiver = crate::ResolvedTy::from_ty(ty).ok()?;
         let nominal = match ty {
@@ -1112,6 +1118,14 @@ fn cleanup_class_is_trivial(
 }
 
 impl super::TypeCheckOutput {
+    /// `ty` under `substitutions`, with each associated type that they decide
+    /// resolved.
+    #[must_use]
+    pub fn instantiate_type(&self, ty: &Ty, substitutions: &HashMap<ParamHead, Ty>) -> Ty {
+        self.associated_type_schemas
+            .instantiate_stored(ty, substitutions)
+    }
+
     #[must_use]
     pub fn release_targets(
         &self,
@@ -1180,9 +1194,8 @@ fn cleanup_targets(
     let mut effects = Vec::new();
     // `close` is selected by a resolved type, and the value of a literal may
     // still have an open one here.
-    let ty = value
-        .ty
-        .substitute_type_params_parallel(substitutions)
+    let ty = model
+        .instance(&value.ty, substitutions)
         .materialize_literal_defaults();
     let mut pending = vec![CleanupPlace {
         ty,

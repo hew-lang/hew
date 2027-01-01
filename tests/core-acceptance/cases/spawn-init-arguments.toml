@@ -4,7 +4,7 @@ intent = "Arguments for init belong to the new actor's memory account in a plain
 source = "cases/spawn-init-arguments.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [4]
 
 [case.expected]

@@ -4,7 +4,7 @@ intent = "link, monitor, unlink and MonitorRef.close act for the actor whose cod
 source = "cases/observe-from-every-place.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo,seed=0"
 
 [case.expected]

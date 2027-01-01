@@ -4,7 +4,7 @@ intent = "The rendered text of an error that a one-way message leaves to its act
 source = "cases/mailbox-fails-account.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

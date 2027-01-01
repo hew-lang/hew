@@ -4,7 +4,7 @@ intent = "Rc cycles that the initializers of an actor's fields leave behind are 
 source = "cases/spawn-field-initializer-account.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

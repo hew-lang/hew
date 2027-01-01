@@ -55,6 +55,7 @@ const INPUTS_LAYOUT: HewValueLayout = HewValueLayout {
     size: size_of::<Inputs>(),
     align: align_of::<Inputs>(),
     ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+    release_flags: 0,
     clone_fn: None,
     drop_fn: None,
     release_start: None,

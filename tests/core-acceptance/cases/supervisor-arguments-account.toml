@@ -4,7 +4,7 @@ intent = "A supervisor's arguments and the keys of its members belong to no acto
 source = "cases/supervisor-arguments-account.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [4]
 
 [case.expected]

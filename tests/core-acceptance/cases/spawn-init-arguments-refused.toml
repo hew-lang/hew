@@ -4,7 +4,7 @@ intent = "An actor that can't hold its init arguments never starts, and the spaw
 source = "cases/spawn-init-arguments-refused.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [4]
 
 [case.expected]

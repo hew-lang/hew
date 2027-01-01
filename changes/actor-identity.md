@@ -30,3 +30,6 @@
   an element is left out of the result, and so does an `Rc` cycle made by the
   initializer of a field, an error that a one-way message leaves to its actor,
   and the partial text of a list or map whose element panics in its `Display`.
+- An actor with `#[max_heap]` can call methods that consume a trait object, also
+  in a `select` arm, as in `s from value.finish() => s`. The object's box stayed
+  in its account, and the program could end in a later allocation.

@@ -243,7 +243,6 @@ fn join_fields(fields: Vec<string>) -> string {
     result
 }
 
-
 // ── Module-level functions ────────────────────────────────────────────
 /// Initialize logging at the default INFO level.
 pub fn setup() {

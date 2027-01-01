@@ -1625,6 +1625,14 @@ mod tests {
         static CRASHES_EARLY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
+    thread_local! {
+        /// What happens while the next leaf's `init` runs.
+        static DURING_INIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+        static LAST_LEAF: std::cell::Cell<Option<Arc<crate::actor_native::NativeActorCompletion>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
     unsafe extern "C-unwind" fn start_leaf(
         owner: HewLocalPidId,
         _config: *const c_void,
@@ -1633,10 +1641,14 @@ mod tests {
         state: *mut HewCoroState,
     ) -> *mut c_void {
         local_handles::hew_actor_handle_release(owner);
+        if let Some(during) = DURING_INIT.take() {
+            during();
+        }
         // SAFETY: the invocation keeps its output and state live; the empty
         // actor owns no state.
         unsafe {
             let actor = spawn_leaf_actor();
+            LAST_LEAF.set(Some((*actor).native_completion().expect("an end").clone()));
             result.write(local_handles::hew_actor_handle_retain(
                 (*actor).local_pid_id,
             ));
@@ -1657,7 +1669,7 @@ mod tests {
             unbounded: 0,
             member_max: 0,
             name: ptr::null(),
-            stop_ns: 0,
+            stop_ns: -1,
             startup_rank: 0,
             dispatch: None,
             backoff_initial_ns: 0,
@@ -1881,6 +1893,63 @@ mod tests {
         stop_tree(root);
         crate::exit_status::reset_process_exit_status();
         WORKER.set(ptr::null());
+    }
+
+    /// A stop that is decided while a rebuild runs a child's `init` reaches the
+    /// rebuild only afterwards. The child's `init` has returned by then, so it
+    /// stops with its hook.
+    #[test]
+    fn a_child_whose_init_finishes_as_its_tree_stops_is_stopped_not_terminated() {
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        SUBTREES.set(0);
+        CRASHES_EARLY.set(0);
+        crate::exit_status::reset_process_exit_status();
+        let root = spawn_tree(3, &permanent_role(ROLE_KIND_SUPERVISOR, start_subtree))
+            .expect("the root starts");
+        let (tree, node) = {
+            let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+            // SAFETY: the pin keeps the root live.
+            let book = unsafe { &(*pin.supervisor()).book };
+            (Arc::clone(&book.tree), book.node)
+        };
+        let decided = std::rc::Rc::new(std::cell::Cell::new(None));
+        let orders = std::rc::Rc::clone(&decided);
+        DURING_INIT.set(Some(Box::new(move || {
+            orders.set(Some(tree.apply(Event::RequestNode {
+                node,
+                request: crate::supervision::Request::Stop,
+            })));
+        })));
+        // A permanent leaf that stops fails without a crash, which no stop
+        // waits for. The subtree has no budget for it, so the root rebuilds it.
+        {
+            let subtree = live_subtree(root).expect("the root adopted its subtree");
+            let pin = local_handles::pin_current_supervisor(subtree).expect("a live subtree");
+            // SAFETY: the pin keeps the subtree live.
+            let leaf = unsafe { (*pin.supervisor()).roster.lock_or_recover().children[0] };
+            // The subtree gives up in this call, and its teardown waits for pins.
+            drop(pin);
+            // SAFETY: no turn has run since the roster held the leaf.
+            unsafe { actor::begin_end(leaf, crate::actor_native::EndCause::Stop) };
+        }
+        run_ready();
+        let rebuilt = (SUBTREES.get(), LAST_LEAF.take().expect("a rebuilt leaf"));
+        decided
+            .take()
+            .expect("the stop was decided during the rebuild")
+            .carry_out();
+        run_ready();
+        stop_tree(root);
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+        assert_eq!(rebuilt.0, 2, "the subtree was rebuilt once");
+        assert_eq!(
+            rebuilt.1.cause(),
+            Some(crate::actor_native::EndCause::Stop),
+            "the rebuilt leaf keeps its stop hook"
+        );
     }
 
     /// Crash the incarnation in actor role `index` of `root`. No turn runs.

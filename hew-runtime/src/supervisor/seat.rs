@@ -234,7 +234,7 @@ impl Seat {
     ) -> Orders {
         roster.vacate(self.slot, self.token);
         // The supervisor still waits until this end has been published.
-        roster.retire(completion);
+        roster.retire(self.token, completion);
         if !self.slot.nested && end.end == crate::internal::types::ActorEndReason::Crashed {
             if let Some(spec) = roster
                 .child_specs
@@ -411,7 +411,7 @@ pub(super) fn install(
                 .map_or(std::ptr::null_mut(), live_actors::ActorPin::as_ptr);
         }
     } else {
-        roster.retire(&completion);
+        roster.retire(token, &completion);
     }
     if crashed_first && seat.fault.set(FaultRecord::NONE).is_ok() {
         // Counted by the thread that found no seat; the role still crashed.

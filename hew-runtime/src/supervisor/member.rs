@@ -382,7 +382,7 @@ impl HewMemberStart {
         let bound = {
             let mut roster = sup.roster.lock_or_recover();
             if let Some(end) = pin.actor().native_completion() {
-                roster.retire(end);
+                roster.retire(token, end);
             }
             roster.declarations[self.declaration].spec.stop_ns
         };

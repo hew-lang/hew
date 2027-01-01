@@ -255,9 +255,9 @@ threads-required = "num-test-threads"
 slow-timeout = { period = "120s", terminate-after = 6 }
 
 [[profile.ci.overrides]]
-# FreeBSD x86_64 runs on an emulated machine. These tests visit every state of
-# small supervision trees in pure, unoptimized code: half a minute on Linux.
-platform = 'cfg(all(target_os = "freebsd", target_arch = "x86_64"))'
+# These tests visit every state of small supervision trees in unoptimized code:
+# two minutes on a usual CI runner, and several times that on a slow or emulated
+# one.
 filter = "test(/^supervision::explore::every_ordering/)"
 slow-timeout = { period = "300s", terminate-after = 3 }
 

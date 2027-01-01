@@ -637,7 +637,7 @@ impl crate::wake::scheduled::ReadyWork for ReverseLinkSetup {
             let operation = state.as_mut().expect("queued reverse setup owns its state");
             let outcome = operation.prepared.pending.outcome.lock_or_recover().take();
             // SAFETY: the state mutex serializes the unique timer operation.
-            let expired = unsafe { crate::coro_sleep::hew_coro_sleep_status(operation.timer) } != 0;
+            let expired = unsafe { crate::coro_sleep::timer_status(operation.timer) } != 0;
             if outcome.is_none() && !expired {
                 None
             } else {
@@ -1493,8 +1493,7 @@ pub(crate) fn poll_imported_observation(operation: &mut HewNativeActorObservatio
     };
     let outcome = pending.outcome.lock_or_recover().take();
     // SAFETY: this operation owns its timer until drop.
-    let expired =
-        unsafe { crate::coro_sleep::hew_coro_sleep_status(operation.transport.timer) } != 0;
+    let expired = unsafe { crate::coro_sleep::timer_status(operation.transport.timer) } != 0;
     if outcome.is_none() && !expired {
         return false;
     }

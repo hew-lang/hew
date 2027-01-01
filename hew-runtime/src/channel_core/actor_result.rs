@@ -200,7 +200,7 @@ impl WaitDeadline {
             }
         });
         // SAFETY: this observation retains its timer until drop.
-        unsafe { crate::coro_sleep::hew_coro_sleep_status(&raw const **timer) != 0 }
+        unsafe { crate::coro_sleep::timer_status(&raw const **timer) != 0 }
     }
 }
 

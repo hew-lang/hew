@@ -367,7 +367,7 @@ impl HewRemoteCall {
             return false;
         }
         // SAFETY: this operation uniquely owns its timer.
-        let timer_status = unsafe { crate::coro_sleep::hew_coro_sleep_status(self.timer) };
+        let timer_status = unsafe { crate::coro_sleep::timer_status(self.timer) };
         if !self.deadline.expired() && timer_status == 0 {
             return false;
         }
@@ -606,11 +606,8 @@ pub unsafe extern "C" fn hew_remote_call_poll(operation: *mut HewRemoteCall) -> 
     let Some(operation) = (unsafe { operation.as_mut() }) else {
         return 0;
     };
-    if operation.ready() {
-        0
-    } else {
-        -1
-    }
+    let status = if operation.ready() { 0 } else { -1 };
+    crate::program_end::wait_status(status, -1)
 }
 
 /// Take a ready call's outcome. Zero decodes the reply into `output`, which

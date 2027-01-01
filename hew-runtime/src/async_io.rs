@@ -673,6 +673,16 @@ impl HewAsyncIo {
 /// `operation` must be null or a live creator-owned operation reference.
 #[no_mangle]
 pub unsafe extern "C" fn hew_async_io_status(operation: *const HewAsyncIo) -> i32 {
+    // SAFETY: forwarded from the caller.
+    let status = unsafe { request_status(operation) };
+    crate::program_end::wait_status(status, AsyncIoStatus::Pending as i32)
+}
+
+/// The status of a request that is part of another operation or a cleanup.
+///
+/// # Safety
+/// As [`hew_async_io_status`].
+pub(crate) unsafe fn request_status(operation: *const HewAsyncIo) -> i32 {
     if operation.is_null() {
         return AsyncIoStatus::Error as i32;
     }

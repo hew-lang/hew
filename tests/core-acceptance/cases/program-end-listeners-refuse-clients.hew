@@ -16,6 +16,8 @@ fn refuses(port: i64) -> bool {
         match net.connect(f"127.0.0.1:{port}") {
             .Ok(conn) => conn.close(),
             .Err(.ConnectionRefused(_)) => return true,
+            // The listener closed while this client was connecting.
+            .Err(.Closed(_)) => {}
             .Err(error) => panic(f"connect failed: {error}"),
         }
         sleep(10ms);

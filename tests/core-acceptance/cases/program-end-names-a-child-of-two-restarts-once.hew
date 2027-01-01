@@ -13,6 +13,10 @@ actor Count {
         n += 1;
         n
     }
+
+    receive fn seen() -> i64 {
+        n
+    }
 }
 
 actor Worker {
@@ -42,6 +46,8 @@ fn main() {
     let count = spawn Count;
     let app = spawn App { count: count };
     terminate(app.helper);
-    sleep(30ms);
+    while count.seen().expect("the count answers") < 2 {
+        sleep(1ms);
+    }
     terminate(app.first);
 }

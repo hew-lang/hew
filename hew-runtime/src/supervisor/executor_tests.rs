@@ -565,8 +565,10 @@ fn a_crash_is_work_until_its_supervisor_rules() {
 }
 
 const FAIL: i32 = 1;
+const WATCH: i32 = 3;
 
-/// Meets the test in every turn, and crashes in the one for [`FAIL`].
+/// Meets the test in every turn. It crashes in the one for [`FAIL`], and waits
+/// for the shutdown in the one for [`WATCH`].
 unsafe extern "C-unwind" fn meeting_dispatch(
     _context: *mut crate::execution_context::HewExecutionContext,
     _state: *mut c_void,
@@ -575,6 +577,14 @@ unsafe extern "C-unwind" fn meeting_dispatch(
     _size: usize,
     _borrow_mode: i32,
 ) -> *mut c_void {
+    if message == WATCH {
+        let observer = crate::program_end::observe_close(|| {});
+        crate::turn_wait::mark_waiting(Some(crate::turn_poll::test_wait_signal()));
+        meet();
+        crate::turn_wait::mark_waiting(None);
+        drop(observer);
+        return ptr::null_mut();
+    }
     meet();
     if message == FAIL {
         actor::hew_panic();
@@ -809,6 +819,23 @@ fn a_stop_is_work_before_the_worker_sees_it() {
         order::wait_held(Point::TurnSettled);
         assert!(crate::program_end::foreground_work_remains());
         order::release(Point::TurnSettled);
+    });
+}
+
+/// A turn that only waits for the shutdown holds no program. Once its actor is
+/// terminated it is about to unwind, and the actor's end is still to come.
+#[test]
+fn a_turn_that_waits_for_the_shutdown_is_work_once_it_is_cut() {
+    with_actor_in_its_turn(WATCH, |gate, actor, _| {
+        let holds = crate::program_end::foreground_work_remains;
+        assert!(!holds());
+        // SAFETY: the actor is in its turn.
+        unsafe { actor::hew_actor_stop(actor) };
+        assert!(!holds(), "a stop lets the turn finish");
+        // SAFETY: as above.
+        unsafe { actor::hew_actor_terminate(actor) };
+        assert!(holds());
+        gate.wait();
     });
 }
 

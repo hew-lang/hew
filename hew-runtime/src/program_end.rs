@@ -2474,8 +2474,15 @@ fn queued_messages(actor: &crate::actor::HewActor) -> i64 {
     unsafe { mailbox.as_ref() }.map_or(0, |mailbox| mailbox.count.load(Ordering::Acquire))
 }
 
+/// Whether what `actor`'s waiting turn waits for holds the program. A turn that
+/// only waits for the shutdown does not, unless the actor was told to end at
+/// once: that wakes the turn whatever it waits for, and its end is yet to come.
 pub(crate) fn suspended_turn_holds_work(actor: &crate::actor::HewActor) -> bool {
-    if observer_only_turn(actor) {
+    let cut = actor
+        .native_completion()
+        .and_then(|completion| completion.cause())
+        .is_some_and(|cause| cause.end() == crate::internal::types::ActorEndReason::Terminated);
+    if !cut && observer_only_turn(actor) {
         return false;
     }
     if !actor.checked_invocation.load(Ordering::Acquire).is_null() {

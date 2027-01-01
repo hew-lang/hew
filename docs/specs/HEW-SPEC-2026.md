@@ -8027,10 +8027,42 @@ of a nested one, is held until that restart settles: the replacements start,
 the crash counts as recovered, and the stop then takes every child within its
 own bound (§5.5). A member start that a replacement's `init` waits on does not
 keep the restart from settling, because the held stop answers it `Stopping`
-(§5.1). A restart waiting out a backoff delay does not hold it. `terminate` is never held: it cuts the restart, the
-replacements that have not started never run, and the crash stays
-unrecovered. A replacement that a stop overtakes when no crash holds the stop,
-such as one that answers a requested end, stops like its siblings: once its
+(§5.1). A restart waiting out a backoff delay does not hold it.
+
+A held stop waits only for the crashes it met. A child that fails while the
+stop is held, at any depth below that supervisor, gets no restart of its own.
+Neither does a replacement that fails in its `init` when its restart answers
+none of those crashes. The child comes back only if a restart still under way
+takes it along: that of its group, or the replacement of a supervisor above it.
+That restart then recovers the crash, whatever the child's own hook answered:
+an `Escalate` that comes after the stop makes no supervisor give up.
+Otherwise the child stays down until the held stop applies. Its crash is then
+unrecovered, so the run exits 1, and the report on stderr says that a stop was
+requested before it crashed. The crash of a `temporary` child, whatever its hook
+answers, or one that its hook answers with `GiveUp`, is ruled as the program
+declared, as when the supervisor is already stopping.
+
+Which of these happens does not depend on whether the child's crash hook
+answers before or after the restarts it could join. Meanwhile its role reads as
+returning if something already under way is to bring it back: a restart that
+takes it, one that waits out a delay included, or the crash or requested end of
+a sibling, or of a child beside a supervisor above it, that is yet to be
+answered. Otherwise it reads as gone. It can then still return, but only
+through something that happens later, such as a supervisor beside or above it
+that gives up, or a replacement that fails in its `init` and has its group
+restarted again. If the stop applies first, the role is gone. A supervisor
+whose children crash again and again still stops.
+
+A restart that answers no crash does not hold the stop, such as that of a
+`permanent` child that was asked to end before the stop. Once the stop is
+requested, a child that is asked to end gets no restart of its own either, and
+comes back only if a restart under way takes it along. Its end is no failure,
+so it leaves the exit status alone.
+
+`terminate` is never held: it cuts the restart, the replacements that have not
+started never run, and the crash stays unrecovered. A replacement that a stop
+overtakes when no crash holds the stop, such as one that answers a requested
+end, stops like its siblings: once its
 `init` has finished, its stop hook runs unless a `terminate`, or a cut that
 ends the program's wait, leaves it out. An `init` that the cancellation finds
 still running, even in its last statement, is cancelled, and that child has no
@@ -8264,8 +8296,9 @@ fn main() {
   `rest_for_one`. A nested supervisor's role waits for every crash and restart
   below it to settle, because each can still replace that supervisor (§5.5).
   An `#[on(crash)]` hook must therefore not wait, itself or through another
-  actor, for `restarted` on its own role or on a supervisor above it: that wait
-  cannot end before the hook does.
+  actor, for `restarted` on its own role, on a supervisor above it, or on a role
+  that the same restart takes: that restart starts nothing before every child it
+  takes has ended, so the wait cannot end before the hook does.
   A crash the caller has already observed — its own completion
   call returned `Err` — is pending by then, so
   `let _ = child.fail(); restarted(sup.child);` waits for the ruling, and

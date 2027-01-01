@@ -7,6 +7,6 @@ timeout_seconds = 20
 engines = ["driver", "wasi"]
 
 [case.expected]
-stdout = "main done\nconsumer stop begins\nidle stop\nsupervised stop\n"
+stdout = "main done\nsupervised stop\nconsumer stop begins\nidle stop\n"
 exit = 1
-reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   Consumer#4 handler drain: waiting on a stream\n"
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   Consumer#5 handler drain: waiting on a stream\n"

@@ -12,6 +12,8 @@ pub(super) struct Fault {
     pub(super) role: RoleIx,
     /// The incarnation that crashed; none for one that never finished `init`.
     pub(super) occupant: Option<Occupant>,
+    /// It crashed while a stop waited, which brings no restart of its own.
+    pub(super) late: bool,
     /// The restart answering it; none until its supervisor rules.
     pub(super) owner: Option<RecoveryId>,
 }
@@ -19,7 +21,7 @@ pub(super) struct Fault {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct Faults {
     all: BTreeMap<FaultId, Fault>,
-    /// Those no restart answers yet, by their role.
+    /// Those a restart can still be opened for, by their role.
     unruled: BTreeSet<(NodeId, RoleIx, FaultId)>,
     owned: BTreeSet<(RecoveryId, FaultId)>,
     crashed: BTreeSet<(Occupant, FaultId)>,
@@ -55,16 +57,18 @@ impl Faults {
         })
     }
 
-    pub(super) fn has_crashed(&self, occupant: Occupant) -> bool {
+    /// The crash of `occupant` that is yet to settle.
+    pub(super) fn of(&self, occupant: Occupant) -> Option<&Fault> {
         let ids = (occupant, FIRST)..=(occupant, LAST);
-        self.crashed.range(ids).next().is_some()
+        let (_, fault) = self.crashed.range(ids).next()?;
+        self.all.get(fault)
     }
 
     pub(super) fn insert(&mut self, id: FaultId, fault: Fault) {
         self.remove(id);
         match fault.owner {
             Some(owner) => self.owned.insert((owner, id)),
-            None => self.unruled.insert((fault.node, fault.role, id)),
+            None => !fault.late && self.unruled.insert((fault.node, fault.role, id)),
         };
         if let Some(occupant) = fault.occupant {
             self.crashed.insert((occupant, id));
@@ -82,6 +86,19 @@ impl Faults {
             self.crashed.remove(&(occupant, id));
         }
         Some(fault)
+    }
+
+    /// No restart answers `id` any more.
+    pub(super) fn release(&mut self, id: FaultId) {
+        if let Some(fault) = self.remove(id) {
+            self.insert(
+                id,
+                Fault {
+                    owner: None,
+                    ..fault
+                },
+            );
+        }
     }
 
     /// `recovery` answers `id` from here on, for `role` of `node`.

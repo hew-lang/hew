@@ -177,6 +177,16 @@ struct Build {
     cancelled: bool,
 }
 
+/// When a crash came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum When {
+    /// In an `init`, which ends the restart or the construction it is part of.
+    Init,
+    /// While a stop waited.
+    Late,
+    Before,
+}
+
 /// What the run has seen, for the checks.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Raised {
@@ -186,6 +196,7 @@ struct Raised {
     undisturbed: bool,
     /// Its supervisor had started every child.
     started: bool,
+    when: When,
     outcome: Option<Outcome>,
 }
 
@@ -204,7 +215,7 @@ struct World {
     /// Roles that read as gone, and how many supervisors above were ending.
     /// That is final, except that the end of a supervisor whose own role
     /// returns brings all of its roles back.
-    gone: BTreeSet<(NodeId, RoleIx, usize)>,
+    gone: BTreeMap<(NodeId, RoleIx, usize), Option<[usize; 4]>>,
     built: BTreeMap<(NodeId, RoleIx), u64>,
     asked_roles: BTreeSet<(NodeId, RoleIx, Request)>,
     asked_nodes: BTreeSet<(NodeId, Request)>,
@@ -282,7 +293,7 @@ impl World {
             next: 0,
             left: case.budget.clone(),
             raised: BTreeMap::new(),
-            gone: BTreeSet::new(),
+            gone: BTreeMap::new(),
             built: BTreeMap::new(),
             asked_roles: BTreeSet::new(),
             asked_nodes: BTreeSet::new(),
@@ -545,8 +556,27 @@ impl World {
                     self.failing.extend(self.sups[&node].parent);
                 }
             }
-            Command::Spent { .. } | Command::Restarting { .. } | Command::Exhausted { .. } => {}
+            Command::Restarting { node, role } => self.check_restarting(node, role),
+            Command::Declined { fault } => {
+                assert!(
+                    self.raised[&fault].when != When::Before,
+                    "declines a crash that came before the stop"
+                );
+            }
+            Command::Spent { .. } | Command::Exhausted { .. } => {}
         }
+    }
+
+    /// No restart is charged for a crash that came after a stop.
+    fn check_restarting(&self, node: NodeId, role: RoleIx) {
+        let open = self.raised.values();
+        let mut open = open
+            .filter(|raised| raised.outcome.is_none() && raised.path[0] == (node, role))
+            .peekable();
+        assert!(
+            open.peek().is_none() || open.any(|raised| raised.when != When::Late),
+            "restarts {role:?} for a crash that came after the stop"
+        );
     }
 
     /// An incarnation of `role` is asked to end. True when a request had been
@@ -696,6 +726,7 @@ impl World {
             Outcome::Recovered => {
                 assert!(
                     raised.answer != Some(Answer::Escalate)
+                        || raised.when == When::Late
                         || self.forest.outermost_ending(node).is_some()
                         || !self.forest.nodes.contains_key(&node),
                     "an escalated crash was restarted by its own supervisor"
@@ -734,6 +765,10 @@ impl World {
 
     fn check_step(&mut self) {
         let forest = &self.forest;
+        let answered = |raised: &&Raised| raised.when != When::Late;
+        let answered = self.raised.values().filter(answered).count();
+        let escalating = |raised: &&Raised| raised.answer == Some(Answer::Escalate);
+        let hooks = self.raised.values().filter(escalating).count();
         for (node, state) in &forest.nodes {
             let ending = forest
                 .upward(*node)
@@ -763,15 +798,49 @@ impl World {
             for (role, _) in state.roles.walk() {
                 let role = &role;
                 let ruling = forest.ruling(*node, *role);
+                // One that failed late can still come back, but only through
+                // something new: a supervisor gives up, a crash hook escalates,
+                // or another child fails or is asked to end, and the stop
+                // doesn't cover it.
+                let late = forest
+                    .path((*node, *role))
+                    .any(|(at, role)| forest.is_late(at, role));
+                let at = (*node, *role, ending);
+                let asked = self.asked_roles.len();
+                let since = [self.gave_up.len(), hooks, answered, asked];
                 if ruling == Ruling::Gone {
-                    self.gone.insert((*node, *role, ending));
-                } else {
+                    let before = late.then_some(since);
+                    self.gone.insert(at, before);
+                } else if let Some(before) = self.gone.remove(&at) {
                     assert!(
-                        !self.gone.contains(&(*node, *role, ending)),
+                        before.is_some_and(|before| before != since),
                         "a role that was gone reads {ruling:?}"
                     );
                 }
             }
+        }
+        for (node, _) in forest.nodes.iter().filter(|(_, state)| state.held) {
+            let met = self.raised.values().any(|raised| {
+                raised.outcome.is_none()
+                    && raised.when != When::Late
+                    && raised.path.iter().any(|(at, _)| at == node)
+            });
+            assert!(met, "a stop waits for no crash that it met");
+        }
+        for (node, state) in &forest.nodes {
+            // A restart that takes a supervisor above answers for it as well.
+            let replaced = |at: NodeId| {
+                let parent = forest.nodes[&at].parent;
+                parent.is_some_and(|(above, role)| forest.is_taken(above, role))
+            };
+            assert!(
+                state.late.is_empty()
+                    || forest.holds_stop(*node)
+                    || forest
+                        .upward(*node)
+                        .any(|at| forest.is_orphaned(at) || replaced(at)),
+                "a role stays down though no stop waits"
+            );
         }
         for fault in forest.faults.walk().map(|(_, fault)| fault) {
             assert!(
@@ -998,6 +1067,13 @@ impl World {
                 && self.asked_roles.is_empty()
                 && self.owed.is_empty(),
             started: self.sups[&node].building.is_none(),
+            when: if in_init {
+                When::Init
+            } else if self.forest.holds_stop(node) {
+                When::Late
+            } else {
+                When::Before
+            },
             outcome: None,
         };
         self.raised.insert(fault, raised);

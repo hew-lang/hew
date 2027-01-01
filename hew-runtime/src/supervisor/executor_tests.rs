@@ -774,7 +774,15 @@ fn a_restart_that_becomes_a_turn_is_not_overlooked() {
         let book = unsafe { &(*sup).book };
         wait_until(|| book.tree.has_armed() && nothing_moves());
         order::hold(Point::WorkSought, 0);
-        let look = std::thread::spawn(crate::shutdown::work_remains);
+        // A look ends early while an idle worker looks for a turn to run.
+        let before = order::arrivals(Point::WorkSought, 0);
+        let look = std::thread::spawn(move || loop {
+            let found = crate::shutdown::work_remains();
+            if order::arrivals(Point::WorkSought, 0) != before {
+                return found;
+            }
+            std::thread::yield_now();
+        });
         order::wait_held(Point::WorkSought);
         let at = sup as usize;
         let timer = std::thread::spawn(move || {

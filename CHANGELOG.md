@@ -9,6 +9,17 @@
 
 ### Changed (breaking)
 
+- `quic.new_client()` checks the server's certificate against the bundled
+  public authorities. `quic.new_client_with_ca(pem)` trusts a private authority,
+  and the new `quic.new_insecure_client()` accepts any server. See
+  [BREAKING.md](BREAKING.md#behaviour-changes).
+- `hew pkg install` refuses packages without a publisher and a registry
+  signature unless you pass `--allow-unsigned`, and packages take compiler flags
+  from a known list. See [BREAKING.md](BREAKING.md#behaviour-changes).
+- Password costs and template nesting have limits, the HTTP client
+  no longer follows a redirect from HTTPS to HTTP, and log messages stay apart
+  from their fields. See
+  [BREAKING.md](BREAKING.md#behaviour-changes).
 - `std.crypto.sign` signs with ML-DSA-65 and Ed25519 together (RFC 10073) by
   default, and such a signature is valid only when both parts are. Its key and
   verification functions have changed. See
@@ -59,6 +70,10 @@
 
 ### Fixed
 
+- Setting a key again on a template context replaces its value, `mime` reads file
+  extensions in any case, `std.encoding.csv` takes time in proportion to its
+  input, and closing a QUIC endpoint no longer waits for its peers.
+- `hew fmt` replaces a file in one step, so an interrupted run leaves it whole.
 - A generator that waits at a `yield` follows the cancellation of whoever reads
   it next. One first read inside a `scope within` failed with a deadline fault
   at every read after that scope's time had run out, also outside the scope.
@@ -317,6 +332,17 @@
 
 ### Security
 
+- `hew pkg` checks publisher keys, registry keys and archives more strictly,
+  downloads over HTTPS only from an HTTPS registry, bounds what it unpacks, and
+  keeps key and token files private to their owner.
+- `hew doc` shows raw HTML in Markdown as text, without its comments and with
+  `<br>` as a line break, and leaves out script links.
+- The profiler's HTTP server (`HEW_PPROF`) answers only local requests, and
+  `hew live` checks who sends it a reload.
+- Standard library and host limits: HTTP responses are refused by their declared
+  size, stalled WebSocket clients no longer hold up others, `@hew-lang/wasm-host`
+  bounds its file system and output, and encoding a document longer than `bytes`
+  can hold fails instead of ending the process.
 - `hew pkg` checks packages from the official registry against a registry key
   that Hew carries. It downloads packages cached by an earlier version again,
   so run `hew pkg install` online once before you build offline.

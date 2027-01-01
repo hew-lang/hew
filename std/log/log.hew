@@ -61,6 +61,8 @@
 //! {"ts":1234567890.123,"level":"INFO","msg":"server starting","port":"8080"}
 //! ```
 
+import std.encoding.utf8;
+
 // ── Level constants ───────────────────────────────────────────────────
 /// Error-level severity (highest priority).
 pub const ERROR: i64 = 0;
@@ -129,12 +131,40 @@ pub fn logger_format(lg: Logger) -> i64 {
 }
 
 // ── Field builders ────────────────────────────────────────────────────
+/// Sanitize a field key so whitespace, `=`, quotes, and control characters
+/// cannot break the `key=value` log wire format or inject extra fields.
+fn sanitize_key(key: string) -> string {
+    let data = key.to_bytes();
+    let n = data.len();
+    var needs_sanitize = false;
+    for i in 0..n {
+        let b = data[i];
+        if b <= 32 || b == 34 || b == 61 || b == 127 {
+            needs_sanitize = true;
+            break;
+        }
+    }
+    if !needs_sanitize {
+        return key;
+    }
+    var out = bytes.new();
+    for i in 0..n {
+        let b = data[i];
+        if b <= 32 || b == 34 || b == 61 || b == 127 {
+            out.push(95); // '_'
+        } else {
+            out.push(b);
+        }
+    }
+    utf8.decode_lossy(out)
+}
+
 /// Build a `key=value` field from two strings.
 ///
 /// Values that contain spaces, double-quotes, backslashes, or newlines are
 /// automatically quoted so they roundtrip correctly through the log wire
 /// format.  `field("user", "John Doe")` produces `user="John Doe"` on
-/// the wire and renders as `user=John Doe` in TEXT output.
+/// the wire and in TEXT output, and `John Doe` in JSON output.
 ///
 /// # Example
 ///
@@ -150,7 +180,7 @@ pub fn field(key: string, val: string) -> string {
     let encoded = unsafe {
         hew_log_encode_field_value(val)
     };
-    key + "=" + encoded
+    sanitize_key(key) + "=" + encoded
 }
 
 /// Build a `key=N` field from a string key and an i64 value.
@@ -165,7 +195,7 @@ pub fn field(key: string, val: string) -> string {
 /// }
 /// ```
 pub fn field_int(key: string, val: i64) -> string {
-    key + "=" + f"{val}"
+    sanitize_key(key) + "=" + f"{val}"
 }
 
 /// Build a `key=X` field from a string key and an f64 value.
@@ -180,7 +210,7 @@ pub fn field_int(key: string, val: i64) -> string {
 /// }
 /// ```
 pub fn field_float(key: string, val: f64) -> string {
-    key + "=" + f"{val}"
+    sanitize_key(key) + "=" + f"{val}"
 }
 
 /// Build a `key=true` or `key=false` field.
@@ -195,10 +225,10 @@ pub fn field_float(key: string, val: f64) -> string {
 /// }
 /// ```
 pub fn field_bool(key: string, val: bool) -> string {
-    key + "=" + f"{val}"
+    sanitize_key(key) + "=" + f"{val}"
 }
 
-// ── Internal: assemble message + fields into one string ──────────────
+// ── Internal: join fields with spaces ──────────────
 fn join_fields(fields: Vec<string>) -> string {
     var result = "";
     let n = fields.len();
@@ -211,11 +241,6 @@ fn join_fields(fields: Vec<string>) -> string {
         }
     }
     result
-}
-
-fn compose(msg: string, fields: Vec<string>) -> string {
-    let n = fields.len();
-    if n == 0 { msg } else { msg + " " + join_fields(fields) }
 }
 
 // ── Module-level functions ────────────────────────────────────────────
@@ -282,7 +307,7 @@ pub fn get_format() -> i64 {
 /// Log a message at error level with no structured fields.
 pub fn error(msg: string) {
     unsafe {
-        hew_log_emit(0, msg)
+        hew_log_emit(0, msg, "")
     };
 }
 
@@ -298,31 +323,29 @@ pub fn error(msg: string) {
 /// }
 /// ```
 pub fn error_with(msg: string, fields: Vec<string>) {
-    let full = compose(msg, fields);
     unsafe {
-        hew_log_emit(0, full)
+        hew_log_emit(0, msg, join_fields(fields))
     };
 }
 
 /// Log a message at warn level with no structured fields.
 pub fn warn(msg: string) {
     unsafe {
-        hew_log_emit(1, msg)
+        hew_log_emit(1, msg, "")
     };
 }
 
 /// Log a message at warn level with structured key-value fields.
 pub fn warn_with(msg: string, fields: Vec<string>) {
-    let full = compose(msg, fields);
     unsafe {
-        hew_log_emit(1, full)
+        hew_log_emit(1, msg, join_fields(fields))
     };
 }
 
 /// Log a message at info level with no structured fields.
 pub fn info(msg: string) {
     unsafe {
-        hew_log_emit(2, msg)
+        hew_log_emit(2, msg, "")
     };
 }
 
@@ -338,39 +361,36 @@ pub fn info(msg: string) {
 /// }
 /// ```
 pub fn info_with(msg: string, fields: Vec<string>) {
-    let full = compose(msg, fields);
     unsafe {
-        hew_log_emit(2, full)
+        hew_log_emit(2, msg, join_fields(fields))
     };
 }
 
 /// Log a message at debug level with no structured fields.
 pub fn debug(msg: string) {
     unsafe {
-        hew_log_emit(3, msg)
+        hew_log_emit(3, msg, "")
     };
 }
 
 /// Log a message at debug level with structured key-value fields.
 pub fn debug_with(msg: string, fields: Vec<string>) {
-    let full = compose(msg, fields);
     unsafe {
-        hew_log_emit(3, full)
+        hew_log_emit(3, msg, join_fields(fields))
     };
 }
 
 /// Log a message at trace level with no structured fields.
 pub fn trace(msg: string) {
     unsafe {
-        hew_log_emit(4, msg)
+        hew_log_emit(4, msg, "")
     };
 }
 
 /// Log a message at trace level with structured key-value fields.
 pub fn trace_with(msg: string, fields: Vec<string>) {
-    let full = compose(msg, fields);
     unsafe {
-        hew_log_emit(4, full)
+        hew_log_emit(4, msg, join_fields(fields))
     };
 }
 
@@ -381,17 +401,15 @@ pub fn trace_with(msg: string, fields: Vec<string>) {
 // different levels or formats.
 /// Emit an error-level message through a Logger with structured fields.
 pub fn logger_error(lg: Logger, msg: string, fields: Vec<string>) {
-    let full = compose(msg, fields);
     unsafe {
-        hew_log_emit_ex(0, lg.level as i32, lg.format as i32, full)
+        hew_log_emit_ex(0, lg.level as i32, lg.format as i32, msg, join_fields(fields))
     };
 }
 
 /// Emit a warn-level message through a Logger with structured fields.
 pub fn logger_warn(lg: Logger, msg: string, fields: Vec<string>) {
-    let full = compose(msg, fields);
     unsafe {
-        hew_log_emit_ex(1, lg.level as i32, lg.format as i32, full)
+        hew_log_emit_ex(1, lg.level as i32, lg.format as i32, msg, join_fields(fields))
     };
 }
 
@@ -408,32 +426,29 @@ pub fn logger_warn(lg: Logger, msg: string, fields: Vec<string>) {
 /// }
 /// ```
 pub fn logger_info(lg: Logger, msg: string, fields: Vec<string>) {
-    let full = compose(msg, fields);
     unsafe {
-        hew_log_emit_ex(2, lg.level as i32, lg.format as i32, full)
+        hew_log_emit_ex(2, lg.level as i32, lg.format as i32, msg, join_fields(fields))
     };
 }
 
 /// Emit a debug-level message through a Logger with structured fields.
 pub fn logger_debug(lg: Logger, msg: string, fields: Vec<string>) {
-    let full = compose(msg, fields);
     unsafe {
-        hew_log_emit_ex(3, lg.level as i32, lg.format as i32, full)
+        hew_log_emit_ex(3, lg.level as i32, lg.format as i32, msg, join_fields(fields))
     };
 }
 
 /// Emit a trace-level message through a Logger with structured fields.
 pub fn logger_trace(lg: Logger, msg: string, fields: Vec<string>) {
-    let full = compose(msg, fields);
     unsafe {
-        hew_log_emit_ex(4, lg.level as i32, lg.format as i32, full)
+        hew_log_emit_ex(4, lg.level as i32, lg.format as i32, msg, join_fields(fields))
     };
 }
 
 // ── FFI bindings (implementation detail) ──────────────────────────────
 extern "C" {
-    fn hew_log_emit(level: i32, msg: string);
-    fn hew_log_emit_ex(level: i32, min_level: i32, format: i32, msg: string);
+    fn hew_log_emit(level: i32, msg: string, fields: string);
+    fn hew_log_emit_ex(level: i32, min_level: i32, format: i32, msg: string, fields: string);
     fn hew_log_get_level() -> i32;
     fn hew_log_set_level(level: i32);
     fn hew_log_set_format(format: i32);

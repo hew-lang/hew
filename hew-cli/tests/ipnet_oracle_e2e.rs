@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ipnet::IpNet;
 
@@ -42,6 +42,12 @@ const IP_CASES: &[&str] = &[
     "192.168.0.1",
     "192.168.1.1",
     "192.169.1.1",
+    "100.63.255.255",
+    "100.64.0.1",
+    "192.0.0.8",
+    "192.0.1.0",
+    "198.17.255.255",
+    "198.19.0.1",
     "255.255.255.255",
     // IPv4 leading-zero and overflow rejections (RFC 6943 / core::net)
     "00.0.0.0",
@@ -65,6 +71,7 @@ const IP_CASES: &[&str] = &[
     "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
     "fc00::1",
     "fd00::1",
+    "fec0::1",
     "::2",
     "0:0:0:0:0:0:0:1",
     "1:2:3:4:5:6:7::",
@@ -76,6 +83,13 @@ const IP_CASES: &[&str] = &[
     "::ffff:255.255.255.255",
     "::ffff:c0a8:0101",
     "::192.0.2.128",
+    "::127.0.0.1",
+    "64:ff9b::a00:1",
+    "64:ff9b::808:808",
+    "64:ff9b:1::a00:1",
+    "2002:a00:1::",
+    "2002:7f00:1::",
+    "2002:808:808::1",
     "1:2:3:4:5:6:1.2.3.4",
     "1:2:3:4:5::1.2.3.4",
     "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255",
@@ -241,13 +255,51 @@ fn deterministic_ip_and_cidr_cases() -> (Vec<String>, Vec<(String, String)>) {
     (ips, cidrs)
 }
 
+const PRIVATE_RANGES: &[&str] = &[
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    "100.64.0.0/10",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.0.0.0/24",
+    "192.168.0.0/16",
+    "198.18.0.0/15",
+    "::/128",
+    "64:ff9b:1::/48",
+    "fc00::/7",
+    "fe80::/10",
+    "fec0::/10",
+];
+
+fn embedded_v4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    let octets = v6.octets();
+    let at = |start: usize| {
+        Ipv4Addr::from(<[u8; 4]>::try_from(&octets[start..start + 4]).expect("four octets"))
+    };
+    let within = |range: &str| range.parse::<IpNet>().unwrap().contains(&IpAddr::V6(v6));
+    if within("2002::/16") {
+        return Some(at(2));
+    }
+    let carried = within("::ffff:0:0/96") || within("64:ff9b::/96") || within("::/96");
+    (carried && !v6.is_unspecified() && !v6.is_loopback()).then(|| at(12))
+}
+
 fn oracle_ip_line(input: &str) -> String {
     let parsed = input.parse::<IpAddr>().ok();
     let valid = parsed.is_some();
     let is_v4 = parsed.is_some_and(|addr| addr.is_ipv4());
     let is_v6 = parsed.is_some_and(|addr| addr.is_ipv6());
-    let loopback = parsed.is_some_and(|addr| addr.is_loopback());
-    let private = matches!(parsed, Some(IpAddr::V4(v4)) if v4.is_private());
+    // An IPv6 address that carries an IPv4 address is classified by it.
+    let classified = parsed.map(|addr| match addr {
+        IpAddr::V6(v6) => embedded_v4(v6).map_or(addr, IpAddr::V4),
+        IpAddr::V4(_) => addr,
+    });
+    let loopback = classified.is_some_and(|addr| addr.is_loopback());
+    let private = classified.is_some_and(|addr| {
+        PRIVATE_RANGES
+            .iter()
+            .any(|range| range.parse::<IpNet>().unwrap().contains(&addr))
+    });
     format!("IP|{valid}|{is_v4}|{is_v6}|{loopback}|{private}")
 }
 

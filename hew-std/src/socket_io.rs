@@ -213,8 +213,11 @@ impl CancellableTcp {
             let timeout = if self.cancellation.is_none() && deadline.is_none() {
                 -1
             } else {
+                // Clamp sub-millisecond positive remainders to 1 ms so WSAPoll
+                // does not busy-spin with a zero timeout until expiry.
                 i32::try_from(self.wait(deadline)?.as_millis())
                     .expect("cancellation interval fits i32 milliseconds")
+                    .max(1)
             };
             let mut poll = WSAPOLLFD {
                 fd: usize::try_from(self.socket.as_raw_socket())

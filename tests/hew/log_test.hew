@@ -260,3 +260,11 @@ fn test_debug_with_filtered_at_info_level_does_not_crash() {
     log.debug_with("should be filtered", fields);
     assert(true);
 }
+
+#[test]
+fn test_field_sanitizes_injection_characters_in_keys() {
+    assert(log.field("a=1 b\nc\rd", "val") == "a_1_b_c_d=val");
+    assert(log.field_int("bad key=1", 42) == "bad_key_1=42");
+    assert(log.field_float("a\tb", 1.5) == "a_b=1.5");
+    assert(log.field_bool("k\"x", true) == "k_x=true");
+}

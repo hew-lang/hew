@@ -44,7 +44,7 @@ fn main() {
 import std.net.quic;
 
 fn main() {
-    let ep = quic.new_client().expect("create client");
+    let ep = quic.new_insecure_client().expect("create client");
     let conn = ep.connect("127.0.0.1:4433", "localhost").expect("connect to server");
     let stream = conn.open_stream().expect("open stream");
     stream.send(b"hello quic").expect("send succeeds");
@@ -71,14 +71,17 @@ fn main() {
 | `QUICStreamObservation`     | Snapshot of stream state                            |
 | `QUICEvent`                 | An observed connection or stream state-change event |
 
-`new_client()` and `new_server()` are development helpers. For deployed systems,
-prefer the explicit TLS constructors shown in the API table below.
+`new_server()` makes a self-signed certificate, and `new_insecure_client()`
+accepts any certificate: use them together during development. For deployed
+systems, use `new_server_with_tls`, and `new_client()` or `new_client_with_ca`,
+which verify the server.
 
 ### Module Functions
 
 | Function                                            | Description                               |
 | --------------------------------------------------- | ----------------------------------------- |
-| `quic.new_client()`                                 | Create a development client endpoint      |
+| `quic.new_client()`                                 | Create a client that verifies the server  |
+| `quic.new_insecure_client()`                        | Create a client that accepts any server   |
 | `quic.new_client_with_ca(ca_pem)`                   | Create a client endpoint with trusted CAs |
 | `quic.new_server(addr)`                             | Bind a development server endpoint        |
 | `quic.new_server_with_tls(addr, cert_pem, key_pem)` | Bind a server endpoint with explicit TLS  |

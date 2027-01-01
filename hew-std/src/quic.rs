@@ -5,7 +5,7 @@
 //! designed to be called from compiled Hew programs via FFI.
 //!
 //! Use `hew_quic_new_client_with_ca` and `hew_quic_new_server_with_tls` for
-//! deployed systems. `hew_quic_new_client` and `hew_quic_new_server` are
+//! deployed systems. `hew_quic_new_insecure_client` and `hew_quic_new_server` are
 //! development helpers for localhost-style testing.
 use std::collections::VecDeque;
 use std::io;
@@ -255,6 +255,15 @@ fn insecure_client_config() -> Result<ClientConfig, BoxError> {
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(NoVerifier))
         .with_no_client_auth();
+    Ok(ClientConfig::new(Arc::new(
+        quinn::crypto::rustls::QuicClientConfig::try_from(crypto)?,
+    )))
+}
+
+/// Build a [`ClientConfig`] that verifies the server against the bundled roots.
+fn bundled_client_config() -> Result<ClientConfig, BoxError> {
+    let crypto = crate::tls::client_config(crate::tls::Trust::Bundled)
+        .map_err(|failure| BoxError::from(failure.message))?;
     Ok(ClientConfig::new(Arc::new(
         quinn::crypto::rustls::QuicClientConfig::try_from(crypto)?,
     )))
@@ -706,8 +715,36 @@ pub struct HewQuicEvent {
 
 // ── Endpoint constructors ─────────────────────────────────────────────────────
 
+/// Create a client endpoint that verifies the server's certificate against the
+/// bundled Mozilla roots.
 #[no_mangle]
 pub extern "C" fn hew_quic_new_client() -> *mut HewQuicEndpoint {
+    let client_config = match bundled_client_config() {
+        Ok(client_config) => client_config,
+        Err(err) => {
+            set_constructor_last_error_typed(
+                QUIC_ERR_KIND_PROTOCOL,
+                0,
+                format!("failed to configure client: {err}"),
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    match build_client_endpoint(client_config) {
+        Ok(endpoint) => {
+            clear_constructor_last_error();
+            endpoint
+        }
+        Err((kind, errno, err)) => {
+            set_constructor_last_error_typed(kind, errno, err);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Create a client endpoint that accepts any server certificate.
+#[no_mangle]
+pub extern "C" fn hew_quic_new_insecure_client() -> *mut HewQuicEndpoint {
     let client_config = match insecure_client_config() {
         Ok(client_config) => client_config,
         Err(err) => {
@@ -1048,10 +1085,30 @@ pub unsafe extern "C" fn hew_quic_endpoint_close(ep: *mut HewQuicEndpoint) {
     // SAFETY: `ep` is non-null and ownership is transferred back exactly once
     // on close.
     let endpoint = unsafe { Box::from_raw(ep) };
-    endpoint.rt.block_on(async {
+    // Flush CONNECTION_CLOSE frames briefly so peers observe orderly disconnect,
+    // while strictly bounding shutdown so unreachable peers cannot block teardown.
+    let _ = endpoint.rt.block_on(async {
         endpoint.endpoint.close(0u32.into(), b"closed");
-        endpoint.endpoint.wait_idle().await;
+        tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            endpoint.endpoint.wait_idle(),
+        )
+        .await
     });
+    let HewQuicEndpoint {
+        _admission: admission,
+        rt,
+        endpoint,
+        events,
+        observation,
+    } = *endpoint;
+    drop(endpoint);
+    drop(admission);
+    drop(events);
+    drop(observation);
+    if let Ok(rt) = Arc::try_unwrap(rt) {
+        rt.shutdown_background();
+    }
 }
 
 #[no_mangle]
@@ -2398,7 +2455,7 @@ mod tests {
 
     #[test]
     fn new_client_returns_non_null() {
-        let ep = hew_quic_new_client();
+        let ep = hew_quic_new_insecure_client();
         assert!(!ep.is_null(), "expected non-null endpoint for client");
         // SAFETY: ep was just created.
         unsafe { hew_quic_endpoint_close(ep) };
@@ -2701,7 +2758,7 @@ mod tests {
 
     #[test]
     fn endpoint_observation_tracks_connect_errors() {
-        let ep = hew_quic_new_client();
+        let ep = hew_quic_new_insecure_client();
         assert!(!ep.is_null(), "expected non-null endpoint for client");
 
         let bad_addr = ManagedString::new("not-an-address");
@@ -2815,8 +2872,63 @@ mod tests {
         let addr = ManagedString::new(":0");
         // SAFETY: `addr` owns a live managed string for this call.
         let server_ep_ptr = unsafe { hew_quic_new_server(addr.as_ptr()) };
-        let client_ep_ptr = hew_quic_new_client();
+        let client_ep_ptr = hew_quic_new_insecure_client();
         run_loopback(server_ep_ptr, client_ep_ptr);
+    }
+
+    #[test]
+    fn new_client_rejects_untrusted_self_signed_server() {
+        let addr = ManagedString::new("127.0.0.1:0");
+        // SAFETY: `addr` owns a live managed string for this call.
+        let server_ep_ptr = unsafe { hew_quic_new_server(addr.as_ptr()) };
+        let client_ep_ptr = hew_quic_new_client();
+        assert!(!server_ep_ptr.is_null() && !client_ep_ptr.is_null());
+
+        // SAFETY: server_ep_ptr is valid.
+        let server_port = unsafe { &*server_ep_ptr }
+            .endpoint
+            .local_addr()
+            .expect("server addr")
+            .port();
+        let server_ep_addr = server_ep_ptr as usize;
+        let server_thread = thread::spawn(move || {
+            let server_ep_ptr = server_ep_addr as *mut HewQuicEndpoint;
+            // Drive the server accept so the client receives the untrusted
+            // self-signed certificate during the TLS handshake.
+            // SAFETY: server_ep_ptr is valid and owned by this thread.
+            let conn_ptr = unsafe { hew_quic_endpoint_accept(server_ep_ptr) };
+            if !conn_ptr.is_null() {
+                // SAFETY: conn_ptr is non-null and returned by accept.
+                unsafe { hew_quic_conn_disconnect(conn_ptr) };
+            }
+            // SAFETY: server_ep_ptr is owned by this thread.
+            unsafe { hew_quic_endpoint_close(server_ep_ptr) };
+        });
+
+        let connect_addr = ManagedString::new(format!("127.0.0.1:{server_port}"));
+        let sn = ManagedString::new("localhost");
+        // SAFETY: client_ep_ptr, connect_addr, and sn are live.
+        let conn_ptr =
+            unsafe { hew_quic_endpoint_connect(client_ep_ptr, connect_addr.as_ptr(), sn.as_ptr()) };
+        assert!(
+            conn_ptr.is_null(),
+            "default quic.new_client() must reject an untrusted self-signed certificate"
+        );
+        // SAFETY: client_ep_ptr is live; error getter returns a managed string.
+        let error = unsafe { take_string(hew_quic_endpoint_last_error(client_ep_ptr)) };
+        assert!(
+            !error.is_empty(),
+            "rejected TLS handshake must record a diagnostic error"
+        );
+        assert_eq!(
+            hew_quic_last_error_kind(),
+            QUIC_ERR_KIND_PROTOCOL,
+            "untrusted cert must classify as protocol/TLS error, got error `{error}`"
+        );
+
+        // SAFETY: client_ep_ptr is valid.
+        unsafe { hew_quic_endpoint_close(client_ep_ptr) };
+        server_thread.join().expect("server thread must not panic");
     }
 
     /// `recv_timeout` returns -2 when the server accepts but never sends.
@@ -2830,7 +2942,7 @@ mod tests {
         let addr = ManagedString::new(":0");
         // SAFETY: `addr` owns a live managed string for this call.
         let server_ep_ptr = unsafe { hew_quic_new_server(addr.as_ptr()) };
-        let client_ep_ptr = hew_quic_new_client();
+        let client_ep_ptr = hew_quic_new_insecure_client();
         assert!(!server_ep_ptr.is_null() && !client_ep_ptr.is_null());
 
         // SAFETY: server_ep_ptr is valid.
@@ -2923,7 +3035,7 @@ mod tests {
         let addr = ManagedString::new(":0");
         // SAFETY: `addr` owns a live managed string for this call.
         let server_ep_ptr = unsafe { hew_quic_new_server(addr.as_ptr()) };
-        let client_ep_ptr = hew_quic_new_client();
+        let client_ep_ptr = hew_quic_new_insecure_client();
         assert!(!server_ep_ptr.is_null() && !client_ep_ptr.is_null());
 
         // SAFETY: server_ep_ptr is valid.
@@ -3009,7 +3121,7 @@ mod tests {
         let addr = ManagedString::new(":0");
         // SAFETY: `addr` owns a live managed string for this call.
         let server_ep_ptr = unsafe { hew_quic_new_server(addr.as_ptr()) };
-        let client_ep_ptr = hew_quic_new_client();
+        let client_ep_ptr = hew_quic_new_insecure_client();
         assert!(!server_ep_ptr.is_null() && !client_ep_ptr.is_null());
 
         // SAFETY: server_ep_ptr is valid.

@@ -256,6 +256,10 @@ impl Checker {
             );
         }
         self.record_direct_call_target(span, target.clone());
+        self.function_values.insert(
+            super::SpanKey::in_module(span, self.current_module_idx),
+            declaration,
+        );
         // A declaration with a checked body keeps its identity so calls through
         // the value inherit the body's effect; every other target has a static
         // contract and is already a plain function type.

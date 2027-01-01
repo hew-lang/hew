@@ -93,6 +93,21 @@ pub(super) fn hew_cli_executable() -> PathBuf {
     PathBuf::from(format!("hew{}", std::env::consts::EXE_SUFFIX))
 }
 
+pub(super) fn is_valid_test_selector(selector: &str) -> bool {
+    !selector.is_empty() && !selector.starts_with('-') && !selector.contains('\0')
+}
+
+pub(super) fn is_valid_test_seed(seed: &str) -> bool {
+    if seed.is_empty() || seed.starts_with('-') || seed.contains('\0') {
+        return false;
+    }
+    if let Some(hex) = seed.strip_prefix("0x").or_else(|| seed.strip_prefix("0X")) {
+        !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    } else {
+        seed.bytes().all(|b| b.is_ascii_digit())
+    }
+}
+
 pub(super) fn build_run_test_invocation(selector: &str) -> (PathBuf, Vec<String>) {
     (
         hew_cli_executable(),
@@ -199,18 +214,33 @@ impl HewLanguageServer {
         }
     }
 
+    async fn prepare_test_run_workspace(
+        &self,
+        test_name: &str,
+        seed: Option<&str>,
+    ) -> Option<PathBuf> {
+        let error_message = if !is_valid_test_selector(test_name) {
+            Some("Cannot run Hew test: invalid test selector.")
+        } else if seed.is_some_and(|s| !is_valid_test_seed(s)) {
+            Some("Cannot run Hew test: invalid test seed.")
+        } else if self.workspace_root().is_none() {
+            Some("Cannot run Hew test: no workspace root is available.")
+        } else {
+            None
+        };
+        if let Some(message) = error_message {
+            self.client.show_message(MessageType::ERROR, message).await;
+            return None;
+        }
+        self.workspace_root()
+    }
+
     pub(super) async fn run_test_command(
         &self,
         test_name: &str,
         seed: Option<&str>,
     ) -> Result<Option<Value>> {
-        let Some(workspace_root) = self.workspace_root() else {
-            self.client
-                .show_message(
-                    MessageType::ERROR,
-                    "Cannot run Hew test: no workspace root is available.",
-                )
-                .await;
+        let Some(workspace_root) = self.prepare_test_run_workspace(test_name, seed).await else {
             return Ok(None);
         };
 
@@ -303,5 +333,28 @@ impl HewLanguageServer {
                 Ok(None)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_selector_and_seed_validators_reject_flags_and_accept_valid_inputs() {
+        assert!(is_valid_test_selector("cart_test.hew::test_add"));
+        assert!(is_valid_test_selector("/abs/path/cart_test.hew"));
+        assert!(!is_valid_test_selector(""));
+        assert!(!is_valid_test_selector("--help"));
+        assert!(!is_valid_test_selector("-j"));
+        assert!(!is_valid_test_selector("foo\0bar"));
+
+        assert!(is_valid_test_seed("0"));
+        assert!(is_valid_test_seed("18446744073709551615"));
+        assert!(is_valid_test_seed("0xDEADBEEF"));
+        assert!(!is_valid_test_seed(""));
+        assert!(!is_valid_test_seed("--seed"));
+        assert!(!is_valid_test_seed("0x"));
+        assert!(!is_valid_test_seed("abc"));
     }
 }

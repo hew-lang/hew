@@ -1818,6 +1818,7 @@ impl Checker {
         // appear multiple times (lexical declaration order is the
         // run order — see HEW-SPEC-2026 §9.1.2).
         self.check_actor_methods(ad, &identity);
+        self.record_called_actor_members(ad);
 
         if has_parameters {
             self.current_type_param_bounds.pop();
@@ -1827,6 +1828,37 @@ impl Checker {
         self.current_actor_type = prev_actor_type;
         self.current_actor_fields = prev_actor_fields;
         self.actor_consumed_state = prev_consumed_state;
+    }
+
+    fn record_called_actor_members(&mut self, ad: &ActorDecl) {
+        let Some(owner) = self.named_item_declaration(ad.name) else {
+            return;
+        };
+        let runs_by_itself = |attributes: &[hew_parser::ast::Attribute]| {
+            attributes
+                .iter()
+                .any(|attribute| matches!(attribute.name.as_str(), "on" | "every" | "intercept"))
+        };
+        let handlers = ad.receive_fns.iter().map(|handler| {
+            (
+                handler.name.name,
+                crate::DeclarationKind::ActorReceive,
+                handler.attributes.as_slice(),
+            )
+        });
+        let methods = ad.methods.iter().map(|method| {
+            (
+                method.name.name,
+                crate::DeclarationKind::ActorMethod,
+                method.attributes.as_slice(),
+            )
+        });
+        for (name, kind, attributes) in handlers.chain(methods) {
+            if !runs_by_itself(attributes) {
+                self.called_actor_members
+                    .extend(self.defs.member_of_kind(owner, name, kind));
+            }
+        }
     }
 
     fn require_actor_callable_send(&mut self, ty: &Ty, span: &Span) {

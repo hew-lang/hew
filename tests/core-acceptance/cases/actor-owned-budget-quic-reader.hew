@@ -40,7 +40,7 @@ actor Reader {
 // only after a complete send, as the end of stream a draining reader waits for.
 actor Sender {
     receive fn pump(port: string, kib: i64, finish: bool) -> bool {
-        let client = quic.new_client().expect("client");
+        let client = quic.new_insecure_client().expect("client");
         let connection = client.connect(f"127.0.0.1:{port}", "localhost").expect("connect");
         let out = connection.open_stream().expect("open stream");
         var chunk = bytes.new();

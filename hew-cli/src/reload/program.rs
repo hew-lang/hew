@@ -435,14 +435,7 @@ impl<'a> Session<'a> {
             Failure::new(Kind::File, format!("cannot create temp dir: {error}"))
         })?;
         // The address of a socket holds about 100 bytes of path.
-        let sockets = if directory.path().as_os_str().len() > 80 {
-            let short = crate::run_temp::create_in(Path::new("/tmp"), "live");
-            Some(short.map_err(|error| {
-                Failure::new(Kind::File, format!("cannot create temp dir: {error}"))
-            })?)
-        } else {
-            None
-        };
+        let sockets = fallback_socket_dir(directory.path(), &std::env::temp_dir())?;
         let (sender, events) = mpsc::channel();
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -621,7 +614,11 @@ impl<'a> Session<'a> {
         let sockets = self.sockets.as_ref().unwrap_or(&self.directory);
         let socket = sockets.path().join(format!("c{}", self.builds));
         let listener = UnixListener::bind(&socket)
-            .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
+            .and_then(|listener| {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+                listener.set_nonblocking(true).map(|()| listener)
+            })
             .map_err(|error| {
                 Failure::new(
                     Kind::File,
@@ -969,6 +966,26 @@ fn seconds(started: Instant) -> String {
     format!("{:.2} s", started.elapsed().as_secs_f64())
 }
 
+fn fallback_socket_dir(
+    primary: &Path,
+    preferred_temp_dir: &Path,
+) -> Result<Option<crate::run_temp::RunTempDir>, Failure> {
+    if primary.as_os_str().len() <= 80 {
+        return Ok(None);
+    }
+    let tmp = Path::new("/tmp");
+    if preferred_temp_dir != tmp {
+        if let Ok(candidate) = crate::run_temp::create_in(preferred_temp_dir, "live") {
+            if candidate.path().as_os_str().len() <= 80 {
+                return Ok(Some(candidate));
+            }
+        }
+    }
+    crate::run_temp::create_in(tmp, "live")
+        .map(Some)
+        .map_err(|error| Failure::new(Kind::File, format!("cannot create temp dir: {error}")))
+}
+
 fn join(items: &[String]) -> String {
     join_with(items, "and")
 }
@@ -1025,5 +1042,31 @@ mod tests {
         let mut child =
             LiveChild::spawn(&mut std::process::Command::new("true")).expect("start program");
         accept(&listener, &mut child).expect("the program may end at any time");
+    }
+
+    #[test]
+    fn fallback_socket_dir_prefers_short_temp_dir_before_slash_tmp() {
+        let short_primary = Path::new("/tmp/hew-live-short");
+        assert!(fallback_socket_dir(short_primary, Path::new("/var/tmp"))
+            .unwrap()
+            .is_none());
+
+        let long_primary = PathBuf::from(format!("/{}/hew-live-long", "x".repeat(90)));
+        let short_parent = tempfile::tempdir().unwrap();
+        let chosen = fallback_socket_dir(&long_primary, short_parent.path())
+            .unwrap()
+            .expect("long primary triggers fallback");
+        if short_parent.path().as_os_str().len() + "/hew-live-XXXXXX".len() <= 80 {
+            assert_eq!(chosen.path().parent(), Some(short_parent.path()));
+        } else {
+            assert_eq!(chosen.path().parent(), Some(Path::new("/tmp")));
+        }
+
+        let long_parent = short_parent.path().join("x".repeat(90));
+        std::fs::create_dir_all(&long_parent).unwrap();
+        let chosen = fallback_socket_dir(&long_primary, &long_parent)
+            .unwrap()
+            .expect("long temp_dir falls back to /tmp");
+        assert_eq!(chosen.path().parent(), Some(Path::new("/tmp")));
     }
 }

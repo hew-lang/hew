@@ -332,3 +332,47 @@ fn test_template_error_display_prints_the_carried_detail() {
     let err = TemplateError.UnknownDirective("template: unknown directive `{{foo}}`");
     assert(to_string(err) == "template: unknown directive `{{foo}}`");
 }
+
+#[test]
+fn test_ctx_set_methods_overwrite_existing_keys() {
+    var ctx = template.new_ctx();
+    ctx.set_str("name", "Alice");
+    ctx.set_str("name", "Bob");
+    ctx.set_int("count", 1);
+    ctx.set_int("count", 99);
+    ctx.set_bool("flag", true);
+    ctx.set_bool("flag", false);
+    var first: Vec<string> = Vec.new();
+    first.push("old");
+    ctx.set_list("xs", first);
+    var second: Vec<string> = Vec.new();
+    second.push("new1");
+    second.push("new2");
+    ctx.set_list("xs", second);
+    let r = template.render("{{.name}}:{{.count}}:{{if .flag}}on{{else}}off{{end}}:{{range .xs}}[{{.}}]{{end}}", ctx);
+    match r {
+        .Ok(out) => assert(out == "Bob:99:off:[new1][new2]"),
+        .Err(e) => panic(f"overwrite render failed: {e}"),
+    }
+}
+
+#[test]
+fn test_deeply_nested_template_rejected_by_depth_limit() {
+    var src = "";
+    for _ in 0..80 {
+        src = src + "{{if .ok}}";
+    }
+    src = src + "x";
+    for _ in 0..80 {
+        src = src + "{{end}}";
+    }
+    var ctx = template.new_ctx();
+    ctx.set_bool("ok", true);
+    match template.render(src, ctx) {
+        .Err(e) => match e {
+            TemplateError.MaxDepthExceeded(_) => {}
+            _ => panic(f"expected MaxDepthExceeded, got: {e}"),
+        },
+        .Ok(_) => panic("deeply nested template must be rejected"),
+    }
+}

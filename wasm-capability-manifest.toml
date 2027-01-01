@@ -629,6 +629,7 @@ generate = "refuse"
 generate_endpoints = [
   "hew_quic_new_client",
   "hew_quic_new_client_with_ca",
+  "hew_quic_new_insecure_client",
   "hew_quic_new_server",
   "hew_quic_new_server_with_tls",
   "hew_quic_endpoint_connect",
@@ -642,6 +643,7 @@ deterministic = "refuse"
 deterministic_endpoints = [
   "hew_quic_new_client",
   "hew_quic_new_client_with_ca",
+  "hew_quic_new_insecure_client",
   "hew_quic_new_server",
   "hew_quic_new_server_with_tls",
   "hew_quic_endpoint_connect",

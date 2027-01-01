@@ -508,12 +508,41 @@ fn strip_windows_verbatim_prefix(path: &std::path::Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
+/// Return whether `url` uses a safe navigation/resource scheme for generated
+/// documentation HTML (relative URLs, fragments, `http:`, `https:`, `mailto:`).
+/// Rejects `javascript:`, `data:`, `vbscript:`, and any control-character or
+/// whitespace-obfuscated scheme.
+pub(crate) fn is_safe_doc_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // Strip ASCII control characters and whitespace when sniffing the scheme so
+    // inputs like `java\tscript:` cannot bypass the check.
+    let normalized: String = trimmed
+        .chars()
+        .filter(|ch| !ch.is_ascii_control() && !ch.is_ascii_whitespace())
+        .collect();
+    if normalized.starts_with('#') || normalized.starts_with('/') {
+        return true;
+    }
+    let prefix_end = normalized.find(['/', '?', '#']).unwrap_or(normalized.len());
+    let prefix = &normalized[..prefix_end];
+    let Some((scheme, _)) = prefix.split_once(':') else {
+        return true;
+    };
+    let lower = scheme.to_ascii_lowercase();
+    matches!(lower.as_str(), "http" | "https" | "mailto")
+}
+
 fn open_in_browser_command(path: &std::path::Path) -> std::process::Command {
     #[cfg(target_os = "windows")]
     {
         let target = strip_windows_verbatim_prefix(path);
-        let mut command = std::process::Command::new("cmd");
-        command.args(["/C", "start", ""]).arg(target);
+        // Launch via explorer.exe directly instead of `cmd /C start` so shell
+        // metacharacters (`&`, `|`, `^`, `%`) in the path are never interpreted.
+        let mut command = std::process::Command::new("explorer.exe");
+        command.arg(target);
         command
     }
     #[cfg(not(target_os = "windows"))]
@@ -709,9 +738,9 @@ mod tests {
         {
             let path = std::path::Path::new(r"\\?\C:\Users\dev\docs\index.html");
             let command = open_in_browser_command(path);
-            assert_eq!(command.get_program(), "cmd");
+            assert_eq!(command.get_program(), "explorer.exe");
             let args: Vec<_> = command.get_args().collect();
-            assert_eq!(args, ["/C", "start", "", r"C:\Users\dev\docs\index.html"]);
+            assert_eq!(args, [r"C:\Users\dev\docs\index.html"]);
         }
         #[cfg(not(target_os = "windows"))]
         {

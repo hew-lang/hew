@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1394u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1395u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 22u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1394] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1395] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -4389,14 +4389,15 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1394] = {
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_log_emit",
-     "{\"native\": \"fn hew_log_emit( i32, *const HewString)\", "
-     "\"wasm32-wasip1\": \"fn hew_log_emit( i32, *const HewString)\"}",
+     "{\"native\": \"fn hew_log_emit( i32, *const HewString, *const "
+     "HewString)\", \"wasm32-wasip1\": \"fn hew_log_emit( i32, *const "
+     "HewString, *const HewString)\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_log_emit_ex",
-     "{\"native\": \"fn hew_log_emit_ex( i32, i32, i32, *const HewString, )\", "
-     "\"wasm32-wasip1\": \"fn hew_log_emit_ex( i32, i32, i32, *const "
-     "HewString, )\"}",
+     "{\"native\": \"fn hew_log_emit_ex( i32, i32, i32, *const HewString, "
+     "*const HewString, )\", \"wasm32-wasip1\": \"fn hew_log_emit_ex( i32, "
+     "i32, i32, *const HewString, *const HewString, )\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_log_encode_field_value",
@@ -5255,6 +5256,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1394] = {
      "*mut HewQuicEndpoint\"}",
      "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_FRESH, "hew_quic_endpoint_close"},
+    {"hew_quic_new_insecure_client",
+     "{\"native\": \"fn hew_quic_new_insecure_client() -> *mut "
+     "HewQuicEndpoint\"}",
+     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_FRESH, "hew_quic_endpoint_close"},
     {"hew_quic_new_server",
      "{\"native\": \"fn hew_quic_new_server( *const HewString) -> *mut "
      "HewQuicEndpoint\"}",
@@ -5867,9 +5873,9 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1394] = {
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_ser_finish_bytes",
-     "{\"native\": \"fn hew_ser_finish_bytes( *mut c_void, *mut "
-     "BytesTriple)\", \"wasm32-wasip1\": \"fn hew_ser_finish_bytes( *mut "
-     "c_void, *mut BytesTriple)\"}",
+     "{\"native\": \"fn hew_ser_finish_bytes( *mut c_void, *mut BytesTriple, ) "
+     "-> *mut HewFault\", \"wasm32-wasip1\": \"fn hew_ser_finish_bytes( *mut "
+     "c_void, *mut BytesTriple, ) -> *mut HewFault\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_ser_finish_raw",

@@ -780,31 +780,18 @@ fn alloc_layout(data_size: usize, data_align: usize) -> Option<(Layout, usize)> 
 
 // ── Public C ABI ───────────────────────────────────────────────────────
 
-/// Create a new `Rc<T>`. Copies `layout.size` bytes from `data` into a
-/// heap-allocated block with a reference count header. Returns a pointer
-/// to the data region (caller uses this as the Rc handle).
-///
-/// The exact payload descriptor supplies alignment and synchronous/resumable
-/// release. The allocation is attributed to the checked invocation's creator.
-/// Returns null if the layout computation overflows.
-///
-/// # Safety
-///
-/// - `data` is valid for `layout.size` bytes (or null for an empty payload).
-/// - `layout` is the exact immutable payload descriptor and its callbacks remain
-///   live until all payloads and weak headers have been released.
-/// - `type_name` is an immutable NUL-terminated payload name with that lifetime.
-/// - `invocation` is null or a live checked invocation through this call.
-#[no_mangle]
+/// Internal `Rc<T>` constructor that returns `ptr::null_mut()` when the
+/// allocator returns null instead of calling `handle_alloc_error`.
 #[expect(
     clippy::cast_ptr_alignment,
     reason = "ptr was allocated with align_of::<HewRcInner>() via alloc_layout"
 )]
-pub unsafe extern "C" fn hew_rc_new(
+unsafe fn try_rc_new_with(
     data: *const u8,
     layout: *const HewValueLayout,
     type_name: *const c_char,
     invocation: *const crate::coro_state::HewCoroState,
+    allocate: impl FnOnce(Layout) -> *mut u8,
 ) -> *mut u8 {
     cabi_guard!(layout.is_null(), ptr::null_mut());
     // SAFETY: codegen supplies an immutable exact payload descriptor.
@@ -818,10 +805,9 @@ pub unsafe extern "C" fn hew_rc_new(
     let Some((layout, data_offset)) = alloc_layout(size, data_align) else {
         return ptr::null_mut();
     };
-    // SAFETY: layout is valid (non-zero size due to header).
-    let ptr = unsafe { alloc(layout) };
+    let ptr = allocate(layout);
     if ptr.is_null() {
-        std::alloc::handle_alloc_error(layout);
+        return ptr::null_mut();
     }
 
     // SAFETY: ptr was allocated with align_of::<HewRcInner>(), so the cast is aligned.
@@ -891,20 +877,64 @@ pub unsafe extern "C" fn hew_rc_new(
     data_ptr
 }
 
-/// Construct and publish a typed Rc only after reserving its exact payload.
+/// Fallible internal `Rc<T>` constructor returning null on allocator OOM.
+unsafe fn try_rc_new(
+    data: *const u8,
+    layout: *const HewValueLayout,
+    type_name: *const c_char,
+    invocation: *const crate::coro_state::HewCoroState,
+) -> *mut u8 {
+    // SAFETY: caller upholds `hew_rc_new`'s contract; `alloc` returns null on OOM.
+    unsafe { try_rc_new_with(data, layout, type_name, invocation, |layout| alloc(layout)) }
+}
+
+/// Create a new `Rc<T>`. Copies `layout.size` bytes from `data` into a
+/// heap-allocated block with a reference count header. Returns a pointer
+/// to the data region (caller uses this as the Rc handle).
+///
+/// The exact payload descriptor supplies alignment and synchronous/resumable
+/// release. The allocation is attributed to the checked invocation's creator.
+/// Returns null if the layout computation overflows.
+///
 /// # Safety
-/// The raw constructor contract holds; `result_layout` describes this Rc handle,
-/// and `out_status` remains writable. Refusal leaves `data` initialized.
-/// # Panics
-/// Panics if an unpublished fresh wrapper violates its construction invariants.
+///
+/// - `data` is valid for `layout.size` bytes (or null for an empty payload).
+/// - `layout` is the exact immutable payload descriptor and its callbacks remain
+///   live until all payloads and weak headers have been released.
+/// - `type_name` is an immutable NUL-terminated payload name with that lifetime.
+/// - `invocation` is null or a live checked invocation through this call.
 #[no_mangle]
-pub unsafe extern "C" fn hew_rc_new_managed(
+pub unsafe extern "C" fn hew_rc_new(
+    data: *const u8,
+    layout: *const HewValueLayout,
+    type_name: *const c_char,
+    invocation: *const crate::coro_state::HewCoroState,
+) -> *mut u8 {
+    // SAFETY: caller upholds `hew_rc_new`'s contract.
+    unsafe {
+        try_rc_new_with(data, layout, type_name, invocation, |layout| {
+            let ptr = alloc(layout);
+            if ptr.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+            ptr
+        })
+    }
+}
+
+unsafe fn rc_new_managed_with(
     data: *const u8,
     layout: *const HewValueLayout,
     type_name: *const c_char,
     invocation: *const crate::coro_state::HewCoroState,
     result_layout: *const HewValueLayout,
     out_status: *mut i32,
+    construct: unsafe fn(
+        *const u8,
+        *const HewValueLayout,
+        *const c_char,
+        *const crate::coro_state::HewCoroState,
+    ) -> *mut u8,
 ) -> *mut u8 {
     use crate::owned_value_budget::materialize::{
         invocation_owner, HewManagedInput, MaterializationPermit,
@@ -944,7 +974,7 @@ pub unsafe extern "C" fn hew_rc_new_managed(
         } else {
             None
         };
-        let value = hew_rc_new(data, layout, type_name, invocation);
+        let value = construct(data, layout, type_name, invocation);
         if value.is_null() {
             out_status.write(hew_cabi::managed::HEAP_EXCEEDED);
             return ptr::null_mut();
@@ -960,6 +990,36 @@ pub unsafe extern "C" fn hew_rc_new_managed(
             publish(value);
         }
         value
+    }
+}
+
+/// Construct and publish a typed Rc only after reserving its exact payload.
+/// # Safety
+/// The raw constructor contract holds; `result_layout` describes this Rc handle,
+/// and `out_status` remains writable. Refusal leaves `data` initialized.
+/// # Panics
+/// Panics if an unpublished fresh wrapper violates its construction invariants.
+#[no_mangle]
+pub unsafe extern "C" fn hew_rc_new_managed(
+    data: *const u8,
+    layout: *const HewValueLayout,
+    type_name: *const c_char,
+    invocation: *const crate::coro_state::HewCoroState,
+    result_layout: *const HewValueLayout,
+    out_status: *mut i32,
+) -> *mut u8 {
+    // SAFETY: caller upholds `hew_rc_new_managed`'s contract; `try_rc_new`
+    // returns null on allocator OOM so `HEAP_EXCEEDED` is reported cleanly.
+    unsafe {
+        rc_new_managed_with(
+            data,
+            layout,
+            type_name,
+            invocation,
+            result_layout,
+            out_status,
+            try_rc_new,
+        )
     }
 }
 
@@ -2221,6 +2281,46 @@ mod tests {
             .is_null());
             assert_eq!(status, hew_cabi::managed::UNDESCRIBED);
         }
+    }
+
+    #[test]
+    fn managed_rc_surfaces_allocator_oom_as_heap_exceeded() {
+        unsafe fn oom_rc_new(
+            data: *const u8,
+            layout: *const HewValueLayout,
+            type_name: *const c_char,
+            invocation: *const crate::coro_state::HewCoroState,
+        ) -> *mut u8 {
+            // SAFETY: delegates to `try_rc_new_with` with a simulated OOM allocator.
+            unsafe { try_rc_new_with(data, layout, type_name, invocation, |_| ptr::null_mut()) }
+        }
+
+        let payload = 42_i32;
+        let payload_layout = HewValueLayout {
+            code_owner: core::ptr::null(),
+            managed: core::ptr::null(),
+            size: size_of::<i32>(),
+            align: align_of::<i32>(),
+            ownership_kind: hew_cabi::value::HewTypeOwnershipKind::Plain,
+            clone_fn: None,
+            drop_fn: None,
+            release_start: None,
+        };
+        let mut status = 0_i32;
+        // SAFETY: valid descriptors, payload, and writable status slot.
+        let result = unsafe {
+            rc_new_managed_with(
+                (&raw const payload).cast(),
+                &raw const payload_layout,
+                ptr::null(),
+                ptr::null(),
+                &raw const payload_layout,
+                &raw mut status,
+                oom_rc_new,
+            )
+        };
+        assert!(result.is_null());
+        assert_eq!(status, hew_cabi::managed::HEAP_EXCEEDED);
     }
 }
 

@@ -90,6 +90,9 @@ pub type Template {
     src: string;
 }
 
+/// Maximum permitted block nesting depth for `{{if}}` and `{{range}}`.
+const MAX_NESTING_DEPTH: i64 = 64;
+
 /// Structured template parse/render errors.
 #[open]
 pub enum TemplateError {
@@ -99,6 +102,7 @@ pub enum TemplateError {
     DotOutsideRange(string);
     UnknownDirective(string);
     DuplicateElse(string);
+    MaxDepthExceeded(string);
 }
 
 impl Error for TemplateError {}
@@ -112,6 +116,7 @@ impl Display for TemplateError {
             TemplateError.DotOutsideRange(message) => message,
             TemplateError.UnknownDirective(message) => message,
             TemplateError.DuplicateElse(message) => message,
+            TemplateError.MaxDepthExceeded(message) => message,
         }
     }
 }
@@ -190,7 +195,10 @@ fn range_key(tag: string) -> string {
 // Scans forward from `start` to the matching `{{end}}`, respecting nesting
 // depth.  Splits at an optional `{{else}}`.  Returns (rendered branch, pos
 // right after `{{end}}`).
-fn consume_if_body(tmpl: string, start: i64, tlen: i64, ctx: Ctx, range_elem: string, in_range: bool, cond: bool) -> Result<(string, i64), TemplateError> {
+fn consume_if_body(tmpl: string, start: i64, tlen: i64, ctx: Ctx, range_elem: string, in_range: bool, cond: bool, nesting: i64) -> Result<(string, i64), TemplateError> {
+    if nesting > MAX_NESTING_DEPTH {
+        return .Err(TemplateError.MaxDepthExceeded("template: maximum nesting depth exceeded"));
+    }
     var pos = start;
     var depth = 0;
     var true_end = -1; // scalar index of the end of the "true" branch (exclusive)
@@ -246,7 +254,7 @@ fn consume_if_body(tmpl: string, start: i64, tlen: i64, ctx: Ctx, range_elem: st
     }
     if cond {
         let branch = tmpl[start..true_end];
-        let rendered = render_segment(branch, ctx, range_elem, in_range);
+        let rendered = render_segment(branch, ctx, range_elem, in_range, nesting + 1);
         match rendered {
             .Ok(s) => .Ok((s, end_pos)),
             .Err(e) => .Err(e),
@@ -259,7 +267,7 @@ fn consume_if_body(tmpl: string, start: i64, tlen: i64, ctx: Ctx, range_elem: st
             // seven bytes and mis-slice a spaced `{{ end }}`.
             let false_end = end_tag_start;
             let branch = tmpl[false_start..false_end];
-            let rendered = render_segment(branch, ctx, range_elem, in_range);
+            let rendered = render_segment(branch, ctx, range_elem, in_range, nesting + 1);
             match rendered {
                 .Ok(s) => .Ok((s, end_pos)),
                 .Err(e) => .Err(e),
@@ -274,7 +282,10 @@ fn consume_if_body(tmpl: string, start: i64, tlen: i64, ctx: Ctx, range_elem: st
 //
 // Scans forward from `start` to the matching `{{end}}`.  Renders the body
 // once per item in the list bound to `key`, binding `{{.}}` each time.
-fn consume_range_body(tmpl: string, start: i64, tlen: i64, ctx: Ctx, key: string) -> Result<(string, i64), TemplateError> {
+fn consume_range_body(tmpl: string, start: i64, tlen: i64, ctx: Ctx, key: string, nesting: i64) -> Result<(string, i64), TemplateError> {
+    if nesting > MAX_NESTING_DEPTH {
+        return .Err(TemplateError.MaxDepthExceeded("template: maximum nesting depth exceeded"));
+    }
     var pos = start;
     var depth = 0;
     var body_end = -1;
@@ -321,7 +332,7 @@ fn consume_range_body(tmpl: string, start: i64, tlen: i64, ctx: Ctx, key: string
     if list_start >= 0 {
         for i in 0..list_len {
             let elem = ctx.litems[list_start + i];
-            let rendered = render_segment(body, ctx, elem, true);
+            let rendered = render_segment(body, ctx, elem, true, nesting + 1);
             match rendered {
                 .Ok(s) => {
                     out = out + s;
@@ -336,7 +347,10 @@ fn consume_range_body(tmpl: string, start: i64, tlen: i64, ctx: Ctx, key: string
 }
 
 // ── Core rendering pass ───────────────────────────────────────────────
-fn render_segment(tmpl: string, ctx: Ctx, range_elem: string, in_range: bool) -> Result<string, TemplateError> {
+fn render_segment(tmpl: string, ctx: Ctx, range_elem: string, in_range: bool, nesting: i64) -> Result<string, TemplateError> {
+    if nesting > MAX_NESTING_DEPTH {
+        return .Err(TemplateError.MaxDepthExceeded("template: maximum nesting depth exceeded"));
+    }
     var out = "";
     var pos = 0;
     let tlen = tmpl.len();
@@ -369,7 +383,7 @@ fn render_segment(tmpl: string, ctx: Ctx, range_elem: string, in_range: bool) ->
         } else if tag_is_if(tag) {
             let key = if_key(tag);
             let cond = is_truthy(ctx, key);
-            let r = consume_if_body(tmpl, pos, tlen, ctx, range_elem, in_range, cond);
+            let r = consume_if_body(tmpl, pos, tlen, ctx, range_elem, in_range, cond, nesting);
             match r {
                 .Ok((text, next_pos)) => {
                     out = out + text;
@@ -381,7 +395,7 @@ fn render_segment(tmpl: string, ctx: Ctx, range_elem: string, in_range: bool) ->
             }
         } else if tag_is_range(tag) {
             let key = range_key(tag);
-            let r = consume_range_body(tmpl, pos, tlen, ctx, key);
+            let r = consume_range_body(tmpl, pos, tlen, ctx, key, nesting);
             match r {
                 .Ok((text, next_pos)) => {
                     out = out + text;
@@ -441,8 +455,14 @@ fn validate(tmpl: string) -> Result<i64, TemplateError> {
             }
         } else if tag_is_dot_key(tag) {} else if tag_is_if(tag) {
             stack.push("if");
+            if stack.len() > MAX_NESTING_DEPTH {
+                return .Err(TemplateError.MaxDepthExceeded("template: maximum nesting depth exceeded"));
+            }
         } else if tag_is_range(tag) {
             stack.push("range");
+            if stack.len() > MAX_NESTING_DEPTH {
+                return .Err(TemplateError.MaxDepthExceeded("template: maximum nesting depth exceeded"));
+            }
             range_depth = range_depth + 1;
         } else if tag == "else" {
             if stack.len() == 0 {
@@ -488,7 +508,7 @@ pub fn parse(src: string) -> Result<Template, TemplateError> {
 
 /// Render a compiled template, returning a structured error on failure.
 pub fn render_template(t: Template, ctx: Ctx) -> Result<string, TemplateError> {
-    render_segment(t.src, ctx, "", false)
+    render_segment(t.src, ctx, "", false, 0)
 }
 
 /// Create an empty rendering context.
@@ -508,6 +528,18 @@ pub fn new_ctx() -> Ctx {
 }
 
 impl Ctx {
+    fn bind(var self, key: string, value: string) {
+        let n = self.skeys.len();
+        for i in 0..n {
+            if self.skeys[i] == key {
+                self.svals[i] = value;
+                return;
+            }
+        }
+        self.skeys.push(key);
+        self.svals.push(value);
+    }
+
     /// Bind `key` to the string `val` in the context.
     ///
     /// # Examples
@@ -521,8 +553,7 @@ impl Ctx {
     /// }
     /// ```
     pub fn set_str(var self, key: string, val: string) {
-        self.skeys.push(key);
-        self.svals.push(val);
+        self.bind(key, val);
     }
     /// Bind `key` to the integer `val` (stored as its decimal representation).
     ///
@@ -537,8 +568,7 @@ impl Ctx {
     /// }
     /// ```
     pub fn set_int(var self, key: string, val: i64) {
-        self.skeys.push(key);
-        self.svals.push(f"{val}");
+        self.bind(key, f"{val}");
     }
     /// Bind `key` to the boolean `val` (`"true"` or `"false"`).
     ///
@@ -553,8 +583,7 @@ impl Ctx {
     /// }
     /// ```
     pub fn set_bool(var self, key: string, val: bool) {
-        self.skeys.push(key);
-        self.svals.push(if val { "true" } else { "false" });
+        self.bind(key, if val { "true" } else { "false" });
     }
     /// Bind `key` to the list of strings `items`.
     ///
@@ -576,12 +605,20 @@ impl Ctx {
     pub fn set_list(var self, key: string, items: Vec<string>) {
         let n = items.len();
         let start = self.litems.len();
-        self.lkeys.push(key);
-        self.lstart.push(start);
-        self.llen.push(n);
         for i in 0..n {
             self.litems.push(items[i]);
         }
+        let kn = self.lkeys.len();
+        for i in 0..kn {
+            if self.lkeys[i] == key {
+                self.lstart[i] = start;
+                self.llen[i] = n;
+                return;
+            }
+        }
+        self.lkeys.push(key);
+        self.lstart.push(start);
+        self.llen.push(n);
     }
 }
 
@@ -612,5 +649,5 @@ impl Ctx {
 /// ```
 pub fn render(tmpl: string, ctx: Ctx) -> string fails TemplateError {
     let parsed = parse(tmpl)?;
-    render_segment(parsed.src, ctx, "", false)?
+    render_segment(parsed.src, ctx, "", false, 0)?
 }

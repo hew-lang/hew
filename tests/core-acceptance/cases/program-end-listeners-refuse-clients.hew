@@ -45,7 +45,7 @@ actor Worker {
         println(f"late listener refuses: {refuses(late.local_port())}");
         println(f"http refuses: {refuses(web.port())}");
         println(f"websocket refuses: {refuses(socket.port())}");
-        let caller = quic.new_client().expect("quic client");
+        let caller = quic.new_insecure_client().expect("quic client");
         let answer = select {
             result from fork caller.connect(datagram.observe().local_addr, "localhost") => match result {
                 .Ok(_) => "accepted",

@@ -35,6 +35,9 @@ pub enum DependencyCommand {
     Update {
         /// Package to update (all if omitted)
         package: Option<String>,
+        /// Allow packages without publisher or registry signatures
+        #[arg(long)]
+        allow_unsigned: bool,
     },
     /// Remove a dependency
     Remove {
@@ -81,6 +84,9 @@ pub enum PkgCommand {
         /// Resolve exclusively from the local package cache
         #[arg(long, conflicts_with = "registry")]
         offline: bool,
+        /// Allow installing packages without publisher or registry signatures
+        #[arg(long)]
+        allow_unsigned: bool,
     },
     /// Publish this package, or every workspace member, to the registry
     Publish {
@@ -94,6 +100,9 @@ pub enum PkgCommand {
         /// Build and validate the archive without uploading it
         #[arg(long)]
         dry_run: bool,
+        /// Allow dependencies without publisher or registry signatures
+        #[arg(long)]
+        allow_unsigned: bool,
         /// Publish every member of the enclosing workspace, in dependency
         /// order
         #[arg(long)]
@@ -305,8 +314,17 @@ pub fn dispatch_dependency(cmd: &DependencyCommand, native_target: &str) {
     match cmd {
         DependencyCommand::Add(command) => cmd_add(command),
         DependencyCommand::Tree { format } => cmd_tree(&registry, *format),
-        DependencyCommand::Update { package } => {
-            cmd_update(package.as_deref(), &registry, &cfg, native_target);
+        DependencyCommand::Update {
+            package,
+            allow_unsigned,
+        } => {
+            cmd_update(
+                package.as_deref(),
+                &registry,
+                &cfg,
+                native_target,
+                *allow_unsigned,
+            );
         }
         DependencyCommand::Remove { package } => cmd_remove(package),
     }
@@ -333,9 +351,11 @@ pub fn dispatch(
             locked,
             registry: reg,
             offline,
+            allow_unsigned,
         } => cmd_install(
             *locked,
             *offline,
+            *allow_unsigned,
             &registry,
             reg.as_deref(),
             &cfg,
@@ -345,6 +365,7 @@ pub fn dispatch(
             registry: reg,
             local,
             dry_run,
+            allow_unsigned,
             workspace,
             native_archives,
             auth,
@@ -354,6 +375,7 @@ pub fn dispatch(
             &PublishFlags {
                 local: *local,
                 dry_run: *dry_run,
+                allow_unsigned: *allow_unsigned,
                 workspace: *workspace,
                 native_archives: native_archives.clone(),
                 auth: *auth,
@@ -1108,6 +1130,7 @@ fn requirement_admits(requirement: &str, version: &str) -> Result<bool, Failure>
 fn cmd_install(
     locked: bool,
     offline: bool,
+    allow_unsigned: bool,
     registry: &registry::Registry,
     registry_name: Option<&str>,
     cfg: &config::PkgConfig,
@@ -1120,6 +1143,7 @@ fn cmd_install(
             LockUse::Resolve
         },
         offline,
+        allow_unsigned,
         write_lock: true,
         progress: Progress::Stdout,
     };
@@ -1151,6 +1175,8 @@ pub(crate) struct InstallMode {
     pub lock: LockUse,
     /// Resolve exclusively from the local package cache.
     pub offline: bool,
+    /// Permit installing packages that lack publisher or registry signatures.
+    pub allow_unsigned: bool,
     /// Write `hew.lock` and add `.hew/` to `.gitignore`. Publish installs
     /// only into `.hew/packages`, so the packed tree stays as authored.
     pub write_lock: bool,
@@ -1266,6 +1292,7 @@ pub fn ensure_installed(
         InstallMode {
             lock,
             offline: policy.offline,
+            allow_unsigned: false,
             write_lock: true,
             progress: Progress::Stderr,
         },
@@ -1529,6 +1556,7 @@ fn fetch_locked_packages(
     lockfile: &lockfile::LockFile,
     registry: &registry::Registry,
     sources: &resolver::RegistrySources,
+    allow_unsigned: bool,
 ) -> Result<(), Failure> {
     let mut missing = Vec::new();
     for entry in lockfile.packages.iter().filter(|e| e.source == "registry") {
@@ -1572,7 +1600,13 @@ fn fetch_locked_packages(
     if missing.is_empty() {
         return Ok(());
     }
-    fetch_packages(&missing, registry, &mut BTreeMap::new(), Select::Pinned)
+    fetch_packages(
+        &missing,
+        registry,
+        &mut BTreeMap::new(),
+        Select::Pinned,
+        allow_unsigned,
+    )
 }
 
 /// Name the cause when the package cache cannot supply a locked package that
@@ -1689,7 +1723,8 @@ pub(crate) fn install_dependencies(
         let lf = current_lock(root, m, registry_sources)?;
         let unreplaceable = |error: Failure| unreplaceable_copy(root, &lf, registry, error);
         if !mode.offline {
-            fetch_locked_packages(&lf, registry, registry_sources).map_err(unreplaceable)?;
+            fetch_locked_packages(&lf, registry, registry_sources, mode.allow_unsigned)
+                .map_err(unreplaceable)?;
         }
         let pinned = verify_locked_registry_packages(&lf, registry)
             .map_err(|error| unreplaceable(error.into()))?;
@@ -1770,6 +1805,7 @@ pub(crate) fn install_dependencies(
                         registry,
                         &mut confirmed_registry,
                         Select::Best(registry_sources),
+                        mode.allow_unsigned,
                     )?;
                     if confirmed_registry.len() <= confirmed_before {
                         return Err("registry fetch completed without making progress"
@@ -2440,6 +2476,7 @@ fn fetch_packages(
     registry: &registry::Registry,
     confirmed_registry: &mut BTreeMap<(String, String, String), VerifiedRegistryPackage>,
     select: Select<'_>,
+    allow_unsigned: bool,
 ) -> Result<(), Failure> {
     for failure in failures {
         let api_client = make_client(failure.registry_selector.as_deref());
@@ -2497,7 +2534,7 @@ fn fetch_packages(
         let version = &resolved.version;
 
         validate_registry_identity(name, version)?;
-        verify_supplied_package_signatures(&api_client, name, &resolved)?;
+        verify_supplied_package_signatures(&api_client, name, &resolved, allow_unsigned)?;
         let trusted = config::known_registry_keys(registry_id);
         let registry_key = trusted.as_ref().and_then(|keys| keys.first());
         if let Some(verified) = registry.verified_online_cache_entry(
@@ -2679,9 +2716,8 @@ impl FetchProgress {
 }
 
 fn validate_downloaded_registry_manifest(data: &[u8], package: &str) -> Result<(), String> {
-    let decoder = zstd::Decoder::new(std::io::Cursor::new(data))
+    let mut archive = tarball::open(data)
         .map_err(|error| format!("cannot inspect archive manifest for `{package}`: {error}"))?;
-    let mut archive = tar::Archive::new(decoder);
     let mut manifest_text = None;
     for entry in archive
         .entries()
@@ -2741,18 +2777,32 @@ fn validate_registry_identity(name: &str, version: &str) -> Result<(), String> {
 }
 
 /// Verify an Ed25519 signature over a checksum by fetching the public key
-/// from the registry.
+/// from the registry. Fails closed when publisher or registry signatures are
+/// missing unless `allow_unsigned` is `true`. Incomplete or invalid signatures
+/// are always rejected.
 pub(crate) fn verify_supplied_package_signatures(
     api_client: &client::RegistryClient,
     name: &str,
     entry: &resolver::ResolvedEntry,
+    allow_unsigned: bool,
 ) -> Result<(), String> {
     let known_registry = api_client.known_registry_key().is_some();
     match (entry.sig.is_empty(), entry.key_fp.is_empty()) {
         // The official registry checks publisher signatures that this Hew
         // cannot read, and its counter-signature is required below.
         (true, true) if known_registry => {}
-        (true, true) => eprintln!("warning: package {name}@{} is unsigned", entry.version),
+        (true, true) => {
+            if !allow_unsigned {
+                return Err(format!(
+                    "package {name}@{} is unsigned; pass `--allow-unsigned` to `hew pkg install`, `hew update` or `hew pkg publish` to accept unsigned packages",
+                    entry.version
+                ));
+            }
+            eprintln!(
+                "warning: installing unsigned package {name}@{} (--allow-unsigned)",
+                entry.version
+            );
+        }
         (false, false) => {
             verify_package_signature(api_client, &entry.checksum, &entry.sig, &entry.key_fp)?;
         }
@@ -2771,16 +2821,21 @@ pub(crate) fn verify_supplied_package_signatures(
                 entry.version
             ))
         }
-        (None, None) => {}
-        (Some(signature), Some(timestamp)) => verify_registry_signature(
-            api_client,
-            &entry.registry_name,
-            &entry.version,
-            &entry.checksum,
-            &entry.sig,
-            timestamp,
-            signature,
-        )?,
+        (None, None) => {
+            if !allow_unsigned {
+                return Err(format!(
+                    "package {name}@{} is missing a registry counter-signature; pass `--allow-unsigned` to `hew pkg install`, `hew update` or `hew pkg publish` to accept unsigned packages",
+                    entry.version
+                ));
+            }
+            eprintln!(
+                "warning: package {name}@{} has no registry counter-signature (--allow-unsigned)",
+                entry.version
+            );
+        }
+        (Some(signature), Some(timestamp)) => {
+            verify_registry_signature(api_client, entry, timestamp, signature)?;
+        }
         _ => {
             return Err(format!(
                 "incomplete registry signature for {name}@{}",
@@ -2804,6 +2859,19 @@ pub(crate) fn verify_package_signature(
         .get_public_key(key_fingerprint)
         .map_err(|e| format!("could not fetch signing key {key_fingerprint}: {e}"))?;
 
+    if key_record.key_type != "ed25519" {
+        return Err(format!(
+            "unsupported signing key type `{}` for {key_fingerprint}",
+            key_record.key_type
+        ));
+    }
+    if key_record.fingerprint != key_fingerprint {
+        return Err(format!(
+            "signing key fingerprint mismatch: expected {key_fingerprint}, got {}",
+            key_record.fingerprint
+        ));
+    }
+
     let pub_bytes = base64::engine::general_purpose::STANDARD
         .decode(&key_record.public_key)
         .map_err(|e| format!("invalid public key encoding: {e}"))?;
@@ -2812,6 +2880,13 @@ pub(crate) fn verify_package_signature(
         .try_into()
         .map_err(|_| "public key is not 32 bytes".to_string())?;
 
+    let computed_fp = signing::compute_fingerprint(&pub_arr);
+    if computed_fp != key_fingerprint {
+        return Err(format!(
+            "signing key material does not match fingerprint {key_fingerprint} (computed {computed_fp})"
+        ));
+    }
+
     signing::verify(checksum.as_bytes(), signature, &pub_arr)
         .map_err(|e| format!("signature invalid: {e}"))
 }
@@ -2819,16 +2894,20 @@ pub(crate) fn verify_package_signature(
 /// Verify the registry's counter-signature over a published package.
 fn verify_registry_signature(
     api_client: &client::RegistryClient,
-    name: &str,
-    version: &str,
-    checksum: &str,
-    publisher_sig: &str,
+    entry: &resolver::ResolvedEntry,
     published_at: &str,
     registry_sig: &str,
 ) -> Result<(), String> {
-    let canonical =
-        format!("registry:v1:{name}@{version}:{checksum}:{publisher_sig}:{published_at}");
-    verify_registry_message(api_client, &canonical, registry_sig, None)
+    let canonical = format!(
+        "registry:v1:{}@{}:{}:{}:{published_at}",
+        entry.registry_name, entry.version, entry.checksum, entry.sig
+    );
+    // A known key is the only one that counts, whatever the index names.
+    let fingerprint = match api_client.known_registry_key() {
+        Some(_) => None,
+        None => entry.registry_key_fp.as_deref(),
+    };
+    verify_registry_message(api_client, &canonical, registry_sig, fingerprint)
 }
 
 pub(crate) fn verify_registry_message(
@@ -2845,6 +2924,12 @@ pub(crate) fn verify_registry_message(
         let served = api_client
             .get_registry_key()
             .map_err(|e| format!("could not fetch registry key: {e}"))?;
+        if served.algorithm != "ed25519" {
+            return Err(format!(
+                "unsupported registry signing key algorithm `{}`",
+                served.algorithm
+            ));
+        }
         (served.public_key, Some(served.key_id))
     };
     let pub_bytes = base64::engine::general_purpose::STANDARD
@@ -2854,9 +2939,20 @@ pub(crate) fn verify_registry_message(
     let pub_arr: [u8; 32] = pub_bytes
         .try_into()
         .map_err(|_| "registry public key is not 32 bytes".to_string())?;
-    let key_id = served_id.unwrap_or_else(|| signing::compute_fingerprint(&pub_arr));
-    if key_fingerprint.is_some_and(|fingerprint| fingerprint != key_id) {
+    let computed_fp = signing::compute_fingerprint(&pub_arr);
+    let key_id = served_id.unwrap_or_else(|| computed_fp.clone());
+    if key_id.starts_with("SHA256:") && key_id != computed_fp {
         return Err("registry signing key fingerprint mismatch".to_string());
+    }
+    if let Some(fingerprint) = key_fingerprint {
+        let matches = if fingerprint.starts_with("SHA256:") {
+            computed_fp == fingerprint
+        } else {
+            fingerprint == key_id
+        };
+        if !matches {
+            return Err("registry signing key fingerprint mismatch".to_string());
+        }
     }
 
     signing::verify(canonical.as_bytes(), registry_sig, &pub_arr)
@@ -2895,6 +2991,7 @@ fn cmd_publish(
     let install = InstallMode {
         lock: LockUse::Resolve,
         offline: flags.local,
+        allow_unsigned: flags.allow_unsigned,
         write_lock: false,
         progress: Progress::Stdout,
     };
@@ -3075,9 +3172,14 @@ fn pack_publish_members(
 
 /// `hew pkg publish` switches that shape the run.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each field is one independent command-line switch"
+)]
 struct PublishFlags {
     local: bool,
     dry_run: bool,
+    allow_unsigned: bool,
     workspace: bool,
     native_archives: Vec<PathBuf>,
     auth: PublishAuth,
@@ -3682,6 +3784,7 @@ fn cmd_update(
     registry: &registry::Registry,
     cfg: &config::PkgConfig,
     native_target: &str,
+    allow_unsigned: bool,
 ) {
     let mut found = package.is_none();
     let mut changes = BTreeSet::new();
@@ -3703,6 +3806,7 @@ fn cmd_update(
         let mode = InstallMode {
             lock: LockUse::Resolve,
             offline: false,
+            allow_unsigned,
             write_lock: true,
             progress: Progress::Stderr,
         };
@@ -4391,7 +4495,10 @@ fn cmd_index_list(package: &str) {
             .exit();
     }
 
-    let deprecation_path = index_dir.join(index::deprecation_path(package));
+    let deprecation_path = match index::checked_deprecation_path(package) {
+        Ok(rel) => index_dir.join(rel),
+        Err(error) => failure::exit(Kind::Usage, error),
+    };
     if let Ok(content) = std::fs::read_to_string(&deprecation_path) {
         if let Ok(info) = serde_json::from_str::<index::DeprecationInfo>(&content) {
             if info.deprecated {
@@ -4699,6 +4806,7 @@ mod tests {
             sig: String::new(),
             key_fp: String::new(),
             registry_sig: Some(registry.sign(message.as_bytes())),
+            registry_key_fp: None,
             published_at: Some("2027-01-01T00:00:00Z".to_string()),
         }
     }
@@ -4711,7 +4819,7 @@ mod tests {
         let client = client::RegistryClient::with_url(nowhere)
             .with_known_registry_key(registry.public_key_base64());
         let check = |entry: &resolver::ResolvedEntry| {
-            verify_supplied_package_signatures(&client, "alice.router", entry)
+            verify_supplied_package_signatures(&client, "alice.router", entry, false)
         };
         let good = countersigned(&registry);
         check(&good).unwrap();
@@ -4752,12 +4860,13 @@ mod tests {
             verify_registry_message(&client, "m", &signature, Some(&other.fingerprint())).is_err()
         );
 
-        // Any other registry: an unsigned version is still only warned about.
+        // Any other registry: an unsigned version needs `--allow-unsigned`.
         let mut unsigned = good;
         unsigned.registry_sig = None;
         unsigned.published_at = None;
         let private = client::RegistryClient::with_url(nowhere);
-        verify_supplied_package_signatures(&private, "alice.router", &unsigned).unwrap();
+        verify_supplied_package_signatures(&private, "alice.router", &unsigned, false).unwrap_err();
+        verify_supplied_package_signatures(&private, "alice.router", &unsigned, true).unwrap();
     }
 
     #[test]
@@ -6098,5 +6207,156 @@ mod tests {
         let m = manifest::parse_manifest(&path).unwrap();
         assert!(is_valid_package_name(&m.package.name));
         assert!(semver::Version::parse(&m.package.version).is_ok());
+    }
+
+    fn spawn_json_server(
+        responses: Vec<(String, String)>,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.server_addr());
+        let handle = std::thread::spawn(move || {
+            for request in server.incoming_requests().take(responses.len()) {
+                let url = request.url().to_string();
+                let body = responses
+                    .iter()
+                    .find(|(path, _)| *path == url)
+                    .map_or_else(|| "{}".to_string(), |(_, b)| b.clone());
+                let response = tiny_http::Response::from_string(body).with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap(),
+                );
+                let _ = request.respond(response);
+            }
+        });
+        (origin, handle)
+    }
+
+    #[test]
+    fn verify_package_signature_binds_key_type_and_fingerprint() {
+        let kp = signing::KeyPair::generate();
+        let other = signing::KeyPair::generate();
+        let checksum = "sha256:abc";
+        let sig = kp.sign(checksum.as_bytes());
+        let fp = kp.fingerprint();
+        let encoded_fp = client::percent_encode(&fp);
+        let key_path = format!("/api/v1/keys/{encoded_fp}");
+
+        // Wrong key_type
+        let (origin, handle) = spawn_json_server(vec![(
+            key_path.clone(),
+            serde_json::json!({
+                "fingerprint": fp,
+                "public_key": kp.public_key_base64(),
+                "key_type": "rsa",
+                "github_user": "alice",
+                "github_id": 1
+            })
+            .to_string(),
+        )]);
+        let api = client::RegistryClient::with_url(format!("{origin}/api/v1"));
+        let err = verify_package_signature(&api, checksum, &sig, &fp).unwrap_err();
+        assert!(err.contains("unsupported signing key type"), "{err}");
+        handle.join().unwrap();
+
+        // Server returns a different fingerprint record
+        let (origin, handle) = spawn_json_server(vec![(
+            key_path.clone(),
+            serde_json::json!({
+                "fingerprint": other.fingerprint(),
+                "public_key": kp.public_key_base64(),
+                "key_type": "ed25519",
+                "github_user": "alice",
+                "github_id": 1
+            })
+            .to_string(),
+        )]);
+        let api = client::RegistryClient::with_url(format!("{origin}/api/v1"));
+        let err = verify_package_signature(&api, checksum, &sig, &fp).unwrap_err();
+        assert!(err.contains("fingerprint mismatch"), "{err}");
+        handle.join().unwrap();
+
+        // Server lies about fingerprint and serves a different public key
+        let forged_sig = other.sign(checksum.as_bytes());
+        let (origin, handle) = spawn_json_server(vec![(
+            key_path,
+            serde_json::json!({
+                "fingerprint": fp,
+                "public_key": other.public_key_base64(),
+                "key_type": "ed25519",
+                "github_user": "alice",
+                "github_id": 1
+            })
+            .to_string(),
+        )]);
+        let api = client::RegistryClient::with_url(format!("{origin}/api/v1"));
+        let err = verify_package_signature(&api, checksum, &forged_sig, &fp).unwrap_err();
+        assert!(err.contains("does not match fingerprint"), "{err}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn verify_registry_message_checks_algorithm_and_computed_fingerprint() {
+        let kp = signing::KeyPair::generate();
+        let other = signing::KeyPair::generate();
+        let msg = "registry:v1:pkg@1.0.0:sha256:abc:ed25519:def:2026-01-01T00:00:00Z";
+        let sig = other.sign(msg.as_bytes());
+
+        // Unsupported algorithm
+        let (origin, handle) = spawn_json_server(vec![(
+            "/api/v1/registry-key".to_string(),
+            serde_json::json!({
+                "key_id": kp.fingerprint(),
+                "public_key": other.public_key_base64(),
+                "algorithm": "ecdsa"
+            })
+            .to_string(),
+        )]);
+        let api = client::RegistryClient::with_url(format!("{origin}/api/v1"));
+        let err = verify_registry_message(&api, msg, &sig, Some(&kp.fingerprint())).unwrap_err();
+        assert!(
+            err.contains("unsupported registry signing key algorithm"),
+            "{err}"
+        );
+        handle.join().unwrap();
+
+        // Spoofed key_id matching requested SHA256 fingerprint while key material differs
+        let (origin, handle) = spawn_json_server(vec![(
+            "/api/v1/registry-key".to_string(),
+            serde_json::json!({
+                "key_id": kp.fingerprint(),
+                "public_key": other.public_key_base64(),
+                "algorithm": "ed25519"
+            })
+            .to_string(),
+        )]);
+        let api = client::RegistryClient::with_url(format!("{origin}/api/v1"));
+        let err = verify_registry_message(&api, msg, &sig, Some(&kp.fingerprint())).unwrap_err();
+        assert!(err.contains("fingerprint mismatch"), "{err}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn verify_supplied_package_signatures_fails_closed_unless_allowed() {
+        let api = client::RegistryClient::with_url("http://127.0.0.1:9/api/v1");
+        let unsigned = resolver::ResolvedEntry {
+            registry_name: "acme.pkg".to_string(),
+            version: "1.0.0".to_string(),
+            checksum: "sha256:abc".to_string(),
+            dl: None,
+            sig: String::new(),
+            key_fp: String::new(),
+            registry_sig: None,
+            registry_key_fp: None,
+            published_at: None,
+        };
+        let err =
+            verify_supplied_package_signatures(&api, "acme.pkg", &unsigned, false).unwrap_err();
+        assert!(err.contains("--allow-unsigned"), "{err}");
+        assert!(verify_supplied_package_signatures(&api, "acme.pkg", &unsigned, true).is_ok());
+
+        let incomplete = resolver::ResolvedEntry {
+            sig: "ed25519:00".to_string(),
+            ..unsigned
+        };
+        assert!(verify_supplied_package_signatures(&api, "acme.pkg", &incomplete, true).is_err());
     }
 }

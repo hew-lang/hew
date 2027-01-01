@@ -173,6 +173,9 @@ pub struct HewExecutionContext {
     pub actor_link_target: Option<crate::monitor::HewNotificationTarget>,
     /// Wait record of the task being polled, or null outside a task.
     pub task_wait: *const crate::actor_native::wait_graph::TaskWait,
+    /// The running generator's count of its open task scopes, or null outside a
+    /// generator's body.
+    pub generator_scopes: *const std::sync::atomic::AtomicUsize,
     /// Bound actor stream awaiting terminal fault publication after crash ruling.
     pub deferred_actor_stream: DeferredActorStream,
     /// Immutable incoming delivery, independent of this dispatch span.
@@ -204,6 +207,7 @@ impl Default for HewExecutionContext {
             actor_message_type: NO_MESSAGE,
             actor_link_target: None,
             task_wait: std::ptr::null(),
+            generator_scopes: std::ptr::null(),
             deferred_actor_stream: DeferredActorStream::default(),
             incoming: crate::call_metadata::DeliveryContext::default(),
         }

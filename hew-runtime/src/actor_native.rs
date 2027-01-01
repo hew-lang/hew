@@ -5,6 +5,7 @@
 //! ABI and never encode a fault as a continuation or unwind a native frame.
 
 use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::execution_context::HewExecutionContext;
@@ -265,22 +266,93 @@ pub unsafe extern "C" fn hew_actor_coro_finish(
     unsafe { hew_actor_dispatch_set_fault(context, fault.map_or(ptr::null_mut(), Box::into_raw)) };
 }
 
-/// Count a task scope the running turn opens. A scope that one of the turn's
-/// tasks opens is that task's to close, and has no count.
-pub(crate) fn open_turn_scope() -> *const std::sync::atomic::AtomicUsize {
-    // SAFETY: an installed context and the actor it names are live.
-    let native = unsafe {
+/// The running turn's count of its open task scopes. A scope that one of the
+/// turn's tasks opens is that task's to close, and has no count.
+fn turn_scopes() -> Option<&'static AtomicUsize> {
+    // SAFETY: an installed context and the actor it names are live. Each
+    // caller is done with the count before the turn it runs in ends.
+    unsafe {
         crate::execution_context::current_context()
             .as_ref()
             .filter(|context| context.task_scope.is_null())
             .and_then(|context| context.actor.as_ref())
             .and_then(|actor| actor.native.as_ref())
-    };
-    native.map_or(ptr::null(), |native| {
-        let open = &native.cleanup.turn_scopes;
-        open.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        ptr::from_ref(open)
-    })
+            .map(|native| &native.cleanup.turn_scopes)
+    }
+}
+
+/// The count that an open task scope is part of.
+#[derive(Debug)]
+pub(crate) enum ScopeCount {
+    None,
+    /// The actor's, which outlives every scope of its turn.
+    Turn(*const AtomicUsize),
+    /// The generator's whose body opened it. Such a scope stays open between
+    /// reads, so the turn that closes it may be another actor's.
+    Generator(*const AtomicUsize),
+}
+
+impl ScopeCount {
+    /// Count a task scope that the running code opens.
+    pub(crate) fn open() -> Self {
+        let turn = turn_scopes();
+        if let Some(turn) = turn {
+            turn.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: an installed context is live, and so is the generator whose
+        // body it runs.
+        let generator = unsafe {
+            crate::execution_context::current_context()
+                .as_ref()
+                .and_then(|context| context.generator_scopes.as_ref())
+        };
+        if let Some(generator) = generator {
+            generator.fetch_add(1, Ordering::Relaxed);
+            return Self::Generator(generator);
+        }
+        turn.map_or(Self::None, |turn| Self::Turn(turn))
+    }
+
+    /// Stop counting the scope, which the running code closes.
+    ///
+    /// # Safety
+    /// The turn or the generator that opened the scope is live.
+    pub(crate) unsafe fn close(&self) {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            match *self {
+                Self::None => {}
+                Self::Turn(turn) => {
+                    (*turn).fetch_sub(1, Ordering::Relaxed);
+                }
+                Self::Generator(generator) => {
+                    (*generator).fetch_sub(1, Ordering::Relaxed);
+                    if let Some(turn) = turn_scopes() {
+                        turn.fetch_sub(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Count a generator's open scopes as the running turn's while `body` runs its
+/// code. A trap in that code leaves them counted.
+pub(crate) fn lend_scopes_to_turn<R>(generator: &AtomicUsize, body: impl FnOnce() -> R) -> R {
+    let open = generator.load(Ordering::Relaxed);
+    if open != 0 {
+        if let Some(turn) = turn_scopes() {
+            turn.fetch_add(open, Ordering::Relaxed);
+        }
+    }
+    let result = body();
+    let open = generator.load(Ordering::Relaxed);
+    if open != 0 {
+        if let Some(turn) = turn_scopes() {
+            turn.fetch_sub(open, Ordering::Relaxed);
+        }
+    }
+    result
 }
 
 /// End the invocation of a turn that a trap unwound. The generated adapter,
@@ -1027,7 +1099,6 @@ pub(crate) unsafe fn finish_dispatch_failure(
 mod tests {
     use super::*;
     use std::ffi::c_void;
-    use std::sync::atomic::Ordering;
 
     struct OwnedTestCoroState(*mut crate::coro_state::HewCoroState);
 

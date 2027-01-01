@@ -2107,6 +2107,8 @@ actor Reader {
 }
 
 fn main() {
+    // The signal must not end `main` before its wait.
+    os.shutdown_signal().close();
     let reader = spawn Reader;
     let _ = mailbox(reader).run();
     os.wait_for_shutdown();
@@ -2167,6 +2169,8 @@ actor Writer {
 }
 
 fn main() {
+    // The signal must not end `main` before its wait.
+    os.shutdown_signal().close();
     let writer = spawn Writer;
     let _ = mailbox(writer).send();
     os.wait_for_shutdown();
@@ -2244,6 +2248,8 @@ actor Reader {
 }
 
 fn main() {
+    // The signal must not end `main` before its wait.
+    os.shutdown_signal().close();
     let reader = spawn Reader;
     let _ = mailbox(reader).run();
     println("ready");

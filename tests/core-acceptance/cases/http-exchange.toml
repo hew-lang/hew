@@ -7,5 +7,5 @@ timeout_seconds = 60
 engines = ["threads", "module"]
 
 [case.expected]
-stdout = "second listener: true\nnonsense refused\nget: 201 [application/json] GET /a?b=1 <>\npost: 201 [application/json] POST /p <héllo>\nput: 201 [application/json] PUT /q <x>\nmoved: 200 [application/json] here\nserver: InvalidArgument(HTTP response status 999 must be in 100..=599)\nbad: 500 [none] \nslow: HTTP request timed out: HTTP request: I/O deadline expired\nserver done\nmethod: HTTP invalid request: unsupported HTTP method: BREW\nconnection refused after close\n"
+stdout = "second listener: true\nnonsense refused\nget: 201 [application/json] GET /a?b=1 <>\npost: 201 [application/json] POST /p <héllo>\nput: 201 [application/json] PUT /q <x>\nmoved: 200 [application/json] here\nserver: InvalidArgument: HTTP response status 999 must be in 100..=599\nbad: 500 [none] \nslow: TimedOut: HTTP request: I/O deadline expired\nserver done\nmethod: InvalidRequest: unsupported HTTP method: BREW\nconnection refused after close\n"
 exit = 0

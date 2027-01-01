@@ -1,0 +1,34 @@
+// `terminate` cuts the turn of a busy `#[background]` child. Virtual time does
+// not pass that end, which `main` waits for.
+#[background]
+actor Busy {
+    receive fn spin() {
+        var step = 0;
+        loop {
+            step = (step + 1) % 7;
+        }
+    }
+}
+
+actor Sleeper {
+    receive fn nap() {
+        sleep(1h);
+    }
+}
+
+supervisor App {
+    child busy: Busy;
+}
+
+fn main() {
+    let app = spawn App;
+    let sleeper = spawn Sleeper;
+    let _ = mailbox(sleeper).nap();
+    let _ = mailbox(app.busy).spin();
+    sleep(1ms);
+    let before = instant.now();
+    terminate(app);
+    stopped(app);
+    println(f"within a minute: {before.elapsed() < 1m}");
+    terminate(sleeper);
+}

@@ -342,6 +342,28 @@ impl Forest {
             .collect()
     }
 
+    /// Whether work of the program waits for the end of what is in `role`: the
+    /// stop of a supervisor above it, or a restart of an ordinary child that
+    /// takes it or a supervisor above it.
+    #[must_use]
+    pub fn work_awaits_end(&self, node: NodeId, role: RoleIx) -> bool {
+        self.is_ending(node) || self.path((node, role)).any(|at| self.serves_ordinary(at))
+    }
+
+    /// Whether a restart past its delay takes `role` and owes an ordinary child.
+    fn serves_ordinary(&self, (node, role): (NodeId, RoleIx)) -> bool {
+        let owed = self.foreground_returns();
+        let mut restarts = self.recoveries.of(node, role);
+        restarts.any(|(id, recovery)| {
+            let mut crashes = self.faults.answered_by(id);
+            let mut roles = recovery.failed.iter().chain(&recovery.taken);
+            !matches!(recovery.phase, Phase::Delayed { .. })
+                && !recovery.back.contains(&role)
+                && (crashes.any(|id| !self.faults[&id].background)
+                    || roles.any(|role| owed.contains(&(node, *role))))
+        })
+    }
+
     /// Each restart under way: whether it waits out a delay.
     pub fn restarts(&self) -> impl Iterator<Item = bool> + '_ {
         let all = self.recoveries.walk();

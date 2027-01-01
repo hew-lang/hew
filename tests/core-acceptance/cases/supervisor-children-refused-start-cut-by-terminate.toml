@@ -1,0 +1,14 @@
+[[case]]
+id = "supervisor-children-refused-start-cut-by-terminate"
+intent = "A member that a stop refuses runs its stop hook, and a later terminate of the supervisor cuts that hook instead of waiting for it. Single-threaded engines only: on threads, a program cannot order its stop after the end of the init's publication step, and executor_tests forces a late replacement's cut natively."
+source = "cases/supervisor-children-refused-start-cut-by-terminate.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["driver", "wasi", "vm"]
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "job stops\nclose seat 1\nfarm Terminated\nstopping\n"
+exit = 1

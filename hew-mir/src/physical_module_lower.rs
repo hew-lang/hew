@@ -220,10 +220,13 @@ fn lower_physical_with_inventory(
         .iter()
         .map(|(ty, _, _, shape, _)| (ty.clone(), shape.clone()))
         .collect();
+    let inert_by_ty =
+        compute_transfer_inert_unbudgeted(&shapes_by_ty, |ty| module.resources.contains_key(ty));
     let managed_types: BTreeMap<_, _> = raw_managed
         .into_iter()
         .map(|(ty, id, slot_bytes, shape, recipe)| {
             let has_managed_children = shape.has_managed_children(&|child| shapes_by_ty.get(child));
+            let transfer_inert_unbudgeted = inert_by_ty.get(&ty).copied().unwrap_or(false);
             (
                 ty,
                 super::PhysicalManagedType {
@@ -231,6 +234,7 @@ fn lower_physical_with_inventory(
                     slot_bytes,
                     shape,
                     has_managed_children,
+                    transfer_inert_unbudgeted,
                     recipe,
                 },
             )
@@ -1847,5 +1851,235 @@ pub(crate) fn terminator_result(terminator: &SemTerminator) -> Option<&hew_sir::
         | SemTerminator::CheckedBinary { result, .. }
         | SemTerminator::RecoverFault { result, .. } => Some(result),
         _ => None,
+    }
+}
+
+/// Greatest-fixed-point allowlist over the complete managed type graph:
+/// returns `true` only for types whose recursive storage graph contains
+/// strictly pure-data shapes (`Scalar`, `String`, `Bytes`, `Vector`, `Array`,
+/// `Slice`, `Map`, `Set`, non-resource `Aggregate`, non-resource `Variant`),
+/// and `false` for every type that is or can transitively reach a `#[resource]`,
+/// `Rc`/`Weak`, closure/function, `dyn` trait object, `Stream`, `Sink`,
+/// `Generator`, `Task`, `ActorCall`, actor handle, `AsyncIo`, or opaque handle.
+///
+/// Recursive cycles containing only allowlisted shapes (such as
+/// `type Node { kids: HashMap<string, Node> }`) terminate with `true`; any
+/// cycle that can reach a forbidden shape flips monotonically to `false`.
+fn compute_transfer_inert_unbudgeted(
+    shapes: &BTreeMap<ResolvedTy, hew_sir::ManagedStorageShape>,
+    is_resource: impl Fn(&ResolvedTy) -> bool,
+) -> BTreeMap<ResolvedTy, bool> {
+    use hew_sir::ManagedStorageShape as S;
+
+    let mut inert: BTreeMap<ResolvedTy, bool> = shapes
+        .iter()
+        .map(|(ty, shape)| {
+            let allowlisted = !is_resource(ty)
+                && matches!(
+                    shape,
+                    S::Scalar
+                        | S::String
+                        | S::Bytes
+                        | S::Vector { .. }
+                        | S::Array { .. }
+                        | S::Slice { .. }
+                        | S::Map { .. }
+                        | S::Set { .. }
+                        | S::Aggregate { .. }
+                        | S::Variant { .. }
+                );
+            (ty.clone(), allowlisted)
+        })
+        .collect();
+
+    loop {
+        let mut changed = false;
+        for (ty, shape) in shapes {
+            if !inert.get(ty).copied().unwrap_or(false) {
+                continue;
+            }
+            let children_inert = match shape {
+                S::Scalar | S::String | S::Bytes => true,
+                S::Vector { element }
+                | S::Array { element, .. }
+                | S::Slice { element }
+                | S::Set { element } => inert.get(element).copied().unwrap_or(false),
+                S::Map { key, value } => {
+                    inert.get(key).copied().unwrap_or(false)
+                        && inert.get(value).copied().unwrap_or(false)
+                }
+                S::Aggregate { fields } => fields
+                    .iter()
+                    .all(|field| inert.get(field).copied().unwrap_or(false)),
+                S::Variant { cases, .. } => cases
+                    .iter()
+                    .flatten()
+                    .all(|field| inert.get(field).copied().unwrap_or(false)),
+                S::Handle(_)
+                | S::Callable { .. }
+                | S::Shared { .. }
+                | S::Dynamic
+                | S::Generator { .. }
+                | S::ActorCall { .. }
+                | S::Provider { .. } => false,
+            };
+            if !children_inert {
+                inert.insert(ty.clone(), false);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    inert
+}
+
+#[cfg(test)]
+mod transfer_inert_tests {
+    use super::compute_transfer_inert_unbudgeted;
+    use hew_sir::{ManagedHandleKind, ManagedProviderKind, ManagedStorageShape as S};
+    use hew_types::{BuiltinType, ResolvedTy, TypeHead};
+    use std::collections::BTreeMap;
+
+    fn named(id: u64) -> ResolvedTy {
+        ResolvedTy::Array(Box::new(ResolvedTy::Unit), id)
+    }
+
+    fn map_ty(key: ResolvedTy, val: ResolvedTy) -> ResolvedTy {
+        ResolvedTy::Named {
+            head: TypeHead::Builtin(BuiltinType::HashMap),
+            args: vec![key, val],
+            is_opaque: false,
+        }
+    }
+
+    #[test]
+    fn recursive_pure_data_node_is_inert() {
+        let node = named(1);
+        let kids = map_ty(ResolvedTy::String, node.clone());
+        let mut shapes = BTreeMap::new();
+        shapes.insert(ResolvedTy::String, S::String);
+        shapes.insert(ResolvedTy::I64, S::Scalar);
+        shapes.insert(
+            kids.clone(),
+            S::Map {
+                key: ResolvedTy::String,
+                value: node.clone(),
+            },
+        );
+        shapes.insert(
+            node.clone(),
+            S::Aggregate {
+                fields: vec![ResolvedTy::String, kids.clone()],
+            },
+        );
+        let inert = compute_transfer_inert_unbudgeted(&shapes, |_| false);
+        assert_eq!(inert.get(&node), Some(&true));
+        assert_eq!(inert.get(&kids), Some(&true));
+    }
+
+    #[test]
+    fn recursive_node_with_any_provider_or_resource_is_not_inert() {
+        let forbidden_shapes: Vec<(&str, S)> = vec![
+            (
+                "rc",
+                S::Shared {
+                    payload: ResolvedTy::I64,
+                    weak: false,
+                },
+            ),
+            ("closure", S::Callable { captures: None }),
+            ("dyn_obj", S::Dynamic),
+            (
+                "stream",
+                S::Provider {
+                    kind: ManagedProviderKind::Stream,
+                    children: vec![ResolvedTy::I64],
+                },
+            ),
+            (
+                "sink",
+                S::Provider {
+                    kind: ManagedProviderKind::Sink,
+                    children: vec![ResolvedTy::I64],
+                },
+            ),
+            (
+                "task",
+                S::Provider {
+                    kind: ManagedProviderKind::Task,
+                    children: vec![ResolvedTy::I64],
+                },
+            ),
+            (
+                "generator",
+                S::Generator {
+                    yielded: ResolvedTy::I64,
+                    returned: ResolvedTy::Unit,
+                    payload_bytes: 8,
+                },
+            ),
+            ("actor_ref", S::Handle(ManagedHandleKind::Actor)),
+            ("opaque_handle", S::Handle(ManagedHandleKind::Pointer)),
+        ];
+
+        for (idx, (label, bad_shape)) in forbidden_shapes.into_iter().enumerate() {
+            let base = (idx as u64 + 1) * 10;
+            let bad = named(base);
+            let node = named(base + 1);
+            let kids = map_ty(ResolvedTy::String, node.clone());
+            let mut shapes = BTreeMap::new();
+            shapes.insert(ResolvedTy::String, S::String);
+            shapes.insert(bad.clone(), bad_shape);
+            shapes.insert(
+                kids.clone(),
+                S::Map {
+                    key: ResolvedTy::String,
+                    value: node.clone(),
+                },
+            );
+            shapes.insert(
+                node.clone(),
+                S::Aggregate {
+                    fields: vec![bad.clone(), kids.clone()],
+                },
+            );
+            let inert = compute_transfer_inert_unbudgeted(&shapes, |_| false);
+            assert_eq!(inert.get(&bad), Some(&false), "{label} leaf");
+            assert_eq!(inert.get(&node), Some(&false), "{label} recursive node");
+            assert_eq!(inert.get(&kids), Some(&false), "{label} enclosing map");
+        }
+
+        // Resource struct inside a recursive node must also fail closed.
+        let res = named(900);
+        let node = named(901);
+        let kids = map_ty(ResolvedTy::String, node.clone());
+        let mut shapes = BTreeMap::new();
+        shapes.insert(ResolvedTy::String, S::String);
+        shapes.insert(
+            res.clone(),
+            S::Aggregate {
+                fields: vec![ResolvedTy::I64],
+            },
+        );
+        shapes.insert(ResolvedTy::I64, S::Scalar);
+        shapes.insert(
+            kids.clone(),
+            S::Map {
+                key: ResolvedTy::String,
+                value: node.clone(),
+            },
+        );
+        shapes.insert(
+            node.clone(),
+            S::Aggregate {
+                fields: vec![res.clone(), kids.clone()],
+            },
+        );
+        let inert = compute_transfer_inert_unbudgeted(&shapes, |ty| *ty == res);
+        assert_eq!(inert.get(&res), Some(&false));
+        assert_eq!(inert.get(&node), Some(&false));
+        assert_eq!(inert.get(&kids), Some(&false));
     }
 }

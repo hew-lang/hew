@@ -202,9 +202,10 @@ pub(crate) unsafe fn is_inert(
         && destination.is_none()
         // SAFETY: the caller retains the layout.
         && unsafe { layout.as_ref() }.is_some_and(|layout| {
-            (layout.ownership_kind == hew_cabi::value::HewTypeOwnershipKind::Plain
-                && layout.drop_fn.is_none()
-                && layout.release_start.is_none())
+            layout.is_transfer_inert_unbudgeted()
+                || (layout.ownership_kind == hew_cabi::value::HewTypeOwnershipKind::Plain
+                    && layout.drop_fn.is_none()
+                    && layout.release_start.is_none())
                 // SAFETY: a live layout retains its managed descriptor.
                 || unsafe { layout.managed.as_ref() }.is_some_and(|managed| match managed.visit {
                     None => true,

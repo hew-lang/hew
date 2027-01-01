@@ -146,6 +146,14 @@ impl HewValueLayout {
     /// element may drop directly via `drop_fn` without boxing a release cursor.
     pub const DIRECT_DROP: u8 = 0x01;
 
+    /// Bit in [`Self::release_flags`] certifying that the complete recursive
+    /// type graph contains no transfer provider (`Rc`/`Weak`, closure/fn,
+    /// `dyn` trait object, `#[resource]`, `Stream`/`Sink`, `Generator`,
+    /// `Task`, `ActorCall`, actor handle, or opaque handle), so moving a value
+    /// between two unbudgeted turns needs no freeze or rebind walk. `0` fails
+    /// safe to walking.
+    pub const TRANSFER_INERT_UNBUDGETED: u8 = 0x02;
+
     /// Whether a displaced value of this layout may drop directly via `drop_fn`.
     #[inline]
     #[must_use]
@@ -153,6 +161,14 @@ impl HewValueLayout {
         (self.release_flags & Self::DIRECT_DROP) != 0
             && self.release_start.is_none()
             && self.drop_fn.is_some()
+    }
+
+    /// Whether this layout is compiler-certified to contain no transfer
+    /// providers anywhere in its recursive type graph.
+    #[inline]
+    #[must_use]
+    pub const fn is_transfer_inert_unbudgeted(&self) -> bool {
+        (self.release_flags & Self::TRANSFER_INERT_UNBUDGETED) != 0
     }
 }
 

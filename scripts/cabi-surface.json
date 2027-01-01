@@ -457,12 +457,12 @@
         "wasm32-wasip1"
       ],
       "classification": "non-declarable",
-      "extent": "no-in-signature-extent",
+      "extent": "length-or-count",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_prepare_managed_state( HewLocalPidId, *mut HewCoroState, *mut *mut HewFault, ) -> i32",
-        "wasm32-wasip1": "fn hew_actor_prepare_managed_state( HewLocalPidId, *mut HewCoroState, *mut *mut HewFault, ) -> i32"
+        "native": "fn hew_actor_prepare_managed_state( HewLocalPidId, *mut HewCoroState, *const HewManagedFrameOperation, usize, *mut *mut HewFault, ) -> i32",
+        "wasm32-wasip1": "fn hew_actor_prepare_managed_state( HewLocalPidId, *mut HewCoroState, *const HewManagedFrameOperation, usize, *mut *mut HewFault, ) -> i32"
       },
       "symbol": "hew_actor_prepare_managed_state"
     },
@@ -13455,8 +13455,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_native_actor_observe_new( HewLocalPidId, u8, *const HewWaker, ) -> *mut HewNativeActorObservation",
-        "wasm32-wasip1": "fn hew_native_actor_observe_new( HewLocalPidId, u8, *const HewWaker, ) -> *mut HewNativeActorObservation"
+        "native": "fn hew_native_actor_observe_new( HewLocalPidId, u8, *const HewCoroState, ) -> *mut HewNativeActorObservation",
+        "wasm32-wasip1": "fn hew_native_actor_observe_new( HewLocalPidId, u8, *const HewCoroState, ) -> *mut HewNativeActorObservation"
       },
       "symbol": "hew_native_actor_observe_new"
     },
@@ -13496,12 +13496,12 @@
         "wasm32-wasip1"
       ],
       "classification": "non-declarable",
-      "extent": "not-applicable",
+      "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_native_actor_unlink( HewLocalPidId)",
-        "wasm32-wasip1": "fn hew_native_actor_unlink( HewLocalPidId)"
+        "native": "fn hew_native_actor_unlink( *const HewCoroState, HewLocalPidId, )",
+        "wasm32-wasip1": "fn hew_native_actor_unlink( *const HewCoroState, HewLocalPidId, )"
       },
       "symbol": "hew_native_actor_unlink"
     },
@@ -16917,6 +16917,21 @@
         "wasm32-wasip1": "fn hew_release_sync( *mut HewReleaseCursor)"
       },
       "symbol": "hew_release_sync"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_release_unpublished( *mut HewReleaseCursor, ) -> *mut HewReleaseCursor",
+        "wasm32-wasip1": "fn hew_release_unpublished( *mut HewReleaseCursor, ) -> *mut HewReleaseCursor"
+      },
+      "symbol": "hew_release_unpublished"
     },
     {
       "availability": [
@@ -20714,6 +20729,21 @@
         "wasm32-wasip1": "fn hew_supervisor_direct_id( *mut HewSupervisor, ) -> HewLocalPidId"
       },
       "symbol": "hew_supervisor_direct_id"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "length-or-count",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_supervisor_handoff_poll( *const HewCoroState, *const HewManagedFrameOperation, usize, *mut *mut HewSupervisorHandoff, ) -> i32",
+        "wasm32-wasip1": "fn hew_supervisor_handoff_poll( *const HewCoroState, *const HewManagedFrameOperation, usize, *mut *mut HewSupervisorHandoff, ) -> i32"
+      },
+      "symbol": "hew_supervisor_handoff_poll"
     },
     {
       "availability": [

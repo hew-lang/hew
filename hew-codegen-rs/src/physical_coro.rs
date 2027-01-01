@@ -950,6 +950,52 @@ impl<'ctx> Frame<'ctx> {
         Ok(())
     }
 
+    /// Name `values`, each a layout and its slot, in a table that lives as long
+    /// as this frame.
+    pub(super) fn value_table(
+        &self,
+        ctx: &'ctx Context,
+        builder: &Builder<'ctx>,
+        values: &[(PointerValue<'ctx>, PointerValue<'ctx>)],
+        name: &str,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        if values.is_empty() {
+            return Ok(ctx.ptr_type(AddressSpace::default()).const_null());
+        }
+        let row_ty = self.managed_frame_operation_type;
+        let count = u32::try_from(values.len())
+            .map_err(|_| CodegenError::FailClosed("too many values in a table".into()))?;
+        let table_ty = row_ty.array_type(count);
+        let table = self.storage(ctx, table_ty.into(), name)?;
+        for (index, (layout, slot)) in (0..count).zip(values) {
+            // SAFETY: each index names one declared entry of the exact table.
+            let row = unsafe {
+                builder.build_in_bounds_gep(
+                    table_ty,
+                    table,
+                    &[
+                        ctx.i32_type().const_zero(),
+                        ctx.i32_type().const_int(u64::from(index), false),
+                    ],
+                    name,
+                )
+            }
+            .llvm_ctx("address a value table row")?;
+            for (index, entry) in [
+                (managed_frame_operation::LAYOUT, layout),
+                (managed_frame_operation::SLOT, slot),
+            ] {
+                let field = builder
+                    .build_struct_gep(row_ty, row, index, name)
+                    .llvm_ctx("address a value table field")?;
+                builder
+                    .build_store(field, *entry)
+                    .llvm_ctx("name a value in its table")?;
+            }
+        }
+        Ok(table)
+    }
+
     fn ramp_builder(&self, ctx: &'ctx Context) -> Builder<'ctx> {
         let builder = ctx.create_builder();
         builder.position_before(&self.start.get_terminator().expect("closed coroutine ramp"));

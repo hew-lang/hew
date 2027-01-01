@@ -45,7 +45,7 @@ pub enum HewManagedWalkKind {
 
 impl HewManagedWalkKind {
     /// Provider transfer follows known typed descendants independently of
-    /// quota accounting. Foreign payloads still refuse bounded acquisition.
+    /// quota accounting.
     #[must_use]
     pub const fn is_transfer(self) -> bool {
         matches!(

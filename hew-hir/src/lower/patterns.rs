@@ -373,15 +373,6 @@ pub(super) fn collect_match_payload_predicates(
     }
 }
 
-pub(super) fn constructor_payload_aggregate_subpatterns(pattern: &Pattern) -> bool {
-    let Some((_, patterns)) = tuple_variant_pattern_parts(pattern) else {
-        return false;
-    };
-    patterns
-        .iter()
-        .any(|(sub_pat, _)| payload_aggregate_subpattern(sub_pat))
-}
-
 /// Whether a payload slot's subpattern destructures an aggregate: a non-empty
 /// tuple or a record. A record-shaped constructor in a slot is a nested
 /// variant only when the checker resolved it as one, so callers skip those
@@ -396,54 +387,40 @@ fn payload_aggregate_subpattern(pattern: &Pattern) -> bool {
     ) || matches!(pattern, Pattern::Tuple(items) if !items.is_empty())
 }
 
-/// Whether a struct-variant arm pattern (`Variant { field: (a, b) }`) has an
-/// aggregate field subpattern. The checker records payload bindings only for
-/// plain identifiers, so these need `lower_struct_variant_payload_aggregates`.
-pub(super) fn struct_variant_payload_aggregate_subpatterns(pattern: &Pattern) -> bool {
-    let Some((_, fields)) = struct_variant_pattern_parts(pattern) else {
-        return false;
+/// Where a payload subpattern stands in its variant.
+#[derive(Clone, Copy)]
+enum PayloadSlot<'p> {
+    Position(usize),
+    Field(&'p str),
+}
+
+/// A constructor pattern's name and written payload subpatterns. Shorthand
+/// fields (`{ x }`) have no subpattern and are left out.
+fn variant_payload_slots(pattern: &Pattern) -> (&str, Vec<(PayloadSlot<'_>, &Spanned<Pattern>)>) {
+    use hew_parser::ast::NominalPatternPayload;
+    let (name, payload) = match pattern {
+        Pattern::NominalPath { path, payload } => (nominal_path_leaf(path), payload.as_ref()),
+        Pattern::ContextVariant(context) => {
+            (Some(context.name.name.as_str()), context.payload.as_ref())
+        }
+        _ => (None, None),
     };
-    fields.iter().any(|pf| {
-        pf.pattern
-            .as_ref()
-            .is_some_and(|(sub_pat, _)| payload_aggregate_subpattern(sub_pat))
-    })
-}
-
-pub(super) fn tuple_variant_pattern_parts(
-    pattern: &Pattern,
-) -> Option<(&str, &[Spanned<Pattern>])> {
-    match pattern {
-        Pattern::NominalPath {
-            path,
-            payload: Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)),
-        } => Some((nominal_path_leaf(path)?, patterns)),
-        Pattern::ContextVariant(context) => match context.payload.as_ref() {
-            Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)) => {
-                Some((context.name.name.as_str(), patterns))
-            }
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-pub(super) fn struct_variant_pattern_parts(
-    pattern: &Pattern,
-) -> Option<(&str, &[hew_parser::ast::PatternField])> {
-    match pattern {
-        Pattern::NominalPath {
-            path,
-            payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
-        } => Some((nominal_path_leaf(path)?, fields)),
-        Pattern::ContextVariant(context) => match context.payload.as_ref() {
-            Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => {
-                Some((context.name.name.as_str(), fields))
-            }
-            _ => None,
-        },
-        _ => None,
-    }
+    let slots = match payload {
+        None => Vec::new(),
+        Some(NominalPatternPayload::Tuple(patterns)) => patterns
+            .iter()
+            .enumerate()
+            .map(|(index, pattern)| (PayloadSlot::Position(index), pattern))
+            .collect(),
+        Some(NominalPatternPayload::Record { fields, .. }) => fields
+            .iter()
+            .filter_map(|field| {
+                let pattern = field.pattern.as_ref()?;
+                Some((PayloadSlot::Field(field.name.name.as_str()), pattern))
+            })
+            .collect(),
+    };
+    (name.unwrap_or_default(), slots)
 }
 
 impl LowerCtx<'_> {
@@ -806,15 +783,14 @@ impl LowerCtx<'_> {
         }
     }
 
-    /// Destructure a constructor pattern's aggregate payload subpatterns (the
-    /// `(n, s)` in `Ok((n, s))`): each aggregate field is bound to a synthetic
-    /// temp, and the returned prelude destructures the temp into the leaf
-    /// binders. Shared by `match` and `let`-`else`. Returns
+    /// Destructure a variant pattern's aggregate payload subpatterns (the
+    /// `(n, s)` in `Ok((n, s))` or `Variant { field: (n, s) }`): each aggregate
+    /// field is bound to a synthetic temp, and the returned prelude
+    /// destructures the temp into the leaf binders. Returns
     /// `(prelude, had_error)`.
-    pub(super) fn lower_constructor_payload_aggregates(
+    fn lower_variant_payload_aggregates(
         &mut self,
-        ctor_name: &str,
-        sub_patterns: &[Spanned<Pattern>],
+        pattern: &Pattern,
         nested: &[hew_types::PayloadVariantPattern],
         scrutinee_ty: &ResolvedTy,
         bindings: &mut Vec<HirMatchArmBinding>,
@@ -822,72 +798,8 @@ impl LowerCtx<'_> {
     ) -> (Vec<HirStmt>, bool) {
         let mut prelude = Vec::new();
         let mut had_error = false;
-        for (field_idx, (sub_pat, sub_span)) in sub_patterns.iter().enumerate() {
-            if !payload_aggregate_subpattern(sub_pat)
-                || nested.iter().any(|pattern| pattern.field_idx == field_idx)
-            {
-                continue;
-            }
-            let field_ty = match self.instantiated_variant_fields(ctor_name, scrutinee_ty) {
-                Ok(mut fields) if field_idx < fields.len() => fields.swap_remove(field_idx).1,
-                Ok(_) => continue,
-                Err(reason) => {
-                    self.missing_checked_fact(sub_span.clone(), reason, owning_pass);
-                    had_error = true;
-                    continue;
-                }
-            };
-            let Ok(field_idx_u32) = u32::try_from(field_idx) else {
-                self.missing_checked_fact(
-                    sub_span.clone(),
-                    "payload aggregate field index exceeds u32::MAX",
-                    owning_pass,
-                );
-                had_error = true;
-                continue;
-            };
-            let temp_name = format!("__hew_payload_{}_{}", field_idx, self.ids.binding().0);
-            let bound = self.bind(temp_name.clone(), field_ty.clone(), false, sub_span.clone());
-            let temp_id = bound.id;
-            bindings.push(HirMatchArmBinding {
-                span: bound.span.clone(),
-                binding: temp_id,
-                field_idx: field_idx_u32,
-                name: temp_name.clone(),
-                ty: field_ty.clone(),
-                origin: bound.origin,
-            });
-            let temp_ref =
-                self.binding_ref_expr(temp_name, temp_id, field_ty.clone(), sub_span.clone());
-            self.lower_pattern_value_into_stmts(
-                &(sub_pat.clone(), sub_span.clone()),
-                temp_ref,
-                field_ty,
-                &mut prelude,
-                sub_span.clone(),
-            );
-        }
-        (prelude, had_error)
-    }
-
-    /// The struct-variant counterpart of
-    /// `lower_constructor_payload_aggregates`
-    /// (`Variant { field: (a, b) }`). Fields are matched by name, since
-    /// pattern order need not follow declaration order.
-    pub(super) fn lower_struct_variant_payload_aggregates(
-        &mut self,
-        variant_name: &str,
-        fields: &[hew_parser::ast::PatternField],
-        scrutinee_ty: &ResolvedTy,
-        bindings: &mut Vec<HirMatchArmBinding>,
-        owning_pass: &'static str,
-    ) -> (Vec<HirStmt>, bool) {
-        let mut prelude = Vec::new();
-        let mut had_error = false;
-        for pf in fields {
-            let Some((sub_pat, sub_span)) = &pf.pattern else {
-                continue;
-            };
+        let (variant_name, slots) = variant_payload_slots(pattern);
+        for (slot, (sub_pat, sub_span)) in slots {
             if !payload_aggregate_subpattern(sub_pat) {
                 continue;
             }
@@ -899,13 +811,20 @@ impl LowerCtx<'_> {
                     continue;
                 }
             };
-            let Some((field_idx, (_, field_ty))) = field_decls
-                .into_iter()
-                .enumerate()
-                .find(|(_, (name, _))| name == pf.name.name.as_str())
+            let Some((field_idx, (_, field_ty))) =
+                field_decls
+                    .into_iter()
+                    .enumerate()
+                    .find(|(index, (name, _))| match slot {
+                        PayloadSlot::Position(position) => *index == position,
+                        PayloadSlot::Field(field) => name == field,
+                    })
             else {
                 continue;
             };
+            if nested.iter().any(|pattern| pattern.field_idx == field_idx) {
+                continue;
+            }
             let Ok(field_idx_u32) = u32::try_from(field_idx) else {
                 self.missing_checked_fact(
                     sub_span.clone(),
@@ -1348,9 +1267,10 @@ impl LowerCtx<'_> {
                         continue;
                     }
                 };
-            let has_payload_aggregate_subpatterns =
-                constructor_payload_aggregate_subpatterns(&arm.pattern.0)
-                    || struct_variant_payload_aggregate_subpatterns(&arm.pattern.0);
+            let has_payload_aggregate_subpatterns = variant_payload_slots(&arm.pattern.0)
+                .1
+                .iter()
+                .any(|(_, (sub_pat, _))| payload_aggregate_subpattern(sub_pat));
 
             // Only a variant payload, record or tuple has slots to nest into.
             if !resolution.payload_variant_patterns.is_empty()
@@ -1420,23 +1340,10 @@ impl LowerCtx<'_> {
             }
 
             let mut body_prelude = Vec::new();
-            if let Some((name, patterns)) = tuple_variant_pattern_parts(&arm.pattern.0) {
-                let (prelude, had_error) = self.lower_constructor_payload_aggregates(
-                    name,
-                    patterns,
+            if matches!(predicate, HirMatchArmPredicate::EnumVariant { .. }) {
+                let (prelude, had_error) = self.lower_variant_payload_aggregates(
+                    &arm.pattern.0,
                     &resolution.payload_variant_patterns,
-                    &scrutinee_hir.ty,
-                    &mut bindings,
-                    "match-expression-substrate",
-                );
-                body_prelude = prelude;
-                binding_error |= had_error;
-            } else if let Some((name, fields)) = struct_variant_pattern_parts(&arm.pattern.0) {
-                // A no-op unless a struct-variant field has an aggregate
-                // subpattern.
-                let (prelude, had_error) = self.lower_struct_variant_payload_aggregates(
-                    name,
-                    fields,
                     &scrutinee_hir.ty,
                     &mut bindings,
                     "match-expression-substrate",

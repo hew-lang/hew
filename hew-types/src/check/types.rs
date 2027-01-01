@@ -744,6 +744,13 @@ pub struct TypeCheckOutput {
     /// rewrite bridge and never reclassifies the receiver type downstream.
     pub actor_method_dispatch: HashMap<SpanKey, ActorMethodKind>,
     pub actor_delivery_calls: HashMap<SpanKey, crate::actor_delivery::ActorDeliveryCall>,
+    /// Actor handlers and methods that run only when something calls them. An
+    /// actor's other callbacks (hooks, `#[every]` handlers, interceptors) can
+    /// run once it is spawned.
+    pub called_actor_members: HashSet<crate::DefId>,
+    /// The declaration each expression names as a value: `K.f` in
+    /// `xs.map(K.f)`, a function or a compiler callable such as `to_string`.
+    pub function_values: HashMap<SpanKey, crate::DefId>,
     /// Checker-owned machine method dispatch decisions keyed by the method call span.
     ///
     /// Populated for every accepted `.step()` / `.state_name()` call on a
@@ -4225,6 +4232,8 @@ pub struct Checker {
     pub(super) try_width_casts: HashMap<SpanKey, (Ty, Ty)>,
     pub(super) actor_method_dispatch: HashMap<SpanKey, ActorMethodKind>,
     pub(super) actor_delivery_calls: HashMap<SpanKey, crate::actor_delivery::ActorDeliveryCall>,
+    pub(super) called_actor_members: HashSet<crate::DefId>,
+    pub(super) function_values: crate::LayeredMap<SpanKey, crate::DefId>,
     /// Machine method dispatch side-table. Mirrors [`TypeCheckOutput::machine_method_dispatch`].
     pub(super) machine_method_dispatch: HashMap<SpanKey, MachineMethodKind>,
     /// Function-tail Ok-coercion sites. Mirrors
@@ -5251,6 +5260,8 @@ impl Checker {
             try_width_casts: HashMap::default(),
             actor_method_dispatch: HashMap::default(),
             actor_delivery_calls: HashMap::default(),
+            called_actor_members: HashSet::default(),
+            function_values: crate::LayeredMap::default(),
             machine_method_dispatch: HashMap::default(),
             tail_ok_coercions: HashSet::default(),
             yield_ok_coercions: HashSet::default(),

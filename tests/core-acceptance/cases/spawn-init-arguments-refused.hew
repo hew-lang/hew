@@ -1,0 +1,60 @@
+// A new actor that can't hold its `init` arguments never starts. The spawner
+// still owns them: the resource closes once, and the values that it shares
+// with the refused spawn stay usable in its own account.
+#[resource]
+type Ticket {
+    label: string;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.label}");
+    }
+}
+
+#[max_heap(6000)]
+actor Small {
+    var text: string;
+    var names: Vec<string>;
+    let ticket: Ticket;
+
+    init(text0: string, names0: Vec<string>, ticket0: Ticket) {
+        println("init must not run");
+        text = text0;
+        names = names0;
+        ticket = ticket0;
+    }
+
+    receive fn size() -> i64 {
+        text.len() + names.len()
+    }
+}
+
+#[max_heap(60000)]
+actor Spawner {
+    receive fn round(label: string) -> i64 {
+        var text = "t".repeat(7000);
+        var names = ["a".repeat(5000), "b".repeat(5000)];
+        scope {
+            let small = spawn Small { text0: text, names0: names, ticket0: Ticket { label: label } };
+            println(f"{small.size().is_ok()}");
+        } handle failure {
+            match failure {
+                .Fault { message } => println(message),
+                .Deadline { message } => panic(message),
+            }
+        };
+        text += "!";
+        names.push("c");
+        text.len() + names.len()
+    }
+}
+
+fn main() {
+    let spawner = spawn Spawner;
+    for label in ["one", "two", "three"] {
+        println(spawner.round(label).expect("round"));
+    }
+    stop(spawner);
+    stopped(spawner);
+}

@@ -1219,11 +1219,19 @@ impl Verifier {
                 }
                 if let Some(value) = value {
                     self.expr(value);
-                    // An inferred generator can be yielded through a written
-                    // handle type. SIR verifies the view when moving the item.
-                    let generator_view = value.ty.generator_parts().is_some()
-                        && yield_ty.generator_parts().is_some();
-                    if value.ty != *yield_ty && !generator_view {
+                    // An inferred generator or a function can be yielded
+                    // through a written type. SIR verifies the view when
+                    // moving the item.
+                    let callable = |ty: &ResolvedTy| {
+                        matches!(
+                            ty.callable_body(),
+                            ResolvedTy::Function { .. } | ResolvedTy::Closure { .. }
+                        )
+                    };
+                    let view = (value.ty.generator_parts().is_some()
+                        && yield_ty.generator_parts().is_some())
+                        || (callable(&value.ty) && callable(yield_ty));
+                    if value.ty != *yield_ty && !view {
                         self.diagnostics.push(self.diagnostic(
                             HirDiagnosticKind::CheckerBoundaryViolation {
                                 name: "yield".to_string(),

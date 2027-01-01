@@ -796,6 +796,8 @@ impl Checker {
             );
         }
         let (fact_context, facts) = service.into_parts();
+        let fact_context =
+            fact_context.with_implicitly_called_methods(self.implicitly_called_methods());
         if self.finalization_memo.is_recording() {
             if let Some(base) = memo_rows {
                 visited.extend(base.type_fact_visited.iter().cloned());
@@ -847,6 +849,34 @@ impl Checker {
         context.with_trait_selection(Some(std::sync::Arc::new(std::sync::Mutex::new(
             self.trait_selection_checker(),
         ))))
+    }
+
+    /// The methods the compiler can call where the source has no call: those
+    /// that fill a slot of a trait in [`crate::LangItem::is_called_implicitly`]
+    /// or of a compiler predicate, directly or through a trait that extends it.
+    fn implicitly_called_methods(&self) -> Vec<crate::DefId> {
+        let mut methods: Vec<_> = self
+            .impl_method_binders
+            .iter()
+            .filter(|(method, binders)| {
+                let Some(implemented) = &binders.implemented_trait else {
+                    return false;
+                };
+                let name = self.defs.name(**method);
+                let implicit = |id| self.lang_items.is_called_implicitly(id);
+                match self.declaring_trait_of(implemented.trait_id, name.as_str()) {
+                    Some(declaring) => implicit(declaring),
+                    // A predicate has no declared slots.
+                    None => self
+                        .trait_closure(implemented.trait_id)
+                        .into_iter()
+                        .any(implicit),
+                }
+            })
+            .map(|(method, _)| *method)
+            .collect();
+        methods.sort_unstable();
+        methods
     }
 
     /// Snapshot the declaration authority used to classify accepted types.
@@ -4433,6 +4463,8 @@ impl Checker {
             },
             actor_method_dispatch: std::mem::take(&mut self.actor_method_dispatch),
             actor_delivery_calls: std::mem::take(&mut self.actor_delivery_calls),
+            called_actor_members: std::mem::take(&mut self.called_actor_members),
+            function_values: self.function_values.take_rows(),
             machine_method_dispatch: std::mem::take(&mut self.machine_method_dispatch),
             tail_ok_coercions: std::mem::take(&mut self.tail_ok_coercions),
             yield_ok_coercions: std::mem::take(&mut self.yield_ok_coercions),
@@ -4675,6 +4707,7 @@ impl Checker {
         self.callable_return_candidates.freeze();
         self.callable_receiver_outputs.freeze();
         self.direct_call_targets.freeze();
+        self.function_values.freeze();
         self.call_type_args.freeze();
         self.method_call_receiver_kinds.freeze();
         self.method_call_rewrites.freeze();

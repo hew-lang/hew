@@ -1,0 +1,56 @@
+// A method that consumes a trait object frees the object's box, and an actor
+// with a memory limit gets the box's charge back. Later values use the same
+// storage, so a charge that stays behind meets one of them at its address.
+
+trait Job {
+    fn finish(consume self) -> i64;
+}
+
+type Labelled {
+    n: i64;
+    label: string;
+}
+
+type Empty {
+}
+
+impl Job for Labelled {
+    fn finish(consume self) -> i64 {
+        self.n + self.label.len()
+    }
+}
+
+impl Job for Empty {
+    fn finish(consume self) -> i64 {
+        1
+    }
+}
+
+#[max_heap(20000)]
+actor Worker {
+    var kept: Vec<Vec<i64>> = [];
+
+    receive fn run(i: i64) -> i64 {
+        let labelled: dyn Job = Labelled { n: i, label: "x".repeat(20) };
+        let empty: dyn Job = Empty {};
+        let dropped: dyn Job = Labelled { n: i, label: "y".repeat(20) };
+        let sum = labelled.finish() + empty.finish();
+        if kept.len() == 50 {
+            kept = [];
+        }
+        kept.push([i, sum, 3]);
+        sum
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    var sum = 0;
+    for i in 0..3000 {
+        sum = sum + worker.run(i).expect("run");
+    }
+    println(sum);
+    stop(worker);
+    stopped(worker);
+    println("end");
+}

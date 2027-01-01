@@ -341,6 +341,12 @@ jobs:
           make -o hew-native core-starved CORE_STARVED_SEED=${{ github.run_number }} \
             CORE_ACCEPTANCE_ARGS="--partition $(((${{ github.run_number }} * 2 + ${{ matrix.shard }}) % 8))/8"
 
+      # Every program again, with a memory account for each actor.
+      - name: Check the memory accounts of compiled programs
+        if: ${{ !cancelled() }}
+        run: |
+          make -o hew-native core-accounts CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/2"
+
   # macOS and Windows wait for sockets, timers and locks through code of their
   # own. A quarter of the programs runs there each night, chosen by the run's
   # number. Windows has no TSan, so there the pauses run alone.

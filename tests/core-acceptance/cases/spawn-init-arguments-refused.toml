@@ -1,0 +1,12 @@
+[[case]]
+id = "spawn-init-arguments-refused"
+intent = "An actor that can't hold its init arguments never starts, and the spawner still owns them: a resource closes once."
+source = "cases/spawn-init-arguments-refused.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+workers = [4]
+
+[case.expected]
+stdout = "close one\nHeapExceeded\n7004\nclose two\nHeapExceeded\n7004\nclose three\nHeapExceeded\n7004\n"
+exit = 0

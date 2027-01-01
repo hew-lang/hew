@@ -666,7 +666,7 @@ impl Checker {
                         "constant initializer divides by zero".to_string()
                     }
                     ConstEvalError::ShiftOutOfRange => {
-                        "constant initializer shifts by a negative count or by all of the operand's bits"
+                        "constant initializer shifts by a negative count or by at least the operand's width"
                             .to_string()
                     }
                     ConstEvalError::OutOfRange => format!(

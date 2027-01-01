@@ -208,7 +208,8 @@ pub unsafe extern "C" fn hew_dyn_box_free(ptr: *mut u8, size: usize, align: usiz
     unsafe { alloc::dealloc(ptr, layout) };
 }
 
-/// Release an already-consumed erased box and its defining-code owner.
+/// Release an already-consumed erased box, its charge and its defining-code
+/// owner.
 /// # Safety
 /// `data` is an allocation from `hew_dyn_box_alloc` whose concrete value has
 /// been consumed. `vtable` is its exact table and carries one code root.
@@ -221,6 +222,17 @@ pub unsafe extern "C" fn hew_dyn_box_release(data: *mut u8, vtable: *const HewVt
         // SAFETY: the consumed carrier transfers exactly one descriptor root.
         unsafe { crate::code_owner::CodeRoot::take(layout.code_owner) }
     });
+    // The box leaves the account before its address can name another one.
+    // SAFETY: the retained root pins the concrete value's descriptor.
+    let managed = unsafe {
+        table
+            .value_layout
+            .as_ref()
+            .and_then(|layout| layout.managed.as_ref())
+    };
+    if let (Some(managed), Some(owner)) = (managed, crate::owned_value_budget::current_owner()) {
+        owner.release_backing(data.cast(), managed.slot_bytes);
+    }
     // SAFETY: the table carries this exact allocation's geometry.
     unsafe { hew_dyn_box_free(data, table.size_of, table.align_of) };
 }

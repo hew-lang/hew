@@ -92,7 +92,7 @@ pub(crate) fn current_binding() -> DestinationBinding {
     } {
         return DestinationBinding {
             actor_turn: scope.actor_turn,
-            rc_owner: scope.rc_owner.allocations().cloned(),
+            rc_owner: scope.rc_owner.clone(),
         };
     }
     let actor = crate::actor::hew_actor_self();

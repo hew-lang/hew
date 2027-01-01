@@ -1662,16 +1662,12 @@ fn a_receiver_supplies_the_identity_of_its_running_scope_or_actor() {
     unsafe {
         assert_eq!((*scope).actor_turn, owner.turn);
         let binding = actors.bound.binding();
-        (*scope).actor_turn = binding.actor_turn;
-        (*scope).rc_owner = crate::rc::ScopeOwner::new(binding.rc_owner);
+        ((*scope).actor_turn, (*scope).rc_owner) = (binding.actor_turn, binding.rc_owner);
     }
     let running = run(scope);
     assert_eq!(current(), actors.bound.identity());
     // SAFETY: as above.
-    unsafe {
-        (*scope).actor_turn = ActorIncarnation::NONE;
-        (*scope).rc_owner = crate::rc::ScopeOwner::new(None);
-    }
+    unsafe { ((*scope).actor_turn, (*scope).rc_owner) = (ActorIncarnation::NONE, None) };
     assert_eq!(current(), none);
     drop(running);
     // SAFETY: the scope has no tasks.

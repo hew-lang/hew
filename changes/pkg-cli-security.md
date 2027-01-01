@@ -15,7 +15,7 @@
 - Rejected backslashes, `:<>"|?*`, ASCII control characters, Windows reserved device names, trailing dots/spaces, and case-folded path collisions in `hew-pkg` tarball packing and extraction, and switched extraction file creation to `create_new(true)`.
 - Enforced Windows reparse-point refusal, disk-file verification, and protected current-user-only DACLs for `hew-pkg` secret files and restricted atomic writes (`mode & 0o077 == 0`). A file that an earlier version wrote is restricted when it is first read.
 - Escaped embedded quotes, trailing backslashes (Win32 argv rules), and shell metacharacters (`%`, `$`, backticks, newlines) in `hew-pkg`'s Windows `shell_word_with` quoting helper.
-- Sanitized raw HTML events and rejected unsafe URL schemes (`javascript:`, `data:`, `vbscript:`) in `hew doc` Markdown and `--site-config` output.
+- `hew doc` shows raw HTML in Markdown as text, without its comments and with `<br>` as a line break. It rejects unsafe URL schemes (`javascript:`, `data:`, `vbscript:`) in Markdown and `--site-config`.
 - Replaced `cmd /C start ""` with `explorer.exe` when opening generated documentation on Windows to avoid shell metacharacter interpretation.
 - Passed runtime search path entries with `-Xlinker -rpath -Xlinker <dir>` in `hew-cli/src/link.rs` so commas in directory paths are preserved literally.
 - Validated `flags` in `hew agent mcp` against the tool's advertised shared flag sets, rejected `flags` when omitted from the schema, rejected `-C`/`--`/`--watch`, and emitted `-C=<dir>`.

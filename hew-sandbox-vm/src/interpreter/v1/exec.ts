@@ -5503,9 +5503,16 @@ class ExecutorV1 {
         if (mode !== "wait")
           for (const task of group.tasks) if (!task.done) task.cancel();
         let collected = false;
+        // A `close` of a result ends on its own, so the turn isn't stuck while
+        // one runs.
+        const wait = () => {
+          const turn = act.context.turn!;
+          if (!group.settling) this.parkInTurn(act, "join", [], []);
+          else if (turn.state !== "running") turn.state = "outside";
+        };
         const ready = () => {
           if (group.settling || group.tasks.some((task) => !task.done)) {
-            this.parkInTurn(act, "join", [], []);
+            wait();
             return;
           }
           // The join owns every result nobody took. It closes them before it
@@ -5516,7 +5523,7 @@ class ExecutorV1 {
               if (task.done && !task.taken && !task.fault && !task.close)
                 this.releaseResult(group, task, () => {});
             if (group.settling) {
-              this.parkInTurn(act, "join", [], []);
+              wait();
               return;
             }
           }

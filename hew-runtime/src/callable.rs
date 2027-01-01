@@ -193,12 +193,15 @@ impl Drop for BorrowedInvocation {
 /// Read and validate storage metadata without interpreting capture semantics.
 ///
 /// # Safety
-/// Non-null descriptor and layout pointers must refer to valid immutable data.
-unsafe fn environment_layout(descriptor: *const HewCallableDescriptor) -> Option<HewValueLayout> {
+/// Non-null descriptor and layout pointers must refer to immutable data that
+/// stays valid for `'a`, at most until the carrier's code root is released.
+unsafe fn environment_layout<'a>(
+    descriptor: *const HewCallableDescriptor,
+) -> Option<&'a HewValueLayout> {
     // SAFETY: Pointer validity is the caller's contract; null is rejected.
     let descriptor = unsafe { descriptor.as_ref()? };
     // SAFETY: The descriptor's non-null layout must remain valid.
-    let layout = *unsafe { descriptor.environment.as_ref()? };
+    let layout = unsafe { descriptor.environment.as_ref()? };
     Layout::from_size_align(layout.size, layout.align).ok()?;
     if layout.size == 0 {
         // A capture, including a ZST, requires a nonzero initialization mask.
@@ -253,7 +256,7 @@ pub unsafe extern "C" fn hew_callable_env_alloc(
         std::process::abort();
     };
     // SAFETY: The layout was checked above.
-    unsafe { allocate_environment(&layout) }
+    unsafe { allocate_environment(layout) }
 }
 
 /// Deep-clone a callable, publishing the output carrier only after success.
@@ -287,7 +290,7 @@ pub unsafe extern "C" fn hew_callable_clone(
         return -1;
     }
     // SAFETY: Checked layout, fresh independent allocation.
-    let environment = unsafe { allocate_environment(&layout) };
+    let environment = unsafe { allocate_environment(layout) };
     if layout.size != 0 {
         // SAFETY: Source and fresh destination match this exact nonzero layout.
         unsafe {
@@ -341,39 +344,75 @@ pub unsafe extern "C" fn hew_callable_drop(value: *mut HewCallableValue) {
     let Some((carrier, layout)) = (unsafe { detach_live_carrier(value) }) else {
         return;
     };
-    if layout.release_start.is_none() && (layout.drop_fn.is_none() || layout.can_direct_drop()) {
-        // SAFETY: `DIRECT_DROP` (or absent drop_fn) certifies no user code,
-        // fault, or suspension, so captures and storage release directly
-        // without arming a release fault sink or walking `ReleaseItem`s.
-        unsafe {
-            let code = crate::code_owner::CodeRoot::take(layout.code_owner);
-            if layout.size != 0 {
-                if let Some(drop_fn) = layout.drop_fn {
-                    drop_fn(carrier.environment);
-                }
-                if let Some(managed) = layout.managed.as_ref() {
-                    if let Some(owner) = crate::owned_value_budget::current_owner() {
-                        owner.release_backing(carrier.environment.cast(), managed.slot_bytes);
-                    }
-                }
-                crate::mem::hew_dealloc(
-                    carrier.environment.cast(),
-                    layout.size as u64,
-                    layout.align as u64,
-                );
-            }
-            drop(code);
+    // SAFETY: the carrier and layout were detached above.
+    unsafe {
+        if completes_directly(layout) {
+            release_directly(carrier.environment, layout);
+        } else {
+            drop_via_walker(carrier.environment, layout);
         }
-        return;
     }
-    // SAFETY: slow path handles captures with user `close`, possible faults,
-    // or suspending descriptors through the shared release walker.
-    unsafe { drop_via_walker(carrier.environment, layout) };
+}
+
+/// Release a callable for a frame, returning the fault a capture's `close`
+/// raised, or null. `status_out` receives the status of that fault.
+///
+/// # Safety
+/// As [`hew_callable_drop`]; `status_out` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn hew_callable_release(
+    value: *mut HewCallableValue,
+    status_out: *mut i32,
+) -> *mut crate::fault::HewFault {
+    // SAFETY: the caller transfers this carrier's unique environment owner.
+    let Some((carrier, layout)) = (unsafe { detach_live_carrier(value) }) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: the carrier and layout were detached above. Only captures that
+    // can raise need a sink.
+    unsafe {
+        if completes_directly(layout) {
+            release_directly(carrier.environment, layout);
+            return ptr::null_mut();
+        }
+        crate::release_walker::hew_release_fault_begin();
+        drop_via_walker(carrier.environment, layout);
+        crate::release_walker::hew_release_fault_end(status_out)
+    }
+}
+
+/// Whether releasing the captures runs no user code and cannot raise or wait.
+#[inline]
+fn completes_directly(layout: &HewValueLayout) -> bool {
+    layout.release_start.is_none() && (layout.drop_fn.is_none() || layout.can_direct_drop())
+}
+
+/// Release captures, their storage and then the code root.
+/// # Safety
+/// Both arguments came from `detach_live_carrier`, and `completes_directly`.
+#[inline]
+unsafe fn release_directly(environment: *mut c_void, layout: &HewValueLayout) {
+    // SAFETY: the detached carrier transfers its captures, storage and code.
+    unsafe {
+        let code = crate::code_owner::CodeRoot::take(layout.code_owner);
+        if layout.size != 0 {
+            if let Some(drop_fn) = layout.drop_fn {
+                drop_fn(environment);
+            }
+            if let Some(managed) = layout.managed.as_ref() {
+                if let Some(owner) = crate::owned_value_budget::current_owner() {
+                    owner.release_backing(environment.cast(), managed.slot_bytes);
+                }
+            }
+            crate::mem::hew_dealloc(environment.cast(), layout.size as u64, layout.align as u64);
+        }
+        drop(code);
+    }
 }
 
 #[cold]
 #[inline(never)]
-unsafe fn drop_via_walker(environment: *mut c_void, layout: HewValueLayout) {
+unsafe fn drop_via_walker(environment: *mut c_void, layout: &HewValueLayout) {
     // SAFETY: the caller transferred a validated detached environment and layout.
     let items = unsafe { release_items_for_detached(environment, layout) };
     // SAFETY: foreign synchronous callers transfer the same carrier ownership
@@ -403,11 +442,12 @@ pub unsafe extern "C" fn hew_callable_release_begin(
 /// Detach a live carrier and validate its environment layout, returning `None`
 /// for null, cleared, or static zero-sized carriers that own nothing.
 /// # Safety
-/// The caller transfers a null, cleared, or uniquely owned valid carrier.
+/// The caller transfers a null, cleared, or uniquely owned valid carrier, and
+/// reads the layout only until it releases the carrier's code root.
 #[inline]
-unsafe fn detach_live_carrier(
+unsafe fn detach_live_carrier<'a>(
     value: *mut HewCallableValue,
-) -> Option<(HewCallableValue, HewValueLayout)> {
+) -> Option<(HewCallableValue, &'a HewValueLayout)> {
     if value.is_null() {
         return None;
     }
@@ -441,7 +481,7 @@ unsafe fn detach_live_carrier(
 /// `environment` and `layout` came from `detach_live_carrier`.
 unsafe fn release_items_for_detached(
     environment: *mut c_void,
-    layout: HewValueLayout,
+    layout: &HewValueLayout,
 ) -> [Option<crate::release_walker::ReleaseItem>; 3] {
     use crate::release_walker::ReleaseItem;
     // SAFETY: this detached carrier transfers its retained code root.
@@ -451,7 +491,7 @@ unsafe fn release_items_for_detached(
             (layout.drop_fn.is_some() || layout.release_start.is_some()).then_some(
                 ReleaseItem::Value {
                     slot: environment,
-                    layout,
+                    layout: *layout,
                 },
             ),
             Some(ReleaseItem::Allocation {

@@ -1283,16 +1283,11 @@ pub unsafe extern "C" fn hew_hashmap_probe_open_slot_checked_layout(
             status.write(0);
             return false;
         }
-        let map_ptr = p.map_ptr();
-        let map = if (*map_ptr).owners.load(Ordering::Acquire) == 1 {
-            &mut *map_ptr
-        } else {
-            match ensure_unique_shared(slot, map_ptr, true) {
-                Ok(map) => &mut *map,
-                Err(error) => {
-                    status.write(error);
-                    return false;
-                }
+        let map = match ensure_unique(slot, true) {
+            Ok(map) => &mut *map,
+            Err(error) => {
+                status.write(error);
+                return false;
             }
         };
         p.require_ready();

@@ -2264,23 +2264,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .get_global(&closure_descriptor_symbol(id))
             .ok_or_else(|| CodegenError::FailClosed("closure value lacks its descriptor".into()))?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let alloc = get_or_declare_external(
-            self.llvm,
-            "hew_callable_env_alloc",
-            pointer.fn_type(&[pointer.into()], false),
-        )?;
-        let environment = self
-            .builder
-            .build_call(
-                alloc,
-                &[descriptor.as_pointer_value().into()],
-                "closure.allocate",
-            )
-            .llvm_ctx("allocate zeroed closure environment")?
-            .try_as_basic_value()
-            .basic()
-            .ok_or_else(|| CodegenError::FailClosed("closure allocation returned void".into()))?
-            .into_pointer_value();
         let layout = self
             .module
             .target
@@ -2288,6 +2271,34 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ok_or_else(|| {
                 CodegenError::FailClosed("closure construction lacks its environment layout".into())
             })?;
+        // A capture-free closure has a zero-sized environment (`size == 0`)
+        // whose runtime carrier representation is always null, matching
+        // `emit_function_make` and `hew_callable_env_alloc`.
+        let environment = if fields.is_empty() {
+            if layout.size != 0 {
+                return Err(CodegenError::FailClosed(
+                    "capture-free closure has a non-empty environment layout".into(),
+                ));
+            }
+            pointer.const_null()
+        } else {
+            let alloc = get_or_declare_external(
+                self.llvm,
+                "hew_callable_env_alloc",
+                pointer.fn_type(&[pointer.into()], false),
+            )?;
+            self.builder
+                .build_call(
+                    alloc,
+                    &[descriptor.as_pointer_value().into()],
+                    "closure.allocate",
+                )
+                .llvm_ctx("allocate zeroed closure environment")?
+                .try_as_basic_value()
+                .basic()
+                .ok_or_else(|| CodegenError::FailClosed("closure allocation returned void".into()))?
+                .into_pointer_value()
+        };
         for (index, field) in fields.iter().enumerate() {
             let index = u32::try_from(index)
                 .map_err(|_| CodegenError::FailClosed("capture index exceeds u32".into()))?;

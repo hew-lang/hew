@@ -298,6 +298,11 @@
   the square of their number: about 35 s for 4,000.
 - A stop of a supervisor whose children keep crashing can wait until its
   restart budget runs out.
+- When a supervisor is stopped while it restarts a child, and that child's new
+  `init` or `#[on(start)]` panics, the panic is not reported, and the program
+  can exit with status 0.
+- In the browser sandbox, `terminate` still waits for the stop hook of a dynamic
+  child that its stopping supervisor refused.
 - In the browser sandbox, overlapping failures of one supervisor can go
   differently than in a compiled program. A child can read `Restarting` though
   the restart budget is spent, a group can restart twice and bring back a child

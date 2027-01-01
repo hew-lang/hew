@@ -1,0 +1,159 @@
+// An item in a byte stream from a package's C code belongs to no actor until
+// one reads it. Then it counts against that actor's limit, whether the actor
+// made the stream, holds it in a field, or got it in a message or for `init`.
+
+import std.stream;
+
+extern "C" {
+    fn hew_stream_channel(capacity: i64) -> stream.StreamPair;
+}
+
+fn texts(count: i64, width: i64) -> stream.Stream<string> {
+    let pair = unsafe {
+        hew_stream_channel(8)
+    };
+    let sink: stream.Sink<string> = stream.pair_sink(pair);
+    let items: stream.Stream<string> = stream.pair_stream(pair);
+    pair.close();
+    for _ in 0..count {
+        sink.send("t".repeat(width)).expect("send");
+    }
+    items
+}
+
+fn blocks(count: i64, width: i64) -> stream.Stream<bytes> {
+    let pair = unsafe {
+        hew_stream_channel(8)
+    };
+    let sink: stream.Sink<bytes> = stream.pair_sink(pair);
+    let items: stream.Stream<bytes> = stream.pair_stream(pair);
+    pair.close();
+    for _ in 0..count {
+        sink.send("b".repeat(width).to_bytes()).expect("send");
+    }
+    items
+}
+
+fn read_texts(items: stream.Stream<string>) -> i64 {
+    let first = items.recv().expect("first");
+    let second = items.try_recv().expect("second");
+    var total = first.len() + second.len();
+    while let .Some(item) = items.recv() {
+        total = total + (item + "!").len();
+    }
+    total
+}
+
+fn read_blocks(items: stream.Stream<bytes>) -> i64 {
+    let first = items.recv().expect("first");
+    let second = items.try_recv().expect("second");
+    var total = first.len() + second.len();
+    while let .Some(item) = items.recv() {
+        total = total + item.len();
+    }
+    total
+}
+
+/// Sends with a full queue most of the time, so its reader has to wait.
+actor Feeder {
+    receive fn run(consume sink: stream.Sink<string>) {
+        for _ in 0..12 {
+            sink.send("t".repeat(900)).expect("send");
+        }
+    }
+}
+
+#[max_heap(4000)]
+actor Field {
+    let texts: stream.Stream<string>;
+    let blocks: stream.Stream<bytes>;
+
+    receive fn total() -> i64 {
+        read_texts(texts) + read_blocks(blocks)
+    }
+}
+
+#[max_heap(4000)]
+actor Init {
+    var total: i64;
+
+    init(texts: stream.Stream<string>, blocks: stream.Stream<bytes>) {
+        total = read_texts(texts) + read_blocks(blocks);
+    }
+
+    receive fn total() -> i64 {
+        total
+    }
+}
+
+#[max_heap(4000)]
+actor Message {
+    receive fn total(consume texts: stream.Stream<string>, consume blocks: stream.Stream<bytes>) -> i64 {
+        read_texts(texts) + read_blocks(blocks)
+    }
+
+    receive fn own() -> i64 {
+        read_texts(texts(6, 900)) + read_blocks(blocks(6, 900))
+    }
+
+    receive fn wait() -> i64 {
+        let pair = unsafe {
+            hew_stream_channel(1)
+        };
+        let sink: stream.Sink<string> = stream.pair_sink(pair);
+        let items: stream.Stream<string> = stream.pair_stream(pair);
+        pair.close();
+        let feeder = spawn Feeder;
+        mailbox(feeder).run(sink).expect("feed");
+        var total = 0;
+        while let .Some(item) = items.recv() {
+            total = total + item.len();
+        }
+        stop(feeder);
+        stopped(feeder);
+        total
+    }
+
+    receive fn keep() -> i64 {
+        let items = texts(6, 900);
+        var kept: Vec<string> = [];
+        while let .Some(item) = items.recv() {
+            kept.push(item);
+        }
+        kept.len()
+    }
+
+    receive fn try_large(consume items: stream.Stream<bytes>) -> i64 {
+        items.try_recv().expect("large").len()
+    }
+}
+
+fn report(what: string, answer: Result<i64, ActorError>) {
+    match answer {
+        .Ok(n) => println(f"{what} {n}"),
+        .Err(.Trapped(info)) => println(f"{what} {info.kind:?}"),
+        .Err(_) => println(f"{what} failed"),
+    }
+}
+
+fn main() {
+    let field = spawn Field { texts: texts(6, 900), blocks: blocks(6, 900) };
+    report("field", field.total());
+    stop(field);
+    stopped(field);
+    let init = spawn Init { texts: texts(6, 900), blocks: blocks(6, 900) };
+    report("init", init.total());
+    stop(init);
+    stopped(init);
+    let message = spawn Message;
+    report("message", message.total(texts(6, 900), blocks(6, 900)));
+    report("own", message.own());
+    report("again", message.own());
+    report("wait", message.wait());
+    report("keep", message.keep());
+    stopped(message);
+    let large = spawn Message;
+    report("large", large.try_large(blocks(2, 5000)));
+    stopped(large);
+    println("end");
+}

@@ -12,7 +12,7 @@ use hew_cabi::vec::HewValueLayout;
 use super::{HewSink, HewStream};
 use crate::async_io::IoFailure;
 use crate::channel_common::{
-    decode_elem_envelope, drop_elem_envelope, move_elem_envelope, move_elem_layout_witness,
+    drop_elem_envelope, move_elem_envelope, move_elem_layout_witness, receive_elem_envelope,
 };
 use crate::channel_core::ChannelCore;
 use crate::platform;
@@ -293,13 +293,11 @@ unsafe fn read_ready(
         let (status, item) = core.try_recv_native();
         if status == 1 {
             source.received();
-            // The item has already been removed from the pipe; a failed decode
-            // (such as invalid UTF-8) is end of stream, never pending or a
-            // published uninitialized slot.
-            return if decode_elem_envelope(item, out, layout, "ready native stream read") == 1 {
-                1
-            } else {
-                2
+            let context = "ready native stream read";
+            return match receive_elem_envelope(item, out, layout, context, &mut *fault_out) {
+                // A malformed item ends the read, as it does for a parked one.
+                0 => 2,
+                taken => taken,
             };
         } else if status == 3 {
             *fault_out = Box::into_raw(Box::new(crate::fault::HewFault::with_message(
@@ -855,7 +853,15 @@ pub unsafe extern "C" fn hew_stream_read_take_native(
     }
     let item = operation.envelope.take();
     // SAFETY: out receives the descriptor's sole owned value.
-    unsafe { decode_elem_envelope(item, out, &operation.layout, "native stream read") }
+    unsafe {
+        receive_elem_envelope(
+            item,
+            out,
+            &operation.layout,
+            "native stream read",
+            &mut operation.fault,
+        )
+    }
 }
 
 /// Poll a write: 0 pending, 1 transferred, 2 closed, 3 failure, 4 timed out

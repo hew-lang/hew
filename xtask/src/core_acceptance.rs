@@ -50,6 +50,8 @@ struct Case {
     /// Why the `starved` suite leaves the program out: a time limit of its own
     /// that no program can keep there.
     not_starved: Option<String>,
+    /// Why the `accounts` suite leaves the program out.
+    not_accounts: Option<String>,
     timeout_seconds: u64,
     /// A case without a `kind` is `run`: compile and execute at O0 and O2.
     #[serde(default)]
@@ -498,8 +500,8 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     resolve_stdout_files(&mut manifest, &root)?;
     validate_manifest(&manifest, &root)?;
     let ratchet = load_expected_failures(&root, &manifest, current_platform(), &options.cases)?;
-    let mut selected = if on_worker_threads(&options.suite) {
-        select_threaded(&manifest, &options)?
+    let mut selected = if on_worker_threads(&options.suite) || options.suite == ACCOUNTS {
+        select_shared(&manifest, &options)?
     } else {
         select_cases(&manifest, &options.suite, &options.cases, &options.kinds)?
     };
@@ -907,10 +909,10 @@ fn parse_options(args: &[String]) -> Result<Options> {
 
     if !matches!(
         suite.as_str(),
-        "acceptance" | "safety" | RACES | INTERRUPTS | STARVED
+        "acceptance" | "safety" | RACES | INTERRUPTS | STARVED | ACCOUNTS
     ) {
         return Err(format!(
-            "unknown core-acceptance suite {suite:?}; expected acceptance, safety, races, interrupts or starved"
+            "unknown core-acceptance suite {suite:?}; expected acceptance, safety, races, interrupts, starved or accounts"
         ));
     }
     let jobs = jobs.unwrap_or_else(default_jobs);
@@ -1013,19 +1015,27 @@ const STARVED: &str = "starved";
 #[cfg(unix)]
 const STARVED_FOR: Duration = Duration::from_secs(10);
 
+/// The suite that gives every actor of the same programs, and `main`, a memory
+/// account. A value released in an account that never held it ends the program,
+/// and so does a charge that an actor leaves behind.
+const ACCOUNTS: &str = "accounts";
+
 fn on_worker_threads(suite: &str) -> bool {
     matches!(suite, RACES | INTERRUPTS | STARVED)
 }
 
-/// Every `run` case with a row on worker threads, without those whose manifest
-/// says why they can't run in this suite.
-fn select_threaded<'a>(manifest: &'a Manifest, options: &Options) -> Result<Vec<&'a Case>> {
+/// Every `run` case of `acceptance`, without those whose manifest says why they
+/// can't run in this suite, or that have no row it can use.
+fn select_shared<'a>(manifest: &'a Manifest, options: &Options) -> Result<Vec<&'a Case>> {
     let mut selected = select_cases(manifest, "acceptance", &options.cases, &[CaseKind::Run])?;
-    selected.retain(|case| case.rows().iter().any(|row| !row.driver));
+    if on_worker_threads(&options.suite) {
+        selected.retain(|case| case.rows().iter().any(|row| !row.driver));
+    }
     selected.retain(|case| {
         let excluded = match options.suite.as_str() {
             RACES => &case.not_races,
             STARVED => &case.not_starved,
+            ACCOUNTS => &case.not_accounts,
             _ => &None,
         };
         if let Some(reason) = excluded {
@@ -1071,7 +1081,7 @@ fn usage() -> String {
         "usage: cargo run -p xtask -- core-acceptance [options]",
         "",
         "options:",
-        "  --suite acceptance|safety|races|interrupts|starved  select a manifest suite (default: acceptance)",
+        "  --suite acceptance|safety|races|interrupts|starved|accounts  select a manifest suite (default: acceptance)",
         "  --case ID                             run one named manifest case",
         "  --hew-bin PATH                        use a prebuilt compiler binary",
         "  --kind run,check,reject               run only cases of these kinds",
@@ -2047,6 +2057,9 @@ impl Runner<'_> {
         if self.instrumentation == Instrumentation::Thread {
             let program = format!("{} {}", case.id, profile.label());
             command.env("HEW_LOCK_ORDER", self.locks().join(program));
+        }
+        if self.options.suite == ACCOUNTS {
+            command.env("HEW_ACCOUNT_EVERYTHING", "1");
         }
         if let Some(seed) = row.noise.filter(|_| self.options.suite == RACES) {
             command.env("HEW_SCHEDULE_NOISE", seed.to_string());
@@ -3373,6 +3386,7 @@ exit 1
             platforms: Vec::new(),
             not_races: None,
             not_starved: None,
+            not_accounts: None,
             // These cases run a stub compiler that returns at once. The budget
             // is generous so a loaded host cannot turn an expectation-matching
             // test into a stopwatch.

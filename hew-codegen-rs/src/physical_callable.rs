@@ -787,14 +787,22 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         for function in &self.module.functions {
             for op in function.blocks.iter().flat_map(|block| block.operations()) {
                 if let PhysicalOp::TaskInvoke {
-                    callee: callee @ hew_mir::physical::PhysicalInvocationCallee::Dyn { .. },
+                    callee:
+                        callee @ hew_mir::physical::PhysicalInvocationCallee::Dyn { receiver, .. },
                     dest,
                     ..
                 } = op
                 {
+                    let moved = match receiver {
+                        ArgumentTransfer::Move(source) => {
+                            Some(&function.storage[source.0 as usize].ty)
+                        }
+                        _ => None,
+                    };
                     dynamic.push((
                         super::dyn_object::prepared_dyn_symbol(function.callable, *dest),
                         callee,
+                        moved,
                     ));
                 }
             }
@@ -826,64 +834,21 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             }
         }
         if !prepared.is_empty() || !mutable.is_empty() || !dynamic.is_empty() {
-            let target = self.target_data;
             let pointer = self.ctx.ptr_type(AddressSpace::default());
-            let size = self.ctx.ptr_sized_int_type(target, None);
-            let ty = value_descriptor_type(self.ctx, target);
-            let environment = self.llvm.add_global(ty, None, "__hew_prepared_environment");
-            environment.set_linkage(Linkage::Internal);
-            environment.set_constant(true);
-            environment.set_initializer(
-                &runtime_abi::value_layout::RECORD.constant(
-                    ty,
-                    &[
-                        (runtime_abi::value_layout::SIZE, size.const_zero().into()),
-                        (
-                            runtime_abi::value_layout::ALIGN,
-                            size.const_int(1, false).into(),
-                        ),
-                        (
-                            runtime_abi::value_layout::OWNERSHIP_KIND,
-                            self.ctx
-                                .i8_type()
-                                .const_int(HewTypeOwnershipKind::Plain as u64, false)
-                                .into(),
-                        ),
-                        (
-                            runtime_abi::value_layout::RELEASE_FLAGS,
-                            self.ctx.i8_type().const_zero().into(),
-                        ),
-                        (
-                            runtime_abi::value_layout::CLONE_FN,
-                            pointer.const_null().into(),
-                        ),
-                        (
-                            runtime_abi::value_layout::DROP_FN,
-                            pointer.const_null().into(),
-                        ),
-                        (
-                            runtime_abi::value_layout::RELEASE_START,
-                            pointer.const_null().into(),
-                        ),
-                        (
-                            runtime_abi::value_layout::CODE_OWNER,
-                            self.code_owner().into(),
-                        ),
-                        (
-                            runtime_abi::value_layout::MANAGED,
-                            pointer.const_null().into(),
-                        ),
-                    ],
-                ),
-            );
-            for (name, callee) in dynamic {
-                self.emit_prepared_dyn_descriptor(&name, environment.as_pointer_value(), callee)?;
+            let environment =
+                self.emit_prepared_environment("__hew_prepared_environment", pointer.const_null());
+            for (name, callee, receiver) in dynamic {
+                let environment = match receiver {
+                    Some(receiver) => self.emit_moved_receiver_environment(&name, receiver)?,
+                    None => environment,
+                };
+                self.emit_prepared_dyn_descriptor(&name, environment, callee)?;
             }
             for (name, (id, update, recipe, output)) in mutable {
                 self.emit_invocation_descriptor(
                     &name,
                     callable(self.module, id)?,
-                    environment.as_pointer_value(),
+                    environment,
                     None,
                     Some((update, recipe, output)),
                 )?;
@@ -892,13 +857,81 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 self.emit_invocation_descriptor(
                     &prepared_descriptor_symbol(id),
                     callable(self.module, id)?,
-                    environment.as_pointer_value(),
+                    environment,
                     None,
                     None,
                 )?;
             }
         }
         Ok(())
+    }
+
+    /// The layout of a prepared call's environment, which is a slot of the
+    /// calling frame and so has no storage of its own.
+    fn emit_prepared_environment(
+        &self,
+        name: &str,
+        managed: PointerValue<'ctx>,
+    ) -> PointerValue<'ctx> {
+        let target = self.target_data;
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let size = self.ctx.ptr_sized_int_type(target, None);
+        let ty = value_descriptor_type(self.ctx, target);
+        let environment = self.llvm.add_global(ty, None, name);
+        environment.set_linkage(Linkage::Internal);
+        environment.set_constant(true);
+        environment.set_initializer(
+            &runtime_abi::value_layout::RECORD.constant(
+                ty,
+                &[
+                    (runtime_abi::value_layout::SIZE, size.const_zero().into()),
+                    (
+                        runtime_abi::value_layout::ALIGN,
+                        size.const_int(1, false).into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::OWNERSHIP_KIND,
+                        self.ctx
+                            .i8_type()
+                            .const_int(HewTypeOwnershipKind::Plain as u64, false)
+                            .into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::RELEASE_FLAGS,
+                        self.ctx.i8_type().const_zero().into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::CLONE_FN,
+                        pointer.const_null().into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::DROP_FN,
+                        pointer.const_null().into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::RELEASE_START,
+                        pointer.const_null().into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::CODE_OWNER,
+                        self.code_owner().into(),
+                    ),
+                    (runtime_abi::value_layout::MANAGED, managed.into()),
+                ],
+            ),
+        );
+        environment.as_pointer_value()
+    }
+
+    /// A call that consumes its receiver owns what the receiver holds until the
+    /// callee takes it, so its environment leads a memory account there.
+    fn emit_moved_receiver_environment(
+        &self,
+        name: &str,
+        receiver: &ResolvedTy,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        let descriptor = self.managed_contents(&format!("{name}_managed"), receiver)?;
+        Ok(self.emit_prepared_environment(&format!("{name}_environment"), descriptor))
     }
 
     fn emit_callable_family_descriptor(&self, closure: &PhysicalClosure) -> CodegenResult<()> {

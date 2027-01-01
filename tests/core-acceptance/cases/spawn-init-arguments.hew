@@ -1,0 +1,200 @@
+// `init` consumes its arguments as the new actor, so they belong to that
+// actor's memory account from the start: in a plain spawn, under a supervisor,
+// after a restart, and when `init` fails or is cancelled. The spawner's own
+// copy stays in the spawner's account.
+import std.failure.{CrashAction, CrashInfo};
+
+fn numbers() -> Vec<i64> {
+    var v: Vec<i64> = [];
+    for i in 0..125 {
+        v.push(i);
+    }
+    v
+}
+
+fn pairs() -> HashMap<string, string> {
+    var m: HashMap<string, string> = {};
+    m.insert("k", "v".repeat(900));
+    m
+}
+
+#[max_heap(40000)]
+actor Child {
+    var text: string;
+    var list: Vec<i64>;
+    var names: Vec<string>;
+    var map: HashMap<string, string>;
+
+    init(end: string, text0: string, list0: Vec<i64>, names0: Vec<string>, map0: HashMap<string, string>) {
+        if end == "fails first" {
+            panic(end);
+        }
+        text = text0;
+        list = list0;
+        names = names0;
+        map = map0;
+        if end == "fails last" {
+            panic(end);
+        }
+        if end == "is cancelled" {
+            sleep(10s);
+        }
+    }
+
+    // Changes, and so copies or frees, what `init` received.
+    receive fn change() -> i64 {
+        text += "!";
+        list.push(7);
+        names.push("new".repeat(20));
+        map.insert("n", "new".repeat(20));
+        text.len() + list.len() + names.len() + map.len()
+    }
+
+    receive fn clear() {
+        text = "";
+        list = [];
+        names = [];
+        map = {};
+    }
+
+    receive fn fail() {
+        panic("restart");
+    }
+
+    #[on(crash)]
+    fn crashed(_info: CrashInfo) -> CrashAction {
+        .Restart
+    }
+}
+
+supervisor Tree(text: string, list: Vec<i64>, names: Vec<string>, map: HashMap<string, string>) {
+    strategy: one_for_one;
+    intensity: 20 within 60s;
+    child fixed: Child { end: "", text0: text, list0: list, names0: names, map0: map };
+    children active: Child max: 1;
+}
+
+// The values that the spawner hands over and goes on using.
+type Values {
+    text: string;
+    list: Vec<i64>;
+    names: Vec<string>;
+    map: HashMap<string, string>;
+}
+
+fn values() -> Values {
+    Values {
+        text: "t".repeat(900),
+        list: numbers(),
+        names: ["a".repeat(400), "b".repeat(400)],
+        map: pairs(),
+    }
+}
+
+fn changed(from: Values) -> Values {
+    var v = from;
+    v.text += "?";
+    v.list.push(1);
+    v.names.push("c".repeat(30));
+    v.map.insert("c", "c".repeat(30));
+    v
+}
+
+fn plain() -> i64 {
+    var v = values();
+    let child = spawn Child { end: "", text0: v.text, list0: v.list, names0: v.names, map0: v.map };
+    v = changed(v);
+    let size = child.change().expect("change");
+    v = changed(v);
+    child.clear().expect("clear");
+    stop(child);
+    stopped(child);
+    size + v.text.len() + v.list.len()
+}
+
+fn ending(end: string) -> string {
+    var v = values();
+    var told = "";
+    scope {
+        if end == "is cancelled" {
+            fork {
+                sleep(2ms);
+                panic(end);
+            };
+        }
+        let _child = spawn Child { end: end, text0: v.text, list0: v.list, names0: v.names, map0: v.map };
+        told = "was made";
+    } handle failure {
+        match failure {
+            .Fault { message } => {
+                told = message;
+            }
+            .Deadline { message } => panic(message),
+        }
+    };
+    v = changed(v);
+    told
+}
+
+fn supervised() -> i64 {
+    var v = values();
+    let tree = spawn Tree { text: v.text, list: v.list, names: v.names, map: v.map };
+    v = changed(v);
+    var total = 0;
+    let fixed = tree.fixed;
+    for _ in 0..3 {
+        total += fixed.change().expect("change");
+        fixed.clear().expect("clear");
+        let _ = fixed.fail();
+        restarted(fixed);
+    }
+    let first = spawn tree.active { end: "", text0: v.text, list0: v.list, names0: v.names, map0: v.map }.expect("first");
+    total += first.change().expect("change");
+    // A refused start gives its arguments back, and a retry hands them over.
+    match spawn tree.active { end: "", text0: v.text, list0: v.list, names0: v.names, map0: v.map } {
+        .Err(.Full(keys)) => {
+            stop(first);
+            stopped(first);
+            let second = keys.retry().expect("second");
+            total += second.change().expect("change");
+        }
+        _ => panic("the set is full"),
+    }
+    v = changed(v);
+    stop(tree);
+    stopped(tree);
+    total
+}
+
+actor Free {
+    receive fn round() -> (i64, i64) {
+        for end in ["fails first", "fails last", "is cancelled"] {
+            assert(ending(end) == end);
+        }
+        (plain(), supervised())
+    }
+}
+
+#[max_heap(90000)]
+actor Limited {
+    receive fn round() -> i64 {
+        for end in ["fails first", "fails last", "is cancelled"] {
+            assert(ending(end) == end);
+        }
+        plain()
+    }
+}
+
+fn main() {
+    let free = spawn Free;
+    let limited = spawn Limited;
+    for _ in 0..3 {
+        let (a, b) = free.round().expect("free");
+        let c = limited.round().expect("limited");
+        println(f"{a} {b}, {c}");
+    }
+    stop(free);
+    stopped(free);
+    stop(limited);
+    stopped(limited);
+}

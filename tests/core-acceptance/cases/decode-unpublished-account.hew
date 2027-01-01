@@ -1,0 +1,125 @@
+// A decoder builds its value outside the actor's account and charges it once,
+// complete. What it drops on the way, a repeated element or the parts of a
+// document that turns out to be wrong, was never charged.
+import std.encoding.cbor;
+import std.encoding.json;
+import std.encoding.msgpack;
+import std.encoding.toml;
+import std.encoding.wire;
+import std.encoding.yaml;
+
+#[wire]
+type Tag {
+    name: string;
+}
+
+impl Hash for Tag {
+    fn hash(self) -> i64 {
+        (self.name + "#").len()
+    }
+}
+
+impl Eq for Tag {
+    fn eq(self, other: Tag) -> bool {
+        self.name.to_lower() == other.name.to_lower()
+    }
+}
+
+impl Clone for Tag {
+    fn clone(self) -> Tag {
+        Tag { name: self.name + "'" }
+    }
+}
+
+#[wire]
+type Part {
+    names: Vec<string>;
+    codes: HashMap<string, Vec<string>>;
+}
+
+#[wire]
+type Order {
+    title: string;
+    words: HashSet<string>;
+    tags: HashSet<Tag>;
+    parts: Vec<Part>;
+    count: i64;
+}
+
+// The same document with lists, which can repeat an element.
+#[wire]
+type Listed {
+    title: string;
+    words: Vec<string>;
+    tags: Vec<Tag>;
+    parts: Vec<Part>;
+    count: i64;
+}
+
+fn shown(order: Result<Order, wire.DecodeError>) -> string {
+    match order {
+        .Ok(o) => f"{o.title} {o.words.len()} {o.tags.len()} {o.parts.len()} {o.count}",
+        .Err(e) => f"{e}",
+    }
+}
+
+#[max_heap(20000)]
+actor Reader {
+    receive fn read(format: string, text: string) -> string {
+        match format {
+            "json" => shown(json.decode<Order>(text)),
+            "toml" => shown(toml.decode<Order>(text)),
+            _ => shown(yaml.decode<Order>(text)),
+        }
+    }
+
+    receive fn unpack(format: string, data: bytes) -> string {
+        if format == "cbor" {
+            shown(cbor.decode<Order>(data))
+        } else {
+            shown(msgpack.decode<Order>(data))
+        }
+    }
+}
+
+fn document(words: string, tags: string, parts: string, count: string) -> string {
+    f"\{\"title\":\"order\",\"words\":[{words}],\"tags\":[{tags}],\"parts\":[{parts}],\"count\":{count}}"
+}
+
+fn main() {
+    let reader = spawn Reader;
+    let words = "\"first\",\"second\"";
+    let tags = "{\"name\":\"red\"},{\"name\":\"blue\"}";
+    let part = "{\"names\":[\"one\",\"two\"],\"codes\":{\"key\":[\"value\"]}}";
+    let documents = [
+        document(words, tags, part, "3"),
+        document("\"same\",\"same\"", tags, part, "3"),
+        document(words, "{\"name\":\"red\"},{\"name\":\"RED\"}", part, "3"),
+        document(words, tags, part, "\"three\""),
+        document(words, tags, part + ",{\"names\":[\"one\",2]}", "3"),
+        document(words, tags, "{\"names\":[],\"codes\":{\"k\":[\"v\"],\"k\":[\"w\"]}}", "3"),
+    ];
+    for text in documents {
+        println(reader.read("json", text).expect("json"));
+    }
+    println(reader.read("yaml", "title: order\nwords: [same, same]\n").expect("yaml"));
+    println(reader.read("toml", "title = \"order\"\nwords = [\"same\", \"same\"]\ntags = []\n").expect("toml"));
+    let listed = Listed {
+        title: "order",
+        words: ["same", "same"],
+        tags: [],
+        parts: [],
+        count: 3,
+    };
+    println(reader.unpack("cbor", cbor.encode(listed)).expect("cbor"));
+    println(reader.unpack("msgpack", msgpack.encode(listed)).expect("msgpack"));
+    // Nothing of these stays charged.
+    for _ in 0..200 {
+        for text in documents {
+            let _ = reader.read("json", text).expect("json");
+        }
+    }
+    stop(reader);
+    stopped(reader);
+    println("end");
+}

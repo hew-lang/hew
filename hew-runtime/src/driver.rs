@@ -651,6 +651,15 @@ fn next_timer() -> Option<crate::timer_deadline::Deadline> {
     if crate::generator::enabled() {
         return None;
     }
+    pending_timer()
+}
+
+/// Whether the program set a timer that a generator's clock never reaches.
+pub(crate) fn a_timer_cannot_come_due() -> bool {
+    crate::generator::enabled() && pending_timer().is_some()
+}
+
+fn pending_timer() -> Option<crate::timer_deadline::Deadline> {
     // SAFETY: the live process-owned wheel; the query takes its own lock.
     let next = unsafe { crate::timer_wheel::timer_wheel_next_deadline(global_wheel()) };
     #[cfg(not(target_arch = "wasm32"))]

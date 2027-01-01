@@ -402,6 +402,59 @@ fn leave<'ctx>(
     leave_or_drain(values, frame, cursor)
 }
 
+/// Release the owners of a value that was built but never published, and so
+/// never charged to an account.
+pub(super) fn drain_unpublished<'ctx>(
+    values: &ValueEmitter<'_, 'ctx>,
+    frame: Option<&coro::Frame<'ctx>>,
+    cursor: PointerValue<'ctx>,
+) -> CodegenResult<()> {
+    let pointer = values.ctx.ptr_type(AddressSpace::default());
+    let unpublished = get_or_declare_external(
+        values.llvm,
+        "hew_release_unpublished",
+        pointer.fn_type(&[pointer.into()], false),
+    )?;
+    let cursor = suspend::call_value(
+        values.builder,
+        unpublished,
+        &[cursor.into()],
+        "release.unpublished",
+    )?
+    .into_pointer_value();
+    drain(values, frame, cursor)
+}
+
+/// Take the value in `slot`, which was never published, and release it.
+pub(super) fn unpublished_slot<'ctx>(
+    values: &ValueEmitter<'_, 'ctx>,
+    frame: Option<&coro::Frame<'ctx>>,
+    slot: PointerValue<'ctx>,
+    ty: &ResolvedTy,
+) -> CodegenResult<()> {
+    let pointer = values.ctx.ptr_type(AddressSpace::default());
+    let descriptor = managed::ensure_value_layout(
+        values.ctx,
+        values.target_data,
+        values.llvm,
+        values.module,
+        ty,
+    )?;
+    let take = get_or_declare_external(
+        values.llvm,
+        "hew_release_value_begin",
+        pointer.fn_type(&[pointer.into(); 2], false),
+    )?;
+    let cursor = suspend::call_value(
+        values.builder,
+        take,
+        &[slot.into(), descriptor.into()],
+        "release.cursor",
+    )?
+    .into_pointer_value();
+    drain_unpublished(values, frame, cursor)
+}
+
 /// Leave owners to the traversal that started this release, or release them
 /// here where none did.
 fn leave_or_drain<'ctx>(

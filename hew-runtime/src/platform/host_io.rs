@@ -502,17 +502,10 @@ impl StreamIoFields {
                 // so only the account's limit refuses it.
                 // SAFETY: decoding initialized `out` with the descriptor used for this reservation.
                 if let Err(failure) = unsafe { reservation.commit_copy(layout, out) } {
-                    // SAFETY: typed source is initialized; its charge was released before destruction.
-                    crate::owned_value_budget::with_value_owner(&None, || unsafe {
-                        layout.drop_fn.expect("content destructor")(out);
-                    });
-                    *fault = crate::fault::hew_fault_new(
-                        if failure == hew_cabi::managed::HEAP_EXCEEDED {
-                            crate::internal::types::HEW_TRAP_HEAP_EXCEEDED
-                        } else {
-                            crate::internal::types::HEW_TRAP_USER_PANIC
-                        },
-                    );
+                    // SAFETY: decoding initialized `out`, and its charge was released.
+                    *fault = unsafe {
+                        crate::channel_common::discard_refused_elem(layout, out, failure)
+                    };
                     return Some(3);
                 }
             }

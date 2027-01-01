@@ -1471,22 +1471,25 @@ unsafe extern "C" fn offload_test_run(env: *mut u8) {
     clippy::cast_ptr_alignment,
     reason = "the environment is allocated with OffloadTestEnv's own layout"
 )]
-unsafe extern "C" fn offload_test_release(env: *mut u8, result_live: i32) {
+unsafe extern "C" fn offload_test_release(env: *mut u8, result: i32) {
     // SAFETY: the runtime passes the environment it owns.
     let env = unsafe { &mut *env.cast::<OffloadTestEnv>() };
-    // SAFETY: submission transfers one strong reference to this environment.
-    let probe = unsafe { Arc::from_raw(env.probe) };
-    // SAFETY: the argument is owned until this release; the result when live.
-    unsafe {
-        string_release(env.input);
-        if result_live != 0 {
+    if result != 0 {
+        // SAFETY: the result is owned until this release, and the
+        // environment's reference keeps the probe until the arguments go.
+        unsafe {
             string_release(env.result);
+            (*env.probe).update(|state| state.results_released += 1);
         }
+        return;
     }
-    probe.update(|state| {
-        state.arguments_released += 1;
-        state.results_released += usize::from(result_live != 0);
-    });
+    // SAFETY: submission transfers one strong reference to this environment,
+    // and the argument is owned until this release.
+    let probe = unsafe {
+        string_release(env.input);
+        Arc::from_raw(env.probe)
+    };
+    probe.update(|state| state.arguments_released += 1);
 }
 
 #[allow(

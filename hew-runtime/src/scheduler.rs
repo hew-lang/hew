@@ -807,8 +807,10 @@ pub extern "C" fn hew_sched_init() -> c_int {
         match thread::Builder::new()
             .name(format!("hew-worker-{id}"))
             .stack_size(WORKER_STACK_BYTES)
-            .spawn(move || worker_loop(id, rt, &deque))
-        {
+            .spawn(move || {
+                let _guard = EndsProgramOnPanic;
+                worker_loop(id, rt, &deque);
+            }) {
             Ok(handle) => handles.push(Some(handle)),
             Err(e) => {
                 spawn_err = Some(e);
@@ -1752,6 +1754,21 @@ impl Drop for LocalQueueRefDrain<'_> {
 /// floor at O0 like the main thread's (HEW-SPEC-2026 §2.2). The size reserves
 /// address space; pages are committed only as they are used.
 const WORKER_STACK_BYTES: usize = crate::stack_limit::HEW_STACK_BYTES;
+
+/// Ends the program when a panic leaves a worker's loop. A handler's own
+/// failure is caught before that, so this is a fault of the runtime. The thread
+/// would only end, and the program would wait for its turn for ever.
+struct EndsProgramOnPanic;
+
+impl Drop for EndsProgramOnPanic {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            crate::output::flush();
+            eprintln!("fatal: a runtime fault ended a worker thread");
+            std::process::abort();
+        }
+    }
+}
 
 /// Main loop executed by each worker thread.
 ///

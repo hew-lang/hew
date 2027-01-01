@@ -1240,14 +1240,20 @@ pub unsafe fn string_append_plan(value: *const HewString, added: usize) -> Optio
     let old = unsafe { &*header(value) };
     let length = old.byte_len.checked_add(added)?;
     Some((
-        append_capacity(old.capacity, length),
+        append_capacity(old.capacity, length, added),
         old.rc.load(Ordering::Acquire) == 1,
     ))
 }
 
-fn append_capacity(old: usize, length: usize) -> usize {
+/// Capacity for a payload of `length` bytes after appending `added` of them.
+///
+/// A push of one character is usually one step of a loop that builds text, so
+/// it leaves more room. A short formatted string rarely grows again, and 8
+/// bytes keep it in a smaller allocator size class than 16 would.
+fn append_capacity(old: usize, length: usize, added: usize) -> usize {
     if length > old {
-        length.max(old.saturating_mul(2)).max(16)
+        let least = if added == 1 { 16 } else { 8 };
+        length.max(old.saturating_mul(2)).max(least)
     } else {
         old
     }
@@ -1280,7 +1286,7 @@ unsafe fn append_utf8(
             .checked_add(added_scalars)
             .unwrap_or_else(|| std::process::abort());
         let indexed = new_scalars != new_len;
-        let capacity = append_capacity(old_capacity, new_len);
+        let capacity = append_capacity(old_capacity, new_len, suffix.len());
         let new_layout = allocation_layout(capacity, indexed);
         if old.rc.load(Ordering::Acquire) != 1 {
             let allocation = alloc_string_block(new_layout);

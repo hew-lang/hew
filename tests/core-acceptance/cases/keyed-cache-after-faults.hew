@@ -50,7 +50,8 @@ actor Users {
 
 fn after_refused_allocation() {
     var refused = 0;
-    for rows in 1..10 {
+    // Releasing the filler leaves room for the table to grow once more.
+    for rows in 3..10 {
         let users = spawn Users { names: cache.new().expect("cache"), filler: Vec.new() };
         if !users.load(rows * 100).expect("loads") {
             refused += 1;

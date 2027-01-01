@@ -126,35 +126,35 @@ fn string_copy_counter_excludes_retained_concat_and_counts_formatted_appends() {
         assert_eq!(status, 0);
         assert_eq!(copied_total() - base, 2);
 
-        // Append i64 "-42" (3 bytes): cap grows from 2 to 16, charging old
+        // Append i64 "-42" (3 bytes): cap grows from 2 to 8, charging old
         // prefix (2) + added (3) = 5 bytes -> running delta 7.
         acc = hew_string_append_i64_checked(acc, -42, &raw mut status);
         assert_eq!(status, 0);
         assert_eq!(copied_total() - base, 7);
 
-        // Append u64 "7" (1 byte): fits in spare capacity (len 5 -> 6 <= 16),
+        // Append u64 "7" (1 byte): fits in spare capacity (len 5 -> 6 <= 8),
         // charging only added (1) -> running delta 8.
         acc = hew_string_append_u64_checked(acc, 7, &raw mut status);
         assert_eq!(status, 0);
         assert_eq!(copied_total() - base, 8);
 
-        // Append f64 "1.5" (3 bytes): fits in spare capacity (len 6 -> 9 <= 16),
-        // charging only added (3) -> running delta 11.
+        // Append f64 "1.5" (3 bytes): cap grows from 8 to 16, charging old
+        // prefix (6) + added (3) = 9 bytes -> running delta 17.
         acc = hew_string_append_f64_checked(acc, 1.5, &raw mut status);
         assert_eq!(status, 0);
-        assert_eq!(copied_total() - base, 11);
+        assert_eq!(copied_total() - base, 17);
 
         // Append bool "true" (4 bytes): fits in spare capacity (len 9 -> 13 <= 16),
-        // charging only added (4) -> running delta 15.
+        // charging only added (4) -> running delta 21.
         acc = hew_string_append_bool_checked(acc, 1, &raw mut status);
         assert_eq!(status, 0);
-        assert_eq!(copied_total() - base, 15);
+        assert_eq!(copied_total() - base, 21);
 
         // Push checked '!' (1 byte): fits in spare capacity (len 13 -> 14 <= 16),
-        // charging only added (1) -> running delta 16.
+        // charging only added (1) -> running delta 22.
         acc = hew_string_push_checked(acc, u32::from('!'), &raw mut status);
         assert_eq!(status, 0);
-        assert_eq!(copied_total() - base, 16);
+        assert_eq!(copied_total() - base, 22);
         assert_eq!(string_as_str(acc), "n=-4271.5true!");
 
         // Concatenating an over-allocated string (len 14, cap 16) with empty

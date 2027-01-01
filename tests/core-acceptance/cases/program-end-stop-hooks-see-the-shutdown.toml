@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-stop-hooks-see-the-shutdown"
+intent = "A stop hook that waits for the shutdown finishes when the program ends without a request."
+source = "cases/program-end-stop-hooks-see-the-shutdown.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "main returns\nsession saw the shutdown\nsession saw the shutdown\n"
+exit = 0
+reports = ""

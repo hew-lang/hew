@@ -304,15 +304,12 @@ pub(crate) fn observe_metric(name: &str) -> Option<u64> {
                     .quarantine
                     .access(|quarantine| quarantine.len() as u64)
             }),
-            "registry.names" => node.map_or_else(
-                || crate::registry::metrics_snapshot().0,
-                |node| {
-                    // SAFETY: the node owns its registry until the current-node guard releases.
-                    unsafe { node.registry.as_ref() }.map_or(0, |registry| {
-                        registry.remote_names.lock_or_recover().len() as u64
-                    })
-                },
-            ),
+            "registry.names" => node.map_or(0, |node| {
+                // SAFETY: the node owns its registry until the current-node guard releases.
+                unsafe { node.registry.as_ref() }.map_or(0, |registry| {
+                    registry.remote_names.lock_or_recover().len() as u64
+                })
+            }),
             "node.routes" => node.map_or(0, |node| {
                 // SAFETY: the node owns its routing table under this guard.
                 unsafe { node.routing_table.as_ref() }

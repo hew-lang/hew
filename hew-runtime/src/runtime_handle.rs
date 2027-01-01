@@ -180,7 +180,7 @@ pub(crate) fn retain_active_host_runtime(handle: *mut HewRuntime) -> bool {
 ///
 /// Idempotent: the first caller to flip `shut` false→true runs the
 /// `hew_sched_shutdown` (join workers) + `hew_runtime_cleanup` (reactor/ticker
-/// stop, supervisor/actor/registry sweep, detach-and-drop the runtime) sequence
+/// stop, supervisor/actor sweep, detach-and-drop the runtime) sequence
 /// — the same order the no-arg lifecycle path uses, never inverted. Every later
 /// caller observes `shut` already set and returns without re-tearing-down.
 ///
@@ -205,7 +205,7 @@ unsafe fn teardown_once(handle: *mut HewRuntime) {
 }
 
 /// Run the runtime teardown sequence: join workers first, then the
-/// reactor/ticker/supervisor/actor/registry sweep and the detach-and-drop of
+/// reactor/ticker/supervisor/actor sweep and the detach-and-drop of
 /// the `RuntimeInner` — the same order the no-arg lifecycle path uses, never
 /// inverted.
 ///
@@ -344,7 +344,7 @@ pub unsafe extern "C" fn hew_runtime_retain(handle: *mut HewRuntime) {
 /// Drop a strong reference to a runtime handle.
 ///
 /// When the last strong reference is dropped (count →0), the runtime is torn
-/// down (workers joined, reactor/ticker stopped, actors/registry swept, the
+/// down (workers joined, reactor/ticker stopped, actors swept, the
 /// `RuntimeInner` detached and dropped). The handle is a process-static
 /// singleton, so it is **never freed**: the last release tombstones it (count
 /// zero, `shut` set) in place. A null handle is a no-op.
@@ -481,9 +481,8 @@ pub unsafe extern "C" fn hew_runtime_shutdown(handle: *mut HewRuntime) {
 // `runtime_id` mismatch check in `actor.rs`, never the reverse.
 //
 // In this milestone the handle owns the single default runtime, so each
-// `_with_runtime` form resolves the default runtime's state; the legacy bare
-// forms (`hew_registry_lookup`, …) keep resolving the ambient runtime
-// unchanged. The seam exists so the multi-runtime milestone can route these to
+// `_with_runtime` form resolves the default runtime's state; the bare forms
+// keep resolving the ambient runtime unchanged. The seam exists so the multi-runtime milestone can route these to
 // a named non-default runtime without a new ABI.
 
 #[cfg(any(test, hew_protocol_host))]

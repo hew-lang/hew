@@ -54,7 +54,6 @@ pub(super) fn wait_for(description: &str, mut ready: impl FnMut() -> bool) {
 #[test]
 fn secondary_node_stop_does_not_fail_current_node_pending_asks() {
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
 
     let node1_bind = CString::new("127.0.0.1:0").unwrap();
 
@@ -93,13 +92,11 @@ fn secondary_node_stop_does_not_fail_current_node_pending_asks() {
     unsafe {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 #[test]
 fn send_reply_envelope_bails_before_touching_stopping_connmgr() {
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
 
     let bind_addr = CString::new("127.0.0.1:0").unwrap();
     // SAFETY: bind_addr is a valid C string for the duration of this test.
@@ -119,7 +116,6 @@ fn send_reply_envelope_bails_before_touching_stopping_connmgr() {
     unsafe {
         assert_eq!(hew_node_stop(node.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 #[test]
@@ -292,7 +288,6 @@ fn replies_select_the_request_publication_during_connection_overlap() {
 #[test]
 fn inbound_router_no_spawn_after_shutdown_started() {
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
 
     let (node, _port) = start_tcp_test_listener_node(351);
 
@@ -342,7 +337,6 @@ fn inbound_router_no_spawn_after_shutdown_started() {
 
     // SAFETY: node is valid and owned by the TestNode guard.
     unsafe { assert_eq!(hew_node_stop(node.as_ptr()), 0) };
-    crate::registry::hew_registry_clear();
 }
 
 /// `hew_node_stop` must return only after the per-manager inbound-ask
@@ -354,7 +348,6 @@ fn inbound_router_no_spawn_after_shutdown_started() {
 #[test]
 fn node_stop_drains_inbound_ask_active() {
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
 
     let (node, _port) = start_tcp_test_listener_node(352);
 
@@ -384,8 +377,6 @@ fn node_stop_drains_inbound_ask_active() {
         (0, 0),
         "stop must return after the last inbound request drains"
     );
-
-    crate::registry::hew_registry_clear();
 }
 
 /// `Node.shutdown()` drains accepted requests, so the reply of one that
@@ -481,7 +472,6 @@ fn node_stop_waits_to_free_connmgr_until_inbound_ask_error_worker_drains() {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
     let _hook_reset = HookResetGuard;
-    crate::registry::hew_registry_clear();
 
     INBOUND_ASK_ERROR_REPLY_HOOK.arm(true);
     NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.arm(false);
@@ -586,7 +576,6 @@ fn node_stop_waits_to_free_connmgr_until_inbound_ask_error_worker_drains() {
         assert_eq!(crate::actor::hew_actor_free(actor), 0);
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// Pins the ATOMIC spawn-gate + counter protocol in `node_inbound_router`:
@@ -615,7 +604,6 @@ fn node_stop_drain_waits_for_router_wedged_after_counter_increment() {
 
     let _guard = crate::runtime_test_guard();
     let _hook_reset = HookResetGuard;
-    crate::registry::hew_registry_clear();
 
     // Block a router that reaches the post-increment point; observe (do not
     // block) when stop reaches the conn_mgr free.
@@ -721,8 +709,6 @@ fn node_stop_drain_waits_for_router_wedged_after_counter_increment() {
         0,
         "per-manager counter must be zero after the wedged router bailed and stop drained"
     );
-
-    crate::registry::hew_registry_clear();
 }
 
 /// Pins the SECONDARY-node safety of the up-front feature-flags capture in
@@ -762,7 +748,6 @@ fn handle_inbound_ask_capture_safe_for_secondary_node_freed_connmgr() {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
     let _hook_reset = HookResetGuard;
-    crate::registry::hew_registry_clear();
 
     // Wedge any worker that reaches the top-of-handler capture hook.
     INBOUND_ASK_REPLY_ADMISSION_HOOK.arm(true);
@@ -844,8 +829,6 @@ fn handle_inbound_ask_capture_safe_for_secondary_node_freed_connmgr() {
     worker_handle
         .join()
         .expect("straggler worker panicked after secondary-node teardown");
-
-    crate::registry::hew_registry_clear();
 }
 
 /// Complete the wake whose message this worker-less fixture consumed itself.
@@ -2038,7 +2021,6 @@ fn a_link_setup_that_ends_while_its_node_stops_leaves_the_actor_alone() {
 fn silent_inbound_handshake_does_not_stall_other_admissions() {
     use std::io::Read;
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
     let budget = crate::transport::CONNECTION_ATTEMPT_TIMEOUT;
 
     let (node1, _node1_port, node2, node2_port) = start_authorized_tcp_pair(331, 332);
@@ -2102,7 +2084,6 @@ fn silent_inbound_handshake_does_not_stall_other_admissions() {
         "node stop is not held by a silent admission: {:?}",
         stopping.elapsed()
     );
-    crate::registry::hew_registry_clear();
 }
 
 /// How `node` sees `peer`, by authenticated identity.
@@ -2363,7 +2344,6 @@ fn scripted_crossing(id_a: u16, id_b: u16) -> Crossing {
 #[test]
 fn crossing_dials_switch_to_the_winner_without_suspicion() {
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
     for round in 0..4 {
         let crossing = scripted_crossing(343, 344);
         assert!(
@@ -2381,7 +2361,6 @@ fn crossing_dials_switch_to_the_winner_without_suspicion() {
             "round {round}: no member is suspected: {crossing:?}"
         );
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// Every cluster member settles crossing dials through the responder-commit
@@ -2407,7 +2386,6 @@ fn peer_without_structural_contracts_is_refused_at_both_ends() {
 
 fn check_missing_feature(bit: u32, reason: &str) {
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
     for (lower_lacks, lower_dials) in [(true, true), (true, false), (false, true), (false, false)] {
         let (a, port_a, b, port_b) = start_authorized_tcp_pair(347, 348);
         // SAFETY: both nodes stay started until the stops below.
@@ -2455,7 +2433,6 @@ fn check_missing_feature(bit: u32, reason: &str) {
             assert_eq!(hew_node_stop(a.as_ptr()), 0);
         }
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// Each node authenticates its own dial before it admits the peer's, the order
@@ -2465,7 +2442,6 @@ fn check_missing_feature(bit: u32, reason: &str) {
 #[test]
 fn opposite_admission_orders_keep_one_connection() {
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
     for round in 0..4 {
         let (a, port_a, b, port_b) = start_authorized_tcp_pair(359, 360);
         // SAFETY: both nodes stay started until the stops below.
@@ -2515,7 +2491,6 @@ fn opposite_admission_orders_keep_one_connection() {
             assert_eq!(hew_node_stop(a.as_ptr()), 0);
         }
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// Block until `mgr` publishes the connection to `peer` that `origin` opened.
@@ -2570,7 +2545,6 @@ fn admit_before_publishing(
 #[test]
 fn yielded_dial_arms_reconnect_on_the_kept_connection() {
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
     let (a, port_a, b, port_b) = start_authorized_tcp_pair(349, 350);
     // SAFETY: both nodes stay started until the stops below.
     unsafe {
@@ -2659,7 +2633,6 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
         assert_eq!(hew_node_stop(b.as_ptr()), 0);
         assert_eq!(hew_node_stop(a.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// The tie-break covers only dials in flight together. A same-session redial
@@ -2669,7 +2642,6 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
 #[test]
 fn later_redial_replaces_the_lower_node_dial() {
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
     let (a, port_a, b, port_b) = start_authorized_tcp_pair(345, 346);
     // SAFETY: both nodes stay started until the stops below.
     unsafe {
@@ -2698,7 +2670,6 @@ fn later_redial_replaces_the_lower_node_dial() {
         assert_eq!(hew_node_stop(b.as_ptr()), 0);
         assert_eq!(hew_node_stop(a.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// Accept the dial at the proxy without forwarding its first frame.
@@ -2793,7 +2764,6 @@ impl Drop for SimulatedNodeClock {
 fn crossing_dials_with_skewed_latency_keep_one_connection() {
     let _guard = crate::runtime_test_guard();
     let _clock = SimulatedNodeClock::start(0);
-    crate::registry::hew_registry_clear();
     for (delay_ms, redial) in [
         (0, false),
         (300, false),
@@ -2854,7 +2824,6 @@ fn crossing_dials_with_skewed_latency_keep_one_connection() {
             }
         }
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// The responder's commit is provisional until the initiator echoes it. A
@@ -2866,7 +2835,6 @@ fn crossing_dials_with_skewed_latency_keep_one_connection() {
 fn initiator_that_gives_up_after_the_commit_keeps_the_shared_connection() {
     let _guard = crate::runtime_test_guard();
     let _clock = SimulatedNodeClock::start(0);
-    crate::registry::hew_registry_clear();
     let (a, port_a, b, port_b) = start_authorized_tcp_pair(357, 358);
     // SAFETY: both nodes stay started until the stops below.
     unsafe {
@@ -2944,7 +2912,6 @@ fn initiator_that_gives_up_after_the_commit_keeps_the_shared_connection() {
         assert_eq!(hew_node_stop(b.as_ptr()), 0);
         assert_eq!(hew_node_stop(a.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// While the responder waits for the initiator's echo on a redial, the
@@ -2960,7 +2927,6 @@ fn initiator_that_gives_up_after_the_commit_keeps_the_shared_connection() {
 )]
 fn responder_keeps_the_shared_connection_while_it_awaits_the_echo() {
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
     let (a, port_a, b, port_b) = start_authorized_tcp_pair(363, 364);
     // SAFETY: both nodes stay started until the stops below.
     unsafe {
@@ -3068,7 +3034,6 @@ fn responder_keeps_the_shared_connection_while_it_awaits_the_echo() {
         assert_eq!(hew_node_stop(b.as_ptr()), 0);
         assert_eq!(hew_node_stop(a.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// A redial that reaches the responder late and is held there still leaves
@@ -3077,7 +3042,6 @@ fn responder_keeps_the_shared_connection_while_it_awaits_the_echo() {
 fn late_redial_through_a_slow_path_keeps_one_shared_connection() {
     let _guard = crate::runtime_test_guard();
     let _clock = SimulatedNodeClock::start(0);
-    crate::registry::hew_registry_clear();
     for round in 0..3 {
         let (a, port_a, b, port_b) = start_authorized_tcp_pair(355, 356);
         // SAFETY: both nodes stay started until the stops below.
@@ -3120,7 +3084,6 @@ fn late_redial_through_a_slow_path_keeps_one_shared_connection() {
             assert_eq!(hew_node_stop(a.as_ptr()), 0);
         }
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// Wait until each node holds exactly one published connection to the other,

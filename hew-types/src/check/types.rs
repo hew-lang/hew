@@ -4042,12 +4042,12 @@ pub struct Checker {
     pub(super) module_registry: ModuleRegistry,
     pub(super) errors: Vec<TypeError>,
     pub(super) warnings: Vec<TypeError>,
-    pub(super) expr_types: HashMap<SpanKey, Ty>,
-    pub(super) binding_types: HashMap<TypeBindingId, (Ty, Option<String>)>,
-    pub(super) annotation_types: HashMap<SpanKey, (Ty, Option<String>)>,
+    pub(super) expr_types: crate::LayeredMap<SpanKey, Ty>,
+    pub(super) binding_types: crate::LayeredMap<TypeBindingId, (Ty, Option<String>)>,
+    pub(super) annotation_types: crate::LayeredMap<SpanKey, (Ty, Option<String>)>,
     /// Annotations written as the return type of a function or function type.
     pub(super) return_annotations: HashSet<SpanKey>,
-    pub(super) interpolation_display_types: HashMap<SpanKey, Ty>,
+    pub(super) interpolation_display_types: crate::LayeredMap<SpanKey, Ty>,
     pub(super) unrendered_assertion_operands: HashSet<SpanKey>,
     /// Declaration instances already proven to render under `:?`, so each
     /// is walked once per check however many paths reach it.
@@ -4144,13 +4144,13 @@ pub struct Checker {
     /// Whether the body being checked is an actor `init`, where a `return`
     /// must leave every deferred field initialized.
     pub(super) checking_actor_init: bool,
-    pub(super) for_loop_plans: HashMap<SpanKey, CheckedForLoop>,
+    pub(super) for_loop_plans: crate::LayeredMap<SpanKey, CheckedForLoop>,
     /// See [`TypeCheckOutput::borrowed_element_index_reads`].
     pub(super) borrowed_element_index_reads: HashSet<SpanKey>,
     /// See [`TypeCheckOutput::borrowed_element_option_reads`].
     pub(super) borrowed_element_option_reads: HashSet<SpanKey>,
-    pub(super) expr_type_source_modules: HashMap<SpanKey, Option<String>>,
-    pub(super) method_call_receiver_kinds: HashMap<SpanKey, MethodCallReceiverKind>,
+    pub(super) expr_type_source_modules: crate::LayeredMap<SpanKey, Option<String>>,
+    pub(super) method_call_receiver_kinds: crate::LayeredMap<SpanKey, MethodCallReceiverKind>,
     pub(super) method_call_discharges_receiver: HashSet<SpanKey>,
     /// See [`TypeCheckOutput::trait_qualified_calls`].
     pub(super) trait_qualified_calls: HashSet<SpanKey>,
@@ -4201,10 +4201,11 @@ pub struct Checker {
     pub(super) shadowed_method_type_param_reports: HashSet<(String, usize, usize, String)>,
     /// Type demands grouped by owning function; None covers expressions
     /// outside a function. Resolved once concretely or through generic calls.
-    pub(super) generic_requirements: HashMap<Option<crate::DefId>, Vec<GenericRequirement>>,
+    pub(super) generic_requirements:
+        HashMap<Option<crate::DefId>, crate::layered::Rows<GenericRequirement>>,
     /// Every generic function call site observed while checking bodies, in
     /// source order. Consumed alongside `generic_requirements`.
-    pub(super) generic_fn_instantiation_sites: Vec<GenericFnInstantiationSite>,
+    pub(super) generic_fn_instantiation_sites: crate::layered::Rows<GenericFnInstantiationSite>,
     /// The generic functions on a call chain whose instances grow past a
     /// specialization bound. The program is refused for each.
     pub(super) unbounded_instantiations: super::expressions::UnboundedInstantiations,
@@ -4212,11 +4213,11 @@ pub struct Checker {
     /// Keyed by call-site span so repeated traversal of the same site is
     /// idempotent (last write wins, which is fine since the inner type is the
     /// same variable every time).
-    pub(super) method_call_rewrites: HashMap<SpanKey, MethodCallRewrite>,
+    pub(super) method_call_rewrites: crate::LayeredMap<SpanKey, MethodCallRewrite>,
     /// Text keys, tags and flags of every data record and enum.
     pub(super) serial_layouts: HashMap<crate::NominalId, crate::data_shape::SerialLayout>,
     /// Checker-side accumulator for [`TypeCheckOutput::resolved_calls`].
-    pub(super) resolved_calls: HashMap<SpanKey, crate::check::dispatch::ResolvedCall>,
+    pub(super) resolved_calls: crate::LayeredMap<SpanKey, crate::check::dispatch::ResolvedCall>,
     /// Each wrapping or saturating integer conversion: its receiver's type,
     /// its target and its kind.
     pub(super) width_casts: HashMap<SpanKey, (Ty, Ty, WidthCastKind)>,
@@ -4237,13 +4238,13 @@ pub struct Checker {
     /// shorthand name reports as a shorthand. Pushed and truncated by
     /// `synthesize` / `check_against` around each field list.
     pub(super) field_shorthand_values: Vec<Span>,
-    pub(super) assign_target_kinds: HashMap<SpanKey, AssignTargetKind>,
-    pub(super) assign_target_shapes: HashMap<SpanKey, AssignTargetShape>,
+    pub(super) assign_target_kinds: crate::LayeredMap<SpanKey, AssignTargetKind>,
+    pub(super) assign_target_shapes: crate::LayeredMap<SpanKey, AssignTargetShape>,
     pub(super) indexed_place_operations: HashMap<SpanKey, WritableIndex>,
     /// Diagnostic-only stack-allocation hints accumulated by `classify_stack_hints`.
     /// Surfaced through `TypeCheckOutput::stack_hints` and consumed by the CLI's
     /// `--show-stack-hints` printer. See [`StackHint`].
-    pub(super) stack_hints: Vec<StackHint>,
+    pub(super) stack_hints: crate::layered::Rows<StackHint>,
     pub(super) type_defs: crate::LayeredMap<crate::NominalId, TypeDef>,
     /// Function signatures keyed by declaration identity.
     pub(super) fn_sigs: crate::LayeredMap<crate::DefId, FnSig>,
@@ -4303,18 +4304,20 @@ pub struct Checker {
     /// See [`TypeCheckOutput::argument_labels`].
     pub(super) argument_labels: HashMap<SpanKey, (crate::DefId, String)>,
     pub(super) effect_graph: super::effects::EffectGraph,
-    pub(super) direct_call_targets: HashMap<SpanKey, crate::check::dispatch::CallTarget>,
+    pub(super) direct_call_targets: crate::LayeredMap<SpanKey, crate::check::dispatch::CallTarget>,
     pub(super) indirect_call_candidates: HashMap<SpanKey, IndirectCallCandidates>,
-    pub(super) expression_value_candidates: HashMap<SpanKey, IndirectCallCandidates>,
-    pub(super) callable_formals: HashMap<super::effects::EffectBody, Vec<TypeBindingId>>,
-    pub(super) generic_trait_call_arguments: HashMap<SpanKey, Vec<CallableDispatchActual>>,
-    pub(super) pending_callable_arguments: HashMap<SpanKey, PendingCallableArguments>,
-    pub(super) aggregate_field_candidates: HashMap<SpanKey, Vec<CallableFieldFlow>>,
-    pub(super) loop_value_candidates: HashMap<(SpanKey, TypeBindingId), IndirectCallCandidates>,
+    pub(super) expression_value_candidates: crate::LayeredMap<SpanKey, IndirectCallCandidates>,
+    pub(super) callable_formals: crate::LayeredMap<super::effects::EffectBody, Vec<TypeBindingId>>,
+    pub(super) generic_trait_call_arguments:
+        crate::LayeredMap<SpanKey, Vec<CallableDispatchActual>>,
+    pub(super) pending_callable_arguments: crate::LayeredMap<SpanKey, PendingCallableArguments>,
+    pub(super) aggregate_field_candidates: crate::LayeredMap<SpanKey, Vec<CallableFieldFlow>>,
+    pub(super) loop_value_candidates:
+        crate::LayeredMap<(SpanKey, TypeBindingId), IndirectCallCandidates>,
     pub(super) callable_return_candidates:
-        HashMap<super::effects::EffectBody, IndirectCallCandidates>,
+        crate::LayeredMap<super::effects::EffectBody, IndirectCallCandidates>,
     pub(super) callable_receiver_outputs:
-        HashMap<super::effects::EffectBody, IndirectCallCandidates>,
+        crate::LayeredMap<super::effects::EffectBody, IndirectCallCandidates>,
     /// Checker-owned canonical declaration ids for trait methods. Keys are
     /// owner-qualified source spellings, never linker symbols.
     pub(super) trait_method_ids: HashMap<String, (crate::DefId, crate::DefId)>,
@@ -4374,7 +4377,7 @@ pub struct Checker {
     /// inference variable, keyed by the `is` expression so a body checked more
     /// than once records one obligation.
     pub(super) deferred_is_checks: BTreeMap<SpanKey, DeferredIsCheck>,
-    pub(super) deferred_monomorphic_sites: Vec<DeferredMonomorphicSite>,
+    pub(super) deferred_monomorphic_sites: crate::layered::Rows<DeferredMonomorphicSite>,
     /// Inference variables an error has already told the program to settle.
     pub(super) reported_inference_vars: HashSet<TypeVar>,
     /// Tracks the span and originating module where each function was first defined
@@ -4506,7 +4509,7 @@ pub struct Checker {
     /// read rather than the last one filed under its `Type::method` spelling.
     pub(super) checking_declaration: Option<crate::DefId>,
     /// The body each closure literal is written in.
-    pub(super) enclosing_bodies: HashMap<crate::DefId, crate::DefId>,
+    pub(super) enclosing_bodies: crate::LayeredMap<crate::DefId, crate::DefId>,
     /// Trait declarations by declaration identity.
     pub(super) trait_defs: crate::LayeredMap<crate::DefId, TraitInfo>,
     /// The direct super-traits of each trait, resolved where the trait
@@ -4608,7 +4611,7 @@ pub struct Checker {
     /// `check_program`.
     pub(super) dyn_trait_method_calls: HashMap<SpanKey, DynMethodCall>,
     /// Binding-accurate closure capture facts keyed by closure literal span.
-    pub(super) closure_capture_facts: HashMap<SpanKey, Vec<ClosureCaptureFact>>,
+    pub(super) closure_capture_facts: crate::LayeredMap<SpanKey, Vec<ClosureCaptureFact>>,
     pub(super) generator_capture_facts:
         HashMap<super::effects::EffectBody, Vec<ClosureCaptureFact>>,
     /// Erased generator slots whose exact sources settle at the end of checking.
@@ -4749,7 +4752,7 @@ pub struct Checker {
     /// Every endpoint passes through `record_call_edge`, which resolves the
     /// same canonical identity used by `fn_def_spans`. Bare builtin and extern
     /// callees have no declaration span and never participate in findings.
-    pub(super) call_graph: HashMap<String, HashSet<String>>,
+    pub(super) call_graph: crate::LayeredMap<String, HashSet<String>>,
     /// Name of the function currently being checked (for call graph tracking).
     pub(super) current_function: Option<String>,
     /// Whether we are currently inside a for-loop binding. Loop variables are
@@ -5001,7 +5004,7 @@ pub struct Checker {
     pub(super) literal_inference: super::literals::LiteralInference,
     /// Literals whose types were open when they were checked.
     pub(super) deferred_literal_patterns: Vec<super::patterns::DeferredLiteralPattern>,
-    pub(super) open_literals: Vec<super::literals::OpenLiteral>,
+    pub(super) open_literals: crate::layered::Rows<super::literals::OpenLiteral>,
     /// Source constant types, owned by their declarations independently of
     /// lexical aliases and shared with any inference uses.
     pub(super) source_constants: HashMap<crate::DefId, Ty>,
@@ -5023,7 +5026,7 @@ pub struct Checker {
     pub(super) failed_constants: HashSet<crate::DefId>,
     /// Inferred type arguments for generic function calls that omit explicit
     /// type annotations.  Populated in `check_call` after argument unification.
-    pub(super) call_type_args: HashMap<SpanKey, Vec<Ty>>,
+    pub(super) call_type_args: crate::LayeredMap<SpanKey, Vec<Ty>>,
     pub(super) callable_value_specializations: BTreeMap<SpanKey, Vec<Ty>>,
     /// Inferred or explicit type arguments for record / enum-struct-variant
     /// initializer sites on user-defined generic types. Populated by
@@ -5058,7 +5061,7 @@ pub struct Checker {
     /// pattern span.  `Ty` values may carry inference variables at insertion
     /// time; `Substitution::resolve` is applied at the `check_program` output
     /// boundary before the map is moved into `TypeCheckOutput`.
-    pub(super) pending_pattern_resolutions: HashMap<SpanKey, ArmResolution>,
+    pub(super) pending_pattern_resolutions: crate::LayeredMap<SpanKey, ArmResolution>,
     pub(super) variant_constructor_plans: HashMap<SpanKey, VariantConstructorPlan>,
     /// Lang-item registry accumulated during trait registration.
     ///
@@ -5229,11 +5232,11 @@ impl Checker {
             module_registry,
             errors: Vec::new(),
             warnings: Vec::new(),
-            expr_types: HashMap::default(),
-            binding_types: HashMap::default(),
-            annotation_types: HashMap::default(),
+            expr_types: crate::LayeredMap::default(),
+            binding_types: crate::LayeredMap::default(),
+            annotation_types: crate::LayeredMap::default(),
             return_annotations: HashSet::default(),
-            interpolation_display_types: HashMap::default(),
+            interpolation_display_types: crate::LayeredMap::default(),
             unrendered_assertion_operands: HashSet::default(),
             structurally_rendered: HashSet::default(),
             structural_render_visits: 0,
@@ -5264,11 +5267,11 @@ impl Checker {
             first_stores: HashSet::default(),
             actor_deferred_fields: HashMap::default(),
             checking_actor_init: false,
-            for_loop_plans: HashMap::default(),
+            for_loop_plans: crate::LayeredMap::default(),
             borrowed_element_index_reads: HashSet::default(),
             borrowed_element_option_reads: HashSet::default(),
-            expr_type_source_modules: HashMap::default(),
-            method_call_receiver_kinds: HashMap::default(),
+            expr_type_source_modules: crate::LayeredMap::default(),
+            method_call_receiver_kinds: crate::LayeredMap::default(),
             method_call_discharges_receiver: HashSet::default(),
             trait_qualified_calls: HashSet::default(),
             resource_close: HashMap::default(),
@@ -5286,11 +5289,11 @@ impl Checker {
             deferred_builtin_clone_admission: BTreeMap::new(),
             shadowed_method_type_param_reports: HashSet::default(),
             generic_requirements: HashMap::default(),
-            generic_fn_instantiation_sites: Vec::new(),
+            generic_fn_instantiation_sites: crate::layered::Rows::default(),
             unbounded_instantiations: super::expressions::UnboundedInstantiations::default(),
-            method_call_rewrites: HashMap::default(),
+            method_call_rewrites: crate::LayeredMap::default(),
             serial_layouts: HashMap::default(),
-            resolved_calls: HashMap::default(),
+            resolved_calls: crate::LayeredMap::default(),
             width_casts: HashMap::default(),
             try_width_casts: HashMap::default(),
             actor_method_dispatch: HashMap::default(),
@@ -5301,10 +5304,10 @@ impl Checker {
             failing_generators: HashSet::default(),
             result_return_coercions: HashMap::default(),
             field_shorthand_values: Vec::new(),
-            assign_target_kinds: HashMap::default(),
-            assign_target_shapes: HashMap::default(),
+            assign_target_kinds: crate::LayeredMap::default(),
+            assign_target_shapes: crate::LayeredMap::default(),
             indexed_place_operations: HashMap::default(),
-            stack_hints: Vec::new(),
+            stack_hints: crate::layered::Rows::default(),
             type_defs: crate::LayeredMap::new(),
             fn_sigs: crate::LayeredMap::new(),
             builtin_call_targets: HashMap::default(),
@@ -5329,16 +5332,16 @@ impl Checker {
             named_argument_calls: HashSet::default(),
             argument_labels: HashMap::default(),
             effect_graph: super::effects::EffectGraph::default(),
-            direct_call_targets: HashMap::default(),
+            direct_call_targets: crate::LayeredMap::default(),
             indirect_call_candidates: HashMap::default(),
-            expression_value_candidates: HashMap::default(),
-            callable_formals: HashMap::default(),
-            generic_trait_call_arguments: HashMap::default(),
-            pending_callable_arguments: HashMap::default(),
-            aggregate_field_candidates: HashMap::default(),
-            loop_value_candidates: HashMap::default(),
-            callable_return_candidates: HashMap::default(),
-            callable_receiver_outputs: HashMap::default(),
+            expression_value_candidates: crate::LayeredMap::default(),
+            callable_formals: crate::LayeredMap::default(),
+            generic_trait_call_arguments: crate::LayeredMap::default(),
+            pending_callable_arguments: crate::LayeredMap::default(),
+            aggregate_field_candidates: crate::LayeredMap::default(),
+            loop_value_candidates: crate::LayeredMap::default(),
+            callable_return_candidates: crate::LayeredMap::default(),
+            callable_receiver_outputs: crate::LayeredMap::default(),
             trait_method_ids: HashMap::default(),
             impl_method_declaration_ids: crate::LayeredMap::new(),
             consuming_methods: HashSet::default(),
@@ -5362,7 +5365,7 @@ impl Checker {
             deferred_negate_checks: Vec::new(),
             deferred_range_bound_checks: Vec::new(),
             deferred_is_checks: BTreeMap::new(),
-            deferred_monomorphic_sites: Vec::new(),
+            deferred_monomorphic_sites: crate::layered::Rows::default(),
             reported_inference_vars: HashSet::default(),
             fn_def_spans: crate::LayeredMap::new(),
             fn_visibility: crate::LayeredMap::new(),
@@ -5399,7 +5402,7 @@ impl Checker {
             type_aliases: BTreeMap::new(),
             dispatch: super::dispatch_table::DispatchTable::default(),
             checking_declaration: None,
-            enclosing_bodies: HashMap::default(),
+            enclosing_bodies: crate::LayeredMap::default(),
             trait_defs: crate::LayeredMap::new(),
             trait_super: crate::LayeredMap::new(),
             trait_impls: BTreeMap::new(),
@@ -5431,7 +5434,7 @@ impl Checker {
             deferred_literal_conversions: BTreeMap::new(),
             deferred_variadic_arguments: BTreeMap::new(),
             dyn_trait_method_calls: HashMap::default(),
-            closure_capture_facts: HashMap::default(),
+            closure_capture_facts: crate::LayeredMap::default(),
             generator_capture_facts: HashMap::default(),
             generator_frame_sources: HashMap::default(),
             generator_alive_values: HashMap::default(),
@@ -5464,7 +5467,7 @@ impl Checker {
             impls_registered: false,
             unqualified_to_module: HashMap::default(),
             published_bare_type_owners: HashMap::default(),
-            call_graph: HashMap::default(),
+            call_graph: crate::LayeredMap::default(),
             current_function: None,
             in_for_binding: false,
             direct_for_iterable: None,
@@ -5528,7 +5531,7 @@ impl Checker {
             open_rewrites: Vec::new(),
             literal_inference: super::literals::LiteralInference::default(),
             deferred_literal_patterns: Vec::new(),
-            open_literals: Vec::new(),
+            open_literals: crate::layered::Rows::default(),
             source_constants: HashMap::default(),
             typed_constants: HashMap::default(),
             in_metadata_scope: false,
@@ -5539,7 +5542,7 @@ impl Checker {
             evaluating_constants: Vec::new(),
             checked_constants: HashSet::default(),
             failed_constants: HashSet::default(),
-            call_type_args: HashMap::default(),
+            call_type_args: crate::LayeredMap::default(),
             callable_value_specializations: BTreeMap::new(),
             record_init_type_args: HashMap::default(),
             builtin_result_output_type_args: HashMap::default(),
@@ -5548,7 +5551,7 @@ impl Checker {
             deferred_wire_codecs: Vec::new(),
             intrinsic_declarations: HashMap::default(),
             pending_let_closure_name: None,
-            pending_pattern_resolutions: HashMap::default(),
+            pending_pattern_resolutions: crate::LayeredMap::default(),
             variant_constructor_plans: HashMap::default(),
             lang_items: crate::LangItemRegistry::new(),
             lang_item_spans: HashMap::default(),

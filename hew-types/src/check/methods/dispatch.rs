@@ -995,7 +995,7 @@ impl Checker {
                 MethodSelection::Missing
             ) && probe(self)
         } else {
-            probe(&mut self.clone())
+            probe(&mut self.fork())
         }
     }
 

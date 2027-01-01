@@ -5950,12 +5950,12 @@ fn drain_actors_all_drain_cleans_registries() {
     // SAFETY: the spawned actors remain live until the assertions below finish.
     let actor_three_id = unsafe { (*actor_three).id };
 
+    let every = crate::actor::HewNativePeriodicHandler {
+        message: 7,
+        interval_ns: 100_000_000,
+    };
     // SAFETY: actor_one is a valid live actor pointer returned by spawn.
-    let timer = unsafe { crate::timer_periodic::hew_actor_schedule_periodic(actor_one, 7, 100) };
-    assert!(
-        !timer.is_null(),
-        "periodic timer should register successfully"
-    );
+    assert!(unsafe { crate::timer_periodic::start_actor_periodic(actor_one, &[every]) });
     // SAFETY: both actor pointers were returned by spawn and are still live.
     unsafe {
         crate::link::hew_actor_link(actor_one, actor_two);
@@ -6189,12 +6189,12 @@ fn drain_actors_with_pending_timer_cancels_timer() {
     // SAFETY: the spawned actor remains live until the assertions below finish.
     let actor_id = unsafe { (*actor).id };
 
+    let every = crate::actor::HewNativePeriodicHandler {
+        message: 7,
+        interval_ns: 100_000_000,
+    };
     // SAFETY: actor is a valid live actor pointer returned by spawn.
-    let timer = unsafe { crate::timer_periodic::hew_actor_schedule_periodic(actor, 7, 100) };
-    assert!(
-        !timer.is_null(),
-        "periodic timer should register successfully"
-    );
+    assert!(unsafe { crate::timer_periodic::start_actor_periodic(actor, &[every]) });
     assert_eq!(crate::timer_periodic::timer_count_for_actor(actor), 1);
 
     let outcome = drain_actors(&[actor_id], unbounded_drain_deadline());

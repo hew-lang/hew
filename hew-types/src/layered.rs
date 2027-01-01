@@ -153,6 +153,48 @@ impl<K: Eq + Hash, V> LayeredMap<K, V> {
         );
     }
 
+    /// Every row as one map this table owns alone.
+    pub(crate) fn rows_mut(&mut self) -> &mut HashMap<K, V>
+    where
+        K: Clone,
+        V: Clone,
+    {
+        if let Some(base) = self.base.take() {
+            let mut rows: HashMap<K, V> = Arc::unwrap_or_clone(base)
+                .into_iter()
+                .map(|(key, row)| (key, Arc::unwrap_or_clone(row)))
+                .collect();
+            rows.extend(std::mem::take(&mut self.local));
+            self.local = rows;
+        }
+        &mut self.local
+    }
+
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V>
+    where
+        K: Clone,
+        V: Clone,
+    {
+        self.rows_mut().values_mut()
+    }
+
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&K, &mut V) -> bool)
+    where
+        K: Clone,
+        V: Clone,
+    {
+        self.rows_mut().retain(keep);
+    }
+
+    /// Take every row out, leaving the table empty.
+    pub(crate) fn take_rows(&mut self) -> HashMap<K, V>
+    where
+        K: Clone,
+        V: Clone,
+    {
+        std::mem::take(self.rows_mut())
+    }
+
     pub fn clear(&mut self) {
         self.base = None;
         self.local.clear();
@@ -238,6 +280,18 @@ impl<K: Eq + Hash, V, const N: usize> From<[(K, V); N]> for LayeredMap<K, V> {
         entries.into_iter().collect()
     }
 }
+impl<K: Eq + Hash, V> Extend<(K, V)> for LayeredMap<K, V> {
+    fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, rows: I) {
+        self.local.extend(rows);
+    }
+}
+impl<K: Eq + Hash + Clone, V: Clone> IntoIterator for LayeredMap<K, V> {
+    type Item = (K, V);
+    type IntoIter = std::collections::hash_map::IntoIter<K, V>;
+    fn into_iter(mut self) -> Self::IntoIter {
+        self.take_rows().into_iter()
+    }
+}
 impl<K: Eq + Hash, V> FromIterator<(K, V)> for LayeredMap<K, V> {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
         Self {
@@ -284,6 +338,44 @@ impl<T> Default for Rows<T> {
     }
 }
 
+impl<T> Extend<T> for Rows<T> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, rows: I) {
+        self.local.extend(rows);
+    }
+}
+
+impl<T> FromIterator<T> for Rows<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(rows: I) -> Self {
+        let mut table = Self::default();
+        table.extend(rows);
+        table
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Rows<T> {
+    type Item = &'a T;
+    type IntoIter = Box<dyn Iterator<Item = &'a T> + 'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        Box::new(self.iter())
+    }
+}
+
+impl<'a, T: Clone> IntoIterator for &'a mut Rows<T> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows_mut().iter_mut()
+    }
+}
+
+impl<T: Clone> IntoIterator for Rows<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+    fn into_iter(mut self) -> Self::IntoIter {
+        self.take_rows().into_iter()
+    }
+}
+
 impl<T> Rows<T> {
     pub(crate) fn freeze(&mut self) {
         if self.local.is_empty() && self.adopted.is_empty() {
@@ -296,12 +388,44 @@ impl<T> Rows<T> {
         rows.extend(self.local.drain(..).map(Arc::new));
     }
 
+    /// Every row as one list this table owns alone.
+    pub(crate) fn rows_mut(&mut self) -> &mut Vec<T>
+    where
+        T: Clone,
+    {
+        if self.base.is_some() {
+            self.freeze();
+            let base = self.base.take().map_or_else(Vec::new, Arc::unwrap_or_clone);
+            self.local = base.into_iter().map(Arc::unwrap_or_clone).collect();
+        }
+        &mut self.local
+    }
+
+    /// Take every row out, leaving the table empty.
+    pub(crate) fn take_rows(&mut self) -> Vec<T>
+    where
+        T: Clone,
+    {
+        std::mem::take(self.rows_mut())
+    }
+
     fn prefix(&self) -> usize {
         self.base.as_ref().map_or(0, |base| base.len())
     }
 
     pub(crate) fn len(&self) -> usize {
         self.prefix() + self.local.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&T) -> bool)
+    where
+        T: Clone,
+    {
+        self.rows_mut().retain(keep);
     }
 
     /// A caller interested only in new rows must not adopt frozen ones.
@@ -367,5 +491,55 @@ impl<T> std::ops::Index<usize> for Rows<T> {
 impl<T: std::fmt::Debug> std::fmt::Debug for Rows<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LayeredMap, Rows};
+
+    #[test]
+    fn a_frozen_map_and_its_copy_keep_their_own_changes() {
+        let mut map = LayeredMap::from([(1, "one"), (2, "two")]);
+        map.freeze();
+        let mut copy = map.clone();
+        assert!(copy.local().is_empty(), "the copy shares every frozen row");
+
+        copy.insert(1, "uno");
+        copy.insert(3, "three");
+        map.insert(2, "zwei");
+        map.freeze();
+        assert_eq!(copy.len(), 3);
+        assert_eq!(map.get(&1), Some(&"one"));
+        assert_eq!(copy.get(&2), Some(&"two"));
+
+        map.retain(|key, _| *key == 2);
+        assert_eq!(
+            map.take_rows().into_iter().collect::<Vec<_>>(),
+            [(2, "zwei")]
+        );
+        assert!(map.is_empty());
+        for value in copy.values_mut() {
+            *value = "changed";
+        }
+        assert!(copy.values().all(|value| *value == "changed"));
+    }
+
+    #[test]
+    fn frozen_rows_and_their_copy_keep_their_own_changes_in_order() {
+        let mut rows = Rows::from_iter([1, 2]);
+        rows.freeze();
+        let mut copy = rows.clone();
+        copy.push(3);
+        rows.push(4);
+        rows.freeze();
+        rows.push(5);
+        rows.retain(|row| *row != 1);
+        assert_eq!(rows.take_rows(), [2, 4, 5]);
+        assert!(rows.is_empty());
+        for row in &mut copy {
+            *row *= 10;
+        }
+        assert_eq!(copy.into_iter().collect::<Vec<_>>(), [10, 20, 30]);
     }
 }

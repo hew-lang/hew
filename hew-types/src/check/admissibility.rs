@@ -1003,7 +1003,7 @@ impl Checker {
         let opaque_types = &self.opaque_type_ids;
         let aliases = &self.type_aliases;
 
-        let mut receiver_kinds = std::mem::take(&mut self.method_call_receiver_kinds);
+        let mut receiver_kinds = self.method_call_receiver_kinds.take_rows();
         receiver_kinds.retain(|_, kind| match kind {
             MethodCallReceiverKind::LexicalBinding { binding_name } => !binding_name.is_empty(),
             MethodCallReceiverKind::ModuleBinding { module_name } => !module_name.is_empty(),
@@ -1048,7 +1048,7 @@ impl Checker {
                 trait_known && receiver_known
             }
         });
-        self.method_call_receiver_kinds = receiver_kinds;
+        self.method_call_receiver_kinds = receiver_kinds.into();
     }
 
     /// Whether `key` is a canonical receiver key the registration helper

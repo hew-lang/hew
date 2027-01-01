@@ -1,7 +1,9 @@
 //! How a role reads to a caller, worked out from the state (spec 5.10.1).
 
 use super::roles::Role;
-use super::{ArmingId, End, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, RoleIx, State};
+use super::{
+    ArmingId, End, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, Request, RoleIx, State,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ruling {
@@ -131,6 +133,20 @@ impl Forest {
     pub fn holds(&self, node: NodeId, role: RoleIx, occupant: Occupant) -> bool {
         self.role(node, role)
             .is_some_and(|slot| slot.occupant == Some(occupant))
+    }
+
+    /// How a child of `node` ends that came too late to be one.
+    #[must_use]
+    pub fn end_of_late_child(&self, node: NodeId) -> Request {
+        let terminated = self.cut
+            || self
+                .upward(node)
+                .any(|at| self.nodes.get(&at).is_some_and(|state| state.terminated));
+        if terminated {
+            Request::Terminate
+        } else {
+            Request::Stop
+        }
     }
 
     /// Whether `recovery` still waits for `role` to be built.

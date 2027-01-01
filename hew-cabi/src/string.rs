@@ -974,6 +974,7 @@ pub unsafe fn cstring_copy_release(value: *mut c_char) {
 /// `value` must be null or a live managed string handle, and the returned
 /// borrow must not outlive an owning reference to that handle.
 #[must_use]
+#[inline]
 pub unsafe fn string_as_bytes<'a>(value: *const HewString) -> &'a [u8] {
     if value.is_null() {
         return &[];
@@ -991,6 +992,7 @@ pub unsafe fn string_as_bytes<'a>(value: *const HewString) -> &'a [u8] {
 /// The requirements of [`string_as_bytes`] apply. Every managed allocation is
 /// constructed from valid UTF-8, so no validation is repeated here.
 #[must_use]
+#[inline]
 pub unsafe fn string_as_str<'a>(value: *const HewString) -> &'a str {
     // SAFETY: managed-string construction establishes the UTF-8 invariant.
     unsafe { str::from_utf8_unchecked(string_as_bytes(value)) }

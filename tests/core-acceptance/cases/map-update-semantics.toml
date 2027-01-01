@@ -1,0 +1,12 @@
+[[case]]
+id = "map-update-semantics"
+intent = "Direct-key HashMap updates, lookups, and teardown preserve COW snapshot isolation, tombstone reuse, iteration order, resource close order and close faults, authored Hash/Eq/Clone call counts and faults, and max_heap refusal handling."
+source = "cases/map-update-semantics.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "cow-ok alpha=1;gamma=3;beta=20;\nresource:\nclose 1\nafter-overwrite\nclose 2\nclose 10\nfault:\nclose 100\nclose 200\nfault-outcome 42\nauthored:\nclone 1\nhash 1\nclone 2\nhash 2\nclone 1\nhash 1\neq 1 1\nhash 1\neq 1 1\nhash 2\neq 2 2\nhash 3\nhash 1\neq 1 1\nclone 4\nhash 1\neq 1 1\nauthored-faults 1 1 1\nbudget 1101\ndeep-ok 1\n"
+exit = 0

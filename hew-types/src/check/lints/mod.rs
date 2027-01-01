@@ -429,7 +429,7 @@ impl LintSources {
 pub(super) struct LintCtx<'a> {
     pub checker: &'a super::Checker,
     pub subst: &'a Substitution,
-    pub expr_types: &'a HashMap<SpanKey, Ty>,
+    pub expr_types: &'a crate::LayeredMap<SpanKey, Ty>,
     pub module_idx: u32,
     pub source_module: Option<&'a str>,
     /// Source text owning this body's spans, used to resolve in-source

@@ -331,7 +331,7 @@ pub(super) struct EffectGraph {
     /// reaches it. A site checked more than once keeps every distinct
     /// owner and argument list it was checked with.
     pub(super) erased_methods: HashMap<(SpanKey, crate::DefId), Vec<ErasedMethod>>,
-    pub(super) argument_sites: HashMap<(SpanKey, usize), SpanKey>,
+    pub(super) argument_sites: crate::LayeredMap<(SpanKey, usize), SpanKey>,
     /// Diagnostic context only. The ordinary callable qualifiers enforce
     /// the predicate contract, including through forwarded arguments.
     pub(super) filter_arguments: HashSet<SpanKey>,
@@ -343,31 +343,48 @@ pub(super) struct EffectGraph {
     pub builtin_suspensions: HashSet<CallTarget>,
     pub current_body: Option<EffectBody>,
     pub(super) enclosing_interceptor: Option<EffectBody>,
-    pub(super) expression_owners: HashMap<SpanKey, EffectBody>,
-    receivers: HashMap<SpanKey, Ty>,
-    value_operations: HashMap<SpanKey, (Ty, crate::ValueCapability)>,
-    rendering_operations: HashMap<SpanKey, Ty>,
-    iteration_operations: HashMap<SpanKey, Ty>,
+    pub(super) expression_owners: crate::LayeredMap<SpanKey, EffectBody>,
+    receivers: crate::LayeredMap<SpanKey, Ty>,
+    value_operations: crate::LayeredMap<SpanKey, (Ty, crate::ValueCapability)>,
+    rendering_operations: crate::LayeredMap<SpanKey, Ty>,
+    iteration_operations: crate::LayeredMap<SpanKey, Ty>,
     pub constructed_bodies: HashMap<EffectBody, Vec<EffectBody>>,
     pub confined: BTreeSet<crate::DefId>,
     /// Checked bodies and the sites that wait independently of callees.
-    pub bodies: HashMap<EffectBody, Vec<(WaitSite, &'static str)>>,
-    pub(super) calls: HashMap<EffectCallSite, Invocation>,
+    pub bodies: crate::LayeredMap<EffectBody, Vec<(WaitSite, &'static str)>>,
+    pub(super) calls: crate::LayeredMap<EffectCallSite, Invocation>,
     /// Every authored call the body checker visited, including unresolved
     /// calls. Imported-body eligibility refuses a body missing a selected
     /// target instead of inferring one from the callee spelling.
-    seen_calls: HashMap<SpanKey, Option<EffectBody>>,
+    seen_calls: crate::LayeredMap<SpanKey, Option<EffectBody>>,
     construct_calls: HashSet<SpanKey>,
-    submission_effects: HashMap<SpanKey, bool>,
+    submission_effects: crate::LayeredMap<SpanKey, bool>,
     fork_transfers: Vec<PendingForkTransfer>,
-    obligations: Vec<SuspensionObligation>,
+    obligations: crate::layered::Rows<SuspensionObligation>,
     /// The authored expression that owns each intermediate release.
-    pub(super) cleanup_origins: HashMap<SpanKey, SpanKey>,
-    pub(super) releases: Vec<super::cleanup_effects::CleanupEffect>,
+    pub(super) cleanup_origins: crate::LayeredMap<SpanKey, SpanKey>,
+    pub(super) releases: crate::layered::Rows<super::cleanup_effects::CleanupEffect>,
     pub(super) once_releases: HashMap<EffectBody, Vec<super::cleanup_effects::CleanupValue>>,
 }
 
 impl EffectGraph {
+    /// See [`Checker::fork`].
+    pub(super) fn freeze(&mut self) {
+        self.argument_sites.freeze();
+        self.expression_owners.freeze();
+        self.receivers.freeze();
+        self.value_operations.freeze();
+        self.rendering_operations.freeze();
+        self.iteration_operations.freeze();
+        self.calls.freeze();
+        self.seen_calls.freeze();
+        self.submission_effects.freeze();
+        self.bodies.freeze();
+        self.cleanup_origins.freeze();
+        self.obligations.freeze();
+        self.releases.freeze();
+    }
+
     /// The declarations whose bodies must not wait, as a trait object's slot
     /// or by contract.
     pub(super) fn obliged_declarations(&self) -> impl Iterator<Item = crate::DefId> + '_ {
@@ -2039,7 +2056,7 @@ impl Checker {
             nonwaiting_generators,
             send_obligations: graph.send_obligations.clone(),
             construct_calls: graph.construct_calls.clone(),
-            call_owners: graph.expression_owners.clone(),
+            call_owners: graph.expression_owners.clone().take_rows(),
             value_operations: graph
                 .value_operations
                 .iter()

@@ -188,7 +188,6 @@ pub(crate) struct TurnRare {
         crate::parse_error_slot::ErrorSlotKind,
         crate::parse_error_slot::ErrorSlotValue,
     >,
-    pub(crate) spans: Vec<Span>,
     /// Faults held by armed release sinks, keyed by 1-based sink depth
     /// (innermost last). The depth and fault counts live on [`TurnHot`] so
     /// fault-free releases never touch [`RARE`].
@@ -203,7 +202,6 @@ impl TurnRare {
             stream_error: crate::stream_error::LastStreamError::empty(),
             write_committed: 0,
             parse_errors: std::collections::HashMap::new(),
-            spans: Vec::new(),
             release_sink_faults: Vec::new(),
             adopting: Vec::new(),
         }
@@ -257,6 +255,9 @@ define_turn_hot! {
     owner: crate::lifetime::live_actors::ActorIncarnation =
         crate::lifetime::live_actors::ActorIncarnation::NONE,
     polling_task: (usize, usize) = (0, 0),
+    selecting: *mut crate::actor_native::wait_graph::Arm = std::ptr::null_mut(),
+    stepping_arm: bool = false,
+    spans: *const OpenSpan = std::ptr::null(),
     ask_error: i32 = crate::internal::types::AskError::None as i32,
     release_sink_depth: u32 = 0,
     release_sink_faults: u32 = 0,
@@ -285,6 +286,42 @@ pub(crate) fn replace_dispatch_context(
     ctx: *mut crate::execution_context::HewExecutionContext,
 ) -> *mut crate::execution_context::HewExecutionContext {
     HOT.with(|hot| hot.dispatch_context.replace(ctx))
+}
+
+/// The innermost selection the turn polls the arms of, or null.
+#[inline]
+pub(crate) fn current_selection() -> *mut crate::actor_native::wait_graph::Arm {
+    HOT.with(|hot| hot.selecting.get())
+}
+
+#[inline]
+pub(crate) fn set_current_selection(arm: *mut crate::actor_native::wait_graph::Arm) {
+    HOT.with(|hot| hot.selecting.set(arm));
+}
+
+/// Whether the turn runs a generator's step as the arm of a selection.
+#[inline]
+pub(crate) fn stepping_arm() -> bool {
+    HOT.with(|hot| hot.stepping_arm.get())
+}
+
+/// Marks such a step while it runs, also when a fault unwinds out of it.
+pub(crate) struct ArmStep {
+    outer: bool,
+}
+
+impl ArmStep {
+    pub(crate) fn begin() -> Self {
+        Self {
+            outer: HOT.with(|hot| hot.stepping_arm.replace(true)),
+        }
+    }
+}
+
+impl Drop for ArmStep {
+    fn drop(&mut self) {
+        HOT.with(|hot| hot.stepping_arm.set(self.outer));
+    }
 }
 
 #[inline]
@@ -455,14 +492,6 @@ pub(crate) fn with_rare<R>(f: impl FnOnce(&TurnRare) -> R) -> Option<R> {
     RARE.with_borrow(|slot| slot.as_deref().map(f))
 }
 
-/// Read the rare state without panicking if [`RARE`] is already mutably
-/// borrowed.
-#[cfg(unix)]
-#[inline]
-fn try_with_rare<R>(f: impl FnOnce(Option<&TurnRare>) -> R) -> Option<R> {
-    RARE.with(|slot| slot.try_borrow().ok().map(|guard| f(guard.as_deref())))
-}
-
 /// Mutate the rare state, creating the box on first write.
 #[inline]
 pub(crate) fn with_rare_mut<R>(f: impl FnOnce(&mut TurnRare) -> R) -> R {
@@ -526,7 +555,6 @@ fn outside_critical_sections() -> bool {
         && !crate::fault::crash_in_progress()
         && !crate::release_walker::walking()
         && !crate::tracing::remote_source_active()
-        && !crate::actor_native::wait_graph::selecting()
 }
 
 /// Frames a park inspects at first; a deeper turn walks again with a larger
@@ -863,12 +891,7 @@ fn frames_above_the_turn_may_park(
         pcs.iter()
             .map(|pc| crate::symtab_abi::generated_at(pc.wrapping_sub(1))),
     );
-    let shift = cfa_shift();
-    try_with_rare(|rare| {
-        let spans = rare.map_or(&[][..], |rare| rare.spans.as_slice());
-        frames_may_park(generated, cfas, spans, shift)
-    })
-    .unwrap_or(false)
+    frames_may_park(generated, cfas, &open_spans(), cfa_shift())
 }
 
 /// Where an unbroken run of generated frames returns to, if `holder` lies in
@@ -1014,8 +1037,19 @@ pub(crate) struct Span {
 /// through that call. The caller opens it in its outermost frame and makes
 /// each call into generated code through [`ParkThrough::call`].
 pub(crate) struct ParkThrough {
-    depth: usize,
+    entry: usize,
     _thread_bound: std::marker::PhantomData<*mut ()>,
+}
+
+/// One [`ParkThrough::call`] in progress, linked to the one around it. It
+/// lies in the calling frame, so a parked turn keeps it on its own stack.
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "only a turn that can park reads it")
+)]
+pub(crate) struct OpenSpan {
+    span: Span,
+    outer: *const OpenSpan,
 }
 
 impl ParkThrough {
@@ -1028,13 +1062,8 @@ impl ParkThrough {
     )]
     #[inline(always)]
     pub(crate) fn open() -> Self {
-        let entry = stack_pointer();
-        let depth = with_rare_mut(|rare| {
-            rare.spans.push(Span { entry, call: 0 });
-            rare.spans.len()
-        });
         Self {
-            depth,
+            entry: stack_pointer(),
             _thread_bound: std::marker::PhantomData,
         }
     }
@@ -1042,22 +1071,38 @@ impl ParkThrough {
     /// Run `call`, which enters generated code.
     #[inline(never)]
     pub(crate) fn call<R>(&self, call: impl FnOnce() -> R) -> R {
-        let address = stack_pointer();
-        let previous =
-            with_rare_mut(|rare| std::mem::replace(&mut rare.spans[self.depth - 1].call, address));
-        let result = call();
-        with_rare_mut(|rare| rare.spans[self.depth - 1].call = previous);
-        result
+        /// Withdraws the span however the call ends.
+        struct Link(*const OpenSpan);
+        impl Drop for Link {
+            fn drop(&mut self) {
+                HOT.with(|hot| hot.spans.set(self.0));
+            }
+        }
+        let outer = HOT.with(|hot| hot.spans.get());
+        let open = OpenSpan {
+            span: Span {
+                entry: self.entry,
+                call: stack_pointer(),
+            },
+            outer,
+        };
+        HOT.with(|hot| hot.spans.set(&raw const open));
+        let _link = Link(outer);
+        call()
     }
 }
 
-impl Drop for ParkThrough {
-    fn drop(&mut self) {
-        with_rare_mut_if_present(|rare| {
-            debug_assert_eq!(rare.spans.len(), self.depth);
-            rare.spans.truncate(self.depth - 1);
-        });
-    }
+/// The spans open in the running turn, innermost first.
+#[cfg(unix)]
+fn open_spans() -> Vec<Span> {
+    let first = HOT.with(|hot| hot.spans.get());
+    // SAFETY: each linked span lies in a live frame of this turn's stack
+    // until its call withdraws it.
+    std::iter::successors(unsafe { first.as_ref() }, |open| unsafe {
+        open.outer.as_ref()
+    })
+    .map(|open| open.span)
+    .collect()
 }
 
 /// Whether the running turn's stack may be switched away from here: outside
@@ -1245,7 +1290,7 @@ unsafe fn cancellation(state: *mut HewCoroState) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{frames_may_park, returns_to_holder, Span};
+    use super::{frames_may_park, returns_to_holder, OpenSpan, Span};
 
     #[cfg(unix)]
     #[test]
@@ -1435,7 +1480,8 @@ mod tests {
         parse_kind: crate::parse_error_slot::ErrorSlotKind,
         parse_errno: i64,
         parse_msg: &'static str,
-        span: Span,
+        span: &'static OpenSpan,
+        selecting: usize,
         fault_code: i32,
         replaces: bool,
     }
@@ -1467,6 +1513,8 @@ mod tests {
             assert_eq!(hot.release_sink_depth.get(), 0);
             assert_eq!(hot.release_sink_faults.get(), 0);
             assert_eq!(hot.turn_code.get().holder, 0);
+            assert!(hot.spans.get().is_null());
+            assert!(hot.selecting.get().is_null());
         });
     }
 
@@ -1493,6 +1541,8 @@ mod tests {
             holder: spec.turn_code_holder,
             ..super::TurnCodeCall::EMPTY
         });
+        super::HOT.with(|hot| hot.spans.set(spec.span));
+        super::set_current_selection(std::ptr::without_provenance_mut(spec.selecting));
 
         // Rare slot 1: last_error.
         crate::set_last_error(spec.last_error);
@@ -1511,16 +1561,14 @@ mod tests {
             spec.parse_errno,
             spec.parse_msg,
         );
-        // Rare slot 5: spans.
-        super::with_rare_mut(|rare| rare.spans.push(spec.span));
-        // Rare slot 6: release_sink_depth + release_sink_faults (outer with fault,
+        // Rare slot 5: release_sink_depth + release_sink_faults (outer with fault,
         // inner fault-free to exercise depth tracking).
         crate::release_walker::arm_release_sink();
         let fault = crate::fault::hew_fault_new(spec.fault_code);
         // SAFETY: `fault` is a fresh unique fault owner transferred to the sink.
         assert!(unsafe { crate::release_walker::held_fault(spec.fault_code, fault) });
         crate::release_walker::arm_release_sink();
-        // Rare slot 7: adopting.
+        // Rare slot 6: adopting.
         let adopting = hold.enter();
         std::mem::forget(adopting);
     }
@@ -1538,6 +1586,8 @@ mod tests {
         assert_eq!(super::current_polling_task(), spec.polling_task);
         super::HOT.with(|hot| {
             assert_eq!(hot.turn_code.get().holder, spec.turn_code_holder);
+            assert!(std::ptr::eq(hot.spans.get(), spec.span));
+            assert_eq!(hot.selecting.get().addr(), spec.selecting);
         });
         assert_eq!(
             super::activations_here_for_test(),
@@ -1570,10 +1620,6 @@ mod tests {
             crate::parse_error_slot::get_errno(spec.parse_kind),
             spec.parse_errno
         );
-        assert_eq!(
-            super::with_rare(|rare| rare.spans.clone()),
-            Some(vec![spec.span])
-        );
         assert!(super::with_rare(|rare| {
             rare.adopting.len() == 1 && std::sync::Arc::ptr_eq(&rare.adopting[0], hold)
         })
@@ -1589,6 +1635,8 @@ mod tests {
     ) {
         assert_all_turn_slots_intact(spec, ctx, hold);
         super::set_turn_code(super::TurnCodeCall::EMPTY);
+        super::HOT.with(|hot| hot.spans.set(std::ptr::null()));
+        super::set_current_selection(std::ptr::null_mut());
 
         assert_eq!(
             crate::actor::actor_ask_take_last_error_raw(),
@@ -1613,11 +1661,6 @@ mod tests {
 
         crate::parse_error_slot::clear_error(spec.parse_kind);
         assert!(crate::parse_error_slot::get_error(spec.parse_kind).is_none());
-
-        assert_eq!(
-            super::with_rare_mut_if_present(|rare| rare.spans.pop()).flatten(),
-            Some(spec.span)
-        );
 
         // Inner sink had no fault; outer sink held `spec.fault_code`.
         assert!(crate::release_walker::disarm_release_sink().is_none());
@@ -1644,6 +1687,20 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn two_turn_specs() -> (TurnSlotSpec, TurnSlotSpec) {
+        const SPAN_A: &OpenSpan = &OpenSpan {
+            span: Span {
+                entry: 0x4010,
+                call: 0x4020,
+            },
+            outer: std::ptr::null(),
+        };
+        const SPAN_B: &OpenSpan = &OpenSpan {
+            span: Span {
+                entry: 0x5010,
+                call: 0x5020,
+            },
+            outer: std::ptr::null(),
+        };
         (
             TurnSlotSpec {
                 owner_id: 101,
@@ -1660,10 +1717,8 @@ mod tests {
                 parse_kind: crate::parse_error_slot::ErrorSlotKind::DataValue,
                 parse_errno: 41,
                 parse_msg: "turn-a-json-parse",
-                span: Span {
-                    entry: 0x4010,
-                    call: 0x4020,
-                },
+                span: SPAN_A,
+                selecting: 0x6010,
                 fault_code: 301,
                 replaces: false,
             },
@@ -1682,10 +1737,8 @@ mod tests {
                 parse_kind: crate::parse_error_slot::ErrorSlotKind::Xml,
                 parse_errno: 52,
                 parse_msg: "turn-b-yaml-parse",
-                span: Span {
-                    entry: 0x5010,
-                    call: 0x5020,
-                },
+                span: SPAN_B,
+                selecting: 0x6020,
                 fault_code: 302,
                 replaces: true,
             },

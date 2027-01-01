@@ -389,6 +389,7 @@ impl HewStream {
         &mut self,
         parent: *mut crate::coro_state::HewCoroState,
     ) -> Option<bool> {
+        let _step = crate::turn_poll::ArmStep::begin();
         self.inner.generator().map(|generator| {
             // SAFETY: the selected source and parent are retained through this poll.
             unsafe { generator.poll_native(parent) != 0 }
@@ -2731,7 +2732,8 @@ pub unsafe extern "C" fn hew_stream_try_read_native(
     // SAFETY: the caller lends disjoint live operands through this poll.
     unsafe {
         if !(*stream).is_transport() {
-            return hew_stream_try_next_layout(stream, out, layout, fault_out);
+            let through = crate::turn_poll::ParkThrough::open();
+            return through.call(|| hew_stream_try_next_layout(stream, out, layout, fault_out));
         }
         if (*stream).exhausted() {
             return 0;
@@ -2791,7 +2793,8 @@ pub unsafe extern "C" fn hew_stream_try_next_layout(
         }
         if let Some(generator) = (*stream).inner.generator() {
             // The item moves as it is, with what it is charged to the reader.
-            match generator.poll_native(ptr::null_mut()) {
+            let through = crate::turn_poll::ParkThrough::open();
+            match through.call(|| generator.poll_native(ptr::null_mut())) {
                 1 => {
                     let took = generator.take_native(out);
                     debug_assert!(took);

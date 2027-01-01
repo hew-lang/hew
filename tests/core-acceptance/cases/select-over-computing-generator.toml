@@ -1,0 +1,15 @@
+[[case]]
+id = "select-over-computing-generator"
+intent = "A select sees its timer and its other arms while a generator that one arm reads computes, also in an idle program."
+source = "cases/select-over-computing-generator.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+workers = [1, 2]
+
+[case.expected]
+stdout = """
+main: timer
+other arm: 9
+"""
+exit = 0

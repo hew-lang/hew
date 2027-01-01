@@ -231,7 +231,8 @@ pub unsafe extern "C" fn hew_stream_read_ready_native(
             if parent.is_null() {
                 return 0;
             }
-            let status = generator.poll_native(parent);
+            let through = crate::turn_poll::ParkThrough::open();
+            let status = through.call(|| generator.poll_native(parent));
             return match status {
                 1 => {
                     let took = generator.take_native(out);
@@ -654,14 +655,15 @@ pub unsafe extern "C" fn hew_stream_read_poll_native(operation: *mut HewNativeSt
             std::process::abort()
         }
         Backing::Generator { stream, parent, .. } => {
+            let through = crate::turn_poll::ParkThrough::open();
             // SAFETY: the operation retains the exclusive stream and parent loans.
-            let status = unsafe {
+            let status = through.call(|| unsafe {
                 (**stream)
                     .inner
                     .generator()
                     .expect("generator backing")
                     .poll_native(*parent)
-            };
+            });
             (status, None)
         }
         // A read never begins on a finished backing; report end of data.

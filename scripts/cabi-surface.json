@@ -10,8 +10,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_abort_construction( HewLocalPidId, *mut HewCoroState, )",
-        "wasm32-wasip1": "fn hew_actor_abort_construction( HewLocalPidId, *mut HewCoroState, )"
+        "native": "fn hew_actor_abort_construction( HewLocalPidId, *mut HewCoroState, *const *mut HewFault, )",
+        "wasm32-wasip1": "fn hew_actor_abort_construction( HewLocalPidId, *mut HewCoroState, *const *mut HewFault, )"
       },
       "symbol": "hew_actor_abort_construction"
     },

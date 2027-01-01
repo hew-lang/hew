@@ -6871,6 +6871,7 @@ fn native_actor_construction_refuses_a_null_construction_and_drops_the_state() {
         hew_actor_abort_construction(
             crate::lifetime::local_handles::HewLocalPidId::INVALID,
             ptr::null_mut(),
+            ptr::null(),
         );
 
         STATE_DROPS.store(0, Ordering::SeqCst);

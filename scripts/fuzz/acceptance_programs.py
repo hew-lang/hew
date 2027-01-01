@@ -318,6 +318,16 @@ def standalone(name: str, path: Path, work: Path) -> Case:
     return case
 
 
+# This recursion alternates between nest and the closure passed to map.
+# Even native O0 and O2 exhaust the stack at different entries.
+OVERFLOW_REPORTS = {
+    "stack-overflow-callback": [
+        f"hew: failure: StackOverflow (215) at stack-overflow-callback.hew:{position}\n"
+        for position in ("3:1", "5:29")
+    ]
+}
+
+
 def chromium(case: Case, stderr: str | None = None):
     entry, files = project(case.source)
     env = {"HEW_SEED": "42", **case.env}
@@ -334,6 +344,7 @@ def chromium(case: Case, stderr: str | None = None):
         },
         stdout=case.stdout,
         stderr=stderr,
+        overflowReports=OVERFLOW_REPORTS.get(case.id),
         exit=case.exit,
         timeLimitMs=case.timeout * 1000,
     )

@@ -18,7 +18,7 @@ fn main() {
             root.join("target/wasm32-wasip1/release"),
         )
     };
-    for name in ["index.js", "wasi.js", "worker.js"] {
+    for name in ["index.js", "wasi.js", "stack.js", "worker.js"] {
         let file = host.join(name);
         println!("cargo:rerun-if-changed={}", file.display());
         fs::copy(&file, out.join(name)).unwrap_or_else(|e| panic!("{}: {e}", file.display()));

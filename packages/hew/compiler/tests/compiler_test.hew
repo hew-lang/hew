@@ -148,7 +148,7 @@ fn deep_nesting_ends_only_the_compiler() {
 #[test]
 #[real_time]
 fn a_page_finds_its_files() {
-    for name in ["index.js", "wasi.js", "worker.js", "hew_runtime.wasm"] {
+    for name in ["index.js", "wasi.js", "stack.js", "worker.js", "hew_runtime.wasm"] {
         assert(compiler.web_file(name).is_some());
     }
     assert(compiler.web_file("../secret").is_none());

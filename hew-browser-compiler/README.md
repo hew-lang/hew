@@ -209,14 +209,16 @@ their own module. Other modules still run.
 
 ## Deep recursion
 
-A browser sets the native stack size, often about 1 MB, and a page cannot
-raise it. If the engine runs out of stack before Hew's own check fires,
-`@hew-lang/wasm-host` writes `hew: failure: StackOverflow (215)` to stderr
-and returns exit code 1. The guest stack is already gone, so deferred cleanup
-and supervisor recovery cannot run. The Node runner `hew-wasm-run` gives the
-same module a larger stack.
-[`browser-stack-limited.txt`](https://github.com/hew-lang/hew/blob/main/hew-wasm-host/test/browser-stack-limited.txt)
-lists the 15 acceptance cases that reach the limit.
+A browser sets the worker's stack size. With the current host, a function
+that finds too little room at entry raises `StackOverflow`. Its callers
+unwind normally, and a supervisor can restart a crashed actor. Very deep
+finite calls can still fail before reaching their base case, including
+some programs that make 10,000 calls. The Node runner gives the same
+module a larger stack.
+
+Copy the entire host `src/` directory, including `stack.js`. See the
+[browser comparison](https://github.com/hew-lang/hew/blob/main/docs/browser-compiler-parity.md) for measured
+depths and the distinction between a guest fault and a host stop.
 
 ## One worker for the editor and compiler
 
@@ -359,7 +361,7 @@ output and exit status is accepted.
 engine, alongside native O0 and O2 and Wasmtime. Set
 `FUZZ_PARITY_SEEDS=0..100` to compare 100 generated programs.
 
-For the full [browser parity comparison](../docs/browser-compiler-parity.md),
+For the full [browser parity comparison](https://github.com/hew-lang/hew/blob/main/docs/browser-compiler-parity.md),
 use the same prerequisites, Wasmtime and the standard Hew development setup.
 
 ```sh

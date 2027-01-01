@@ -667,6 +667,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("read unused task result cleanup")?
             .into_pointer_value();
         release::drain(&self.value_emitter(), self.frame.as_ref(), cleanup)?;
+        if let suspend::Wait::Frame(frame) = parked {
+            frame.clear_operation(self.ctx, &self.builder)?;
+        }
         self.free_handle("hew_checked_task_wait_free", wait)?;
         parked.end(self)?;
         let dispatch = self.ctx.append_basic_block(self.value, "await.dispatch");

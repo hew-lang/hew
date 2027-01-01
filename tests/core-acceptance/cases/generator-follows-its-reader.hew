@@ -1,7 +1,8 @@
 // A generator belongs to whoever reads it now. An earlier reader's scope that
-// ran out of time doesn't cut its later reads or the tasks it runs between two
-// reads, and a termination of the turn
-// that reads it ends its loop or its wait, whichever turn started it.
+// ran out of time doesn't cut its later reads. The scope or the turn that reads
+// it now ends its loop or its wait, whichever reader started it.
+
+import std.stream;
 
 gen fn count(label: string) -> i64 {
     defer println(f"{label}: closed");
@@ -30,19 +31,10 @@ gen fn naps(label: string) -> i64 {
     nap();
 }
 
-gen fn works() -> i64 {
-    scope {
-        let task = fork {
-            var steps = 0;
-            for _ in 0..5 {
-                sleep(40ms);
-                steps += 1;
-            }
-            steps
-        };
-        yield 0;
-        yield await task;
-    };
+gen fn doubled(consume source: Generator<i64, ()>) -> i64 {
+    for value in source {
+        yield value * 2;
+    }
 }
 
 actor Timed {
@@ -114,10 +106,42 @@ fn main() {
     sleep(120ms);
     println(source.next() ?? 0);
     println(source.next() ?? 0);
-    let working = works();
+    let nested = doubled(count("nested"));
     scope within 100ms {
-        println(working.next() ?? -1);
+        println(nested.next() ?? 0);
     };
-    sleep(150ms);
-    println(f"steps: {working.next() ?? -1}");
+    sleep(120ms);
+    println(nested.next() ?? 0);
+    println(nested.next() ?? 0);
+    let items = stream.from_generator(count("stream"));
+    scope within 100ms {
+        println(items.recv() ?? 0);
+    };
+    sleep(120ms);
+    loop {
+        match items.try_recv() {
+            .Some(value) => {
+                println(value);
+                break;
+            }
+            .None => sleep(1ms),
+        }
+    }
+    println(items.recv() ?? 0);
+    let loops = spin("loops");
+    println(loops.next() ?? 0);
+    scope within 50ms {
+        let _ = loops.next();
+    } handle _ {
+        println("loops: out of time");
+    };
+    println(loops.next() ?? 0);
+    let cut = naps("cut");
+    println(cut.next() ?? 0);
+    scope within 50ms {
+        let _ = cut.next();
+    } handle _ {
+        println("cut: out of time");
+    };
+    println(cut.next() ?? 0);
 }

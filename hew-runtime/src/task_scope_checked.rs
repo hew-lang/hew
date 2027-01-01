@@ -346,10 +346,7 @@ pub unsafe extern "C" fn hew_checked_scope_new(
         }),
         cancel_token,
         checked_deadline: ptr::null_mut(),
-        actor_turn: crate::owned_value_budget::transfer::current_binding().map_or(
-            crate::lifetime::live_actors::ActorIncarnation::NONE,
-            |binding| binding.actor_turn,
-        ),
+        actor_turn: crate::owned_value_budget::transfer::current_binding().actor_turn,
         rc_owner: crate::rc::current_allocations(),
         value_owner: crate::owned_value_budget::current_owner(),
         turn_scopes: crate::actor_native::open_turn_scope(),

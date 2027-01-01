@@ -1,0 +1,78 @@
+// A `try_recv` returns an item that a nested generator has at once. A nested
+// body that waits runs no further until the next read.
+import std.stream;
+
+gen fn two() -> i64 {
+    println("in");
+    yield 1;
+    println("in again");
+    yield 2;
+}
+
+gen fn tenfold() -> i64 {
+    let items = two();
+    for item in items {
+        yield item * 10;
+    }
+}
+
+gen fn pauses() -> i64 {
+    yield 1;
+    sleep(50ms);
+    yield 2;
+}
+
+gen fn tries() -> i64 {
+    let items = stream.from_generator(pauses());
+    for _ in 0..4 {
+        yield items.try_recv() ?? -7;
+    }
+}
+
+gen fn slow() -> i64 {
+    println("slow 0");
+    sleep(50ms);
+    println("slow 1");
+    sleep(50ms);
+    println("slow 2");
+    yield 5;
+}
+
+gen fn passes() -> i64 {
+    let items = slow();
+    for item in items {
+        println("pass");
+        yield item;
+    }
+}
+
+gen fn picks() -> i64 {
+    let items = stream.from_generator(two());
+    select {
+        item from items.recv() => yield item ?? -3,
+        after 1h => yield -4,
+    };
+}
+
+fn main() {
+    let nested = stream.from_generator(tenfold());
+    for _ in 0..3 {
+        println(nested.try_recv() ?? -1);
+    }
+    let inner_tries = stream.from_generator(tries());
+    for _ in 0..3 {
+        println(inner_tries.try_recv() ?? -1);
+    }
+    sleep(100ms);
+    for _ in 0..2 {
+        println(inner_tries.try_recv() ?? -1);
+    }
+    let waiting = stream.from_generator(passes());
+    for _ in 0..3 {
+        println(f"try {waiting.try_recv() ?? -1}");
+        sleep(100ms);
+        println("slept");
+    }
+    let picked = stream.from_generator(picks());
+    println(f"picked {picked.try_recv() ?? -1}");
+}

@@ -117,9 +117,9 @@ impl Checker {
                     }
                     Ok(ConstantValue::Integer(_))
                     | Err(
-                        ConstEvalError::Overflow
-                        | ConstEvalError::ArithmeticOverflow
+                        ConstEvalError::ArithmeticOverflow
                         | ConstEvalError::DivisionByZero
+                        | ConstEvalError::ShiftOutOfRange
                         | ConstEvalError::OutOfRange,
                     ) => {}
                     _ => return None,
@@ -1219,9 +1219,9 @@ impl Checker {
                     Ok(ConstantValue::Integer(n)) => i64::try_from(n).ok(),
                     Ok(ConstantValue::Duration(ns)) => Some(ns),
                     Err(
-                        ConstEvalError::Overflow
-                        | ConstEvalError::ArithmeticOverflow
+                        ConstEvalError::ArithmeticOverflow
                         | ConstEvalError::DivisionByZero
+                        | ConstEvalError::ShiftOutOfRange
                         | ConstEvalError::OutOfRange,
                     ) => None,
                     _ => return None,

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use hew_parser::ast::{ArrayElement, CallArg, ConstDecl, Expr, Ident, Span, Spanned};
 use hew_parser::module::{FileSpanIndices, Module, ModulePath};
 
-use super::const_eval::{eval_scalar_const_expr, ConstEvalError};
+use super::const_eval::{eval_scalar_const_expr, ConstEvalError, ScalarFacts};
 use super::scope::{Binding, Namespace, Resolution};
 use super::Checker;
 use crate::compile_time::{ConstantValue, TypedConstant};
@@ -665,13 +665,14 @@ impl Checker {
                     ConstEvalError::DivisionByZero => {
                         "constant initializer divides by zero".to_string()
                     }
+                    ConstEvalError::ShiftOutOfRange => {
+                        "constant initializer shifts by a negative count or by all of the operand's bits"
+                            .to_string()
+                    }
                     ConstEvalError::OutOfRange => format!(
                         "constant initializer value does not fit in declared type `{}`",
                         resolved.user_facing()
                     ),
-                    ConstEvalError::Overflow => {
-                        "constant initializer overflows its declared integer type".to_string()
-                    }
                     ConstEvalError::UnknownConst(name) => {
                         format!("constant reference `{name}` could not be evaluated")
                     }
@@ -795,6 +796,10 @@ impl Checker {
             self.pointer_width(),
             &mut |span, sub_expr| {
                 let ty = self.checked_resolved_const_expr_ty_in_module(span, module_idx);
+                let key = SpanKey::in_module(span, module_idx);
+                let own = self.expr_types.get(&key);
+                let own =
+                    own.and_then(|own| ResolvedTy::from_ty(&self.normalize_for_use(own)).ok());
                 let value = self
                     .checked_const_at_in_module(span, sub_expr, module_idx)
                     .or_else(|| {
@@ -810,7 +815,11 @@ impl Checker {
                             }
                         }
                     });
-                (ty, value)
+                ScalarFacts {
+                    ty: own.or_else(|| ty.clone()),
+                    converted: ty,
+                    value,
+                }
             },
         );
         match (result, nested_error) {

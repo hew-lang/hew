@@ -1181,7 +1181,7 @@ impl Checker {
                     .eval_checked_scalar_const_expr(count, &ResolvedTy::I64)
                     .and_then(|value| match value {
                         crate::compile_time::ConstantValue::Integer(value) => u64::try_from(value)
-                            .map_err(|_| crate::check::const_eval::ConstEvalError::Overflow),
+                            .map_err(|_| crate::check::const_eval::ConstEvalError::OutOfRange),
                         _ => Err(crate::check::const_eval::ConstEvalError::NotConstant),
                     });
                 match count_value {

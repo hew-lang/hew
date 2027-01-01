@@ -2845,6 +2845,7 @@ fn check_profile(
                     }
                 }
             }
+            implicit.sort_by_key(|(span, ..)| (span.module_idx, span.start, span.end));
             let mut unseen_calls = Vec::new();
             for (span, method, args) in implicit {
                 let site = site_for_call(

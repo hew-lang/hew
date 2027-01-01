@@ -780,6 +780,8 @@ impl Checker {
             );
         }
         let (fact_context, facts) = service.into_parts();
+        let fact_context =
+            fact_context.with_implicitly_called_methods(self.implicitly_called_methods());
         if let Some(memo) = self.finalization_memo.record() {
             memo.type_fact_visited = visited;
             memo.type_fact_rows.clone_from(&facts);
@@ -827,6 +829,34 @@ impl Checker {
         context.with_trait_selection(Some(std::sync::Arc::new(std::sync::Mutex::new(
             self.trait_selection_checker(),
         ))))
+    }
+
+    /// The methods the compiler can call where the source has no call: those
+    /// that fill a slot of a trait in [`crate::LangItem::is_called_implicitly`]
+    /// or of a compiler predicate, directly or through a trait that extends it.
+    fn implicitly_called_methods(&self) -> Vec<crate::DefId> {
+        let mut methods: Vec<_> = self
+            .impl_method_binders
+            .iter()
+            .filter(|(method, binders)| {
+                let Some(implemented) = &binders.implemented_trait else {
+                    return false;
+                };
+                let name = self.defs.name(**method);
+                let implicit = |id| self.lang_items.is_called_implicitly(id);
+                match self.declaring_trait_of(implemented.trait_id, name.as_str()) {
+                    Some(declaring) => implicit(declaring),
+                    // A predicate has no declared slots.
+                    None => self
+                        .trait_closure(implemented.trait_id)
+                        .into_iter()
+                        .any(implicit),
+                }
+            })
+            .map(|(method, _)| *method)
+            .collect();
+        methods.sort_unstable();
+        methods
     }
 
     /// Snapshot the declaration authority used to classify accepted types.

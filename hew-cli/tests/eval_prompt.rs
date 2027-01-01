@@ -488,23 +488,25 @@ impl Terminal {
 fn ctrl_c_stops_the_line_and_keeps_the_prompt() {
     let directory = tempfile::tempdir().unwrap();
     let mut terminal = Terminal::open(directory.path());
-    terminal.wait_for("hew> ");
-    terminal.type_keys("let held = 1000;\r");
-    terminal.wait_for("hew> ");
+    terminal.wait_for("hew>");
+    // A result on the screen tells the next prompt from a redrawn one.
+    terminal.type_keys("let held = 1000; println(held + 345);\r");
+    terminal.wait_for("1345");
+    terminal.wait_for("hew>");
 
     // At an empty prompt it stops nothing and loses nothing.
     terminal.type_keys("\x03");
-    terminal.wait_for("hew> ");
+    terminal.wait_for("hew>");
     terminal.type_keys("held + 234\r");
     terminal.wait_for("1234");
-    terminal.wait_for("hew> ");
+    terminal.wait_for("hew>");
 
     // The sum shows that the line is running.
     terminal.type_keys("println(held + 4321); sleep(1h);\r");
     terminal.wait_for("5321");
     terminal.type_keys("\x03");
     terminal.wait_for("values it held are gone: `held`");
-    terminal.wait_for("hew> ");
+    terminal.wait_for("hew>");
     terminal.type_keys("6000 + 789\r");
     terminal.wait_for("6789");
 }

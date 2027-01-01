@@ -88,9 +88,7 @@ pub unsafe extern "C" fn hew_actor_stream_request(
             &raw const wake,
             (*caller).stamp,
             None,
-            crate::request_state::RequestAdmission::acknowledged(
-                crate::request_state::RequestKind::CallWait,
-            ),
+            crate::request_state::RequestKind::CallWait,
         )
     }
     .expect("initialized request");

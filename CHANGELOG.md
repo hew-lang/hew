@@ -386,6 +386,9 @@
   after it, and `82 .e7`, a field named like an exponent. It refused these files.
 - A constant can use `%` on floats, and a `<<` in a constant drops the bits
   that leave the type, as it does elsewhere. Both were refused.
+- A closure can use the value that a catch-all arm of a `match` or an arm of a
+  `select` binds, as in `other => items.map(|item| item + other)`. The compiler
+  stopped with an internal error.
 
 ### Removed
 

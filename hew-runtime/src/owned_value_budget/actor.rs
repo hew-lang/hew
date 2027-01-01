@@ -168,7 +168,10 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
             Ok(true) => {
                 let prepared = pending.take().unwrap();
                 if prepared.transfer.commit().is_err() {
-                    std::process::abort();
+                    // The spawner's account can't describe what it gives, and
+                    // nothing has moved yet.
+                    *fault = heap_exceeded(actor.id);
+                    return 2;
                 }
                 if let Some(backing) = prepared.backing {
                     backing.commit();

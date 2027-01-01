@@ -80,6 +80,10 @@
   that spawned it, so the program aborted or stopped responding when `init` or
   a later handler changed or dropped them. An actor that can't hold the
   arguments is now refused with `HeapExceeded` before `init` runs.
+- A cluster subscription can move to or from an actor with `#[max_heap]`, as a
+  field or as an argument for `init`. The program ended without a message, or
+  the new actor was refused with `HeapExceeded`. Its queue is foreign state,
+  which the limit doesn't count.
 - A generator passed to `init` keeps working after the actor that spawned the
   new one has ended. The `Rc` values of its running task were released with
   that actor.

@@ -1,0 +1,16 @@
+[[case]]
+id = "foreign-stream-account"
+intent = "A cluster subscription and a package's byte stream move into init, a field and a message of actors with and without a heap limit, and charge neither account."
+source = "cases/foreign-stream-account.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads"]
+
+[case.expected]
+stdout = """
+limited giver 6
+unlimited giver 6
+main 6
+end
+"""
+exit = 0

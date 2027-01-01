@@ -109,7 +109,41 @@ struct ResolvedContext {
     values: Vec<(TypeBindingId, Vec<ResolvedValue>)>,
     types: Vec<(hew_types::ParamHead, Ty)>,
 }
+/// How much of its callers' environments one root's walk keeps, counted in
+/// value origins. Each further environment for the same instance of a body
+/// counts as [`REVISIT_COST`] more.
+///
+/// A closure keeps the environment that made it, so a function that wraps its
+/// callbacks on two paths doubles the environments of its callee, or the size
+/// of one. Past the budget, a body is checked with unknown values, which
+/// reaches no less than any of its callers' values.
+const CONTEXT_BUDGET: usize = 1 << 16;
+const REVISIT_COST: usize = 8;
+
 impl ResolvedContext {
+    /// How many value origins the context holds.
+    fn origins(&self) -> usize {
+        let mut size = 0;
+        let mut pending = vec![self];
+        while let Some(context) = pending.pop() {
+            for value in context.values.iter().flat_map(|(_, values)| values) {
+                size += 1;
+                match value {
+                    ResolvedValue::Closure { captures, .. }
+                    | ResolvedValue::Aggregate { captures, .. }
+                    | ResolvedValue::Erasure { captures, .. }
+                    | ResolvedValue::Generator { captures, .. }
+                    | ResolvedValue::Source { captures, .. } => pending.push(captures),
+                    ResolvedValue::Declaration(_)
+                    | ResolvedValue::Unknown
+                    | ResolvedValue::EmptyIteration
+                    | ResolvedValue::Parameter(_) => {}
+                }
+            }
+        }
+        size
+    }
+
     fn env(&self) -> CandidateEnv {
         CandidateEnv {
             values: self.values.iter().cloned().collect(),
@@ -2088,9 +2122,12 @@ impl MadeFunctions {
     fn add_call(
         &mut self,
         output: &TypeCheckOutput,
-        call: UnknownCall,
+        mut call: UnknownCall,
         queue: &mut VecDeque<Visit>,
     ) {
+        // One record stands for the call in every environment, so it can't
+        // keep the argument origins of the first.
+        call.env.values.clear();
         if !self
             .seen_calls
             .insert((call.span.clone(), call.type_args.clone(), call.boundary))
@@ -2383,6 +2420,8 @@ fn check_profile(
             made.add_value(output, value.clone(), &mut queue);
         }
         let mut visited = HashSet::default();
+        let mut entered = HashSet::default();
+        let mut context_cost = 0;
         let mut handled_types: HashMap<Option<DefId>, HashSet<ResolvedTy>> = HashMap::default();
         while let Some((
             caller,
@@ -2483,13 +2522,17 @@ fn check_profile(
                     *values = vec![ResolvedValue::Unknown];
                 }
             }
-            if !visited.insert((
-                caller.clone(),
-                type_args.clone(),
-                env_key(&caller_env),
-                boundary,
-            )) {
+            if context_cost > CONTEXT_BUDGET {
+                caller_env.values.clear();
+            }
+            let context = env_key(&caller_env);
+            let origins = context.origins();
+            if !visited.insert((caller.clone(), type_args.clone(), context, boundary)) {
                 continue;
+            }
+            context_cost += origins;
+            if !entered.insert((caller.clone(), type_args.clone(), boundary)) {
+                context_cost += REVISIT_COST;
             }
             ancestors.bodies.push((caller.clone(), type_args.clone()));
             for span in exprs_by_owner.get(&caller).into_iter().flatten() {
@@ -4675,6 +4718,69 @@ fn main() { run(); }";
                 assert!(error.contains("HOST_OPERATION"), "{error}");
             }
         }
+    }
+
+    #[test]
+    fn callbacks_wrapped_on_many_paths_stay_within_a_budget() {
+        // Two wrappings in each step double the callbacks of the next, and two
+        // captures in each closure double the environment it keeps.
+        let wrappings = [
+            (
+                "if n % 2 == 0 { NEXT(|| f() + 1, || g() + 2, n / 2) } else { NEXT(|| g() + 1, || f() + 2, n / 2) }",
+                16,
+            ),
+            ("NEXT(|| f() + g(), || g() - f(), n)", 40),
+        ];
+        for (wrapping, steps) in wrappings {
+            let steps_source = (1..=steps).fold(String::new(), |source, step| {
+                let body = wrapping.replace("NEXT", &format!("step{}", step - 1));
+                source
+                    + &format!("fn step{step}(f: fn[clone]() -> i64, g: fn[clone]() -> i64, n: i64) -> i64 {{ {body} }}\n")
+            });
+            let program = |last: &str, entry: &str| {
+                format!(
+                    "import std.net;
+fn listens() -> i64 {{ let _ = net.listen(\":0\"); 2 }}
+fn step0(f: fn[clone]() -> i64, g: fn[clone]() -> i64, n: i64) -> i64 {{ f() - g() + n }}
+{steps_source}{entry} {{ println(step{steps}(|| 1, || 2, 9)); println(step{steps}(|| 1, {last}, 9)); }}"
+                )
+            };
+            check_source(&program("|| 2", "fn main()"), HostAdmission::ProcessEntry).unwrap();
+            for admission in [HostAdmission::ProcessEntry, HostAdmission::Generate] {
+                let error = check_source(&program("|| listens()", "fn main()"), admission)
+                    .expect_err("the last callback listens");
+                assert!(error.contains("HOST_OPERATION"), "{error}");
+            }
+            // A boundary can be handed any function, so an unknown one is
+            // refused there.
+            let confined = program("|| 2", "fn main() { run(); }\n#[confined] fn run()");
+            let error = check_source(&confined, HostAdmission::Off).expect_err("past the budget");
+            assert!(error.contains("CONFINED"), "{error}");
+        }
+    }
+
+    #[test]
+    fn recursion_that_reorders_its_arguments_ends() {
+        let program = |host: &str| {
+            format!(
+                "import std.net;
+fn drain<A: Clone, B: Clone, C: Clone, D: Clone>(a: A, b: B, c: C, d: D, n: i64) -> i64 {{
+    if n > 0 {{
+        return drain(b.clone(), c.clone(), d.clone(), a.clone(), n - 1)
+            + drain(b.clone(), a.clone(), c.clone(), d.clone(), n - 1);
+    }}
+    {host} 1
+}}
+#[test] fn drains() {{ assert(drain(1, \"x\", true, 2.5, 3) == 8); }}"
+            )
+        };
+        let check = |source: &str| {
+            let test = selected_test(source, "drains");
+            check_source(source, HostAdmission::Tests(vec![test]))
+        };
+        check(&program("")).unwrap();
+        let error = check(&program("let _ = net.listen(\":0\");")).expect_err("the end listens");
+        assert!(error.contains("HOST_OPERATION"), "{error}");
     }
 
     #[test]

@@ -12,6 +12,7 @@ use uuid::Uuid;
 /// Release it with `hew_string_drop`.
 #[no_mangle]
 pub extern "C" fn hew_uuid_v4() -> *mut HewString {
+    hew_runtime::generator::refuse("draw unseeded random values");
     string_from_str(&Uuid::new_v4().to_string())
 }
 
@@ -21,6 +22,7 @@ pub extern "C" fn hew_uuid_v4() -> *mut HewString {
 /// Release it with `hew_string_drop`.
 #[no_mangle]
 pub extern "C" fn hew_uuid_v7() -> *mut HewString {
+    hew_runtime::generator::refuse("draw unseeded random values");
     string_from_str(&Uuid::now_v7().to_string())
 }
 

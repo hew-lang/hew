@@ -62,6 +62,7 @@ pub unsafe extern "C" fn hew_password_hash(
     password: *const HewString,
     cost: i32,
 ) -> *mut HewString {
+    hew_runtime::generator::refuse("draw unseeded random values");
     // SAFETY: password is null (canonical empty) or a live managed string handle.
     let password = unsafe { string_as_str(password) };
     let mut salt = [0_u8; 16];

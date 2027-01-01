@@ -307,8 +307,12 @@ impl Account {
             return Err(SmtpFailure::invalid_input("host is empty"));
         }
         let builder = match security {
-            Security::StartTls => SmtpTransport::starttls_relay(host),
-            Security::ImplicitTls => SmtpTransport::relay(host),
+            Security::StartTls => hew_runtime::generator::host("use the network", || {
+                SmtpTransport::starttls_relay(host)
+            }),
+            Security::ImplicitTls => {
+                hew_runtime::generator::host("use the network", || SmtpTransport::relay(host))
+            }
         };
         let builder = builder.map_err(|err| {
             let (kind, code) = classify_lettre_error(&err);

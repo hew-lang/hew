@@ -352,7 +352,8 @@ impl QuicMeshTransport {
             std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0))
         };
         let (_, client) = build_tls_configs(self.listener_configs()?)?;
-        let mut endpoint = Endpoint::client(bind).map_err(|e| MeshError::Quic(e.to_string()))?;
+        let mut endpoint = crate::generator::host("use the network", || Endpoint::client(bind))
+            .map_err(|e| MeshError::Quic(e.to_string()))?;
         endpoint.set_default_client_config(client);
         Ok(slot.insert(Mesh { endpoint }).clone_endpoint())
     }
@@ -578,8 +579,7 @@ async fn parse_socket_addr(
         Ok(addr) => Ok(addr),
         Err(_) => {
             resolve_hostname(addr_str.to_owned(), resolver_slot, |address| {
-                address
-                    .to_socket_addrs()
+                crate::generator::host("use the network", || address.to_socket_addrs())
                     .map_err(|e| format!("resolve {address}: {e}"))?
                     .next()
                     .ok_or_else(|| format!("resolve {address}: no addresses"))
@@ -1449,7 +1449,8 @@ impl QuicMesh {
     ) -> Result<Mesh, MeshError> {
         let (server_config, client_config) = build_tls_configs(configs)?;
         let mut endpoint =
-            Endpoint::server(server_config, addr).map_err(|e| MeshError::Quic(e.to_string()))?;
+            crate::generator::host("use the network", || Endpoint::server(server_config, addr))
+                .map_err(|e| MeshError::Quic(e.to_string()))?;
         endpoint.set_default_client_config(client_config);
         Ok(Mesh { endpoint })
     }

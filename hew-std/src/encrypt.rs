@@ -276,6 +276,7 @@ pub unsafe extern "C" fn hew_encrypt_try_seal_base64_hew(
     key: *const BytesTriple,
     plaintext: *const HewString,
 ) -> *mut HewString {
+    hew_runtime::generator::refuse("draw unseeded random values");
     // SAFETY: Hew caller provides a valid bytes value.
     let Some(mut key_bytes) = (unsafe { bytes_triple_to_vec(key) }) else {
         set_last_seal_error(HewEncryptError::InvalidKey);
@@ -322,6 +323,7 @@ pub unsafe extern "C" fn hew_encrypt_seal(
     out: *mut u8,
     out_len: usize,
 ) -> usize {
+    hew_runtime::generator::refuse("draw unseeded random values");
     // SAFETY: validity is required by this function's FFI contract.
     let Some(key_bytes) = (unsafe { input_bytes(key, key_len) }) else {
         return 0;

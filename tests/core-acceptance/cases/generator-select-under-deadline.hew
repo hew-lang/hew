@@ -1,0 +1,46 @@
+// A `select` that gives up leaves the generator behind its stream waiting. The
+// scope around that `select` doesn't own the wait: its time may run out, or its
+// block may fail, and a later read still finds the item. The generator waits
+// for `release`, so its item is never ready while the scope runs.
+import std.stream;
+
+gen fn slow(label: string, consume gate: Stream<i64>) -> i64 {
+    defer println(f"{label}: closed");
+    yield 1;
+    yield gate.recv() ?? 0;
+    yield 3;
+}
+
+fn main() {
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    let expires = stream.from_generator(slow("expires", gate));
+    println(expires.recv() ?? 0);
+    scope within 20ms {
+        let _ = select {
+            value from expires.recv() => value ?? 0,
+            after 1ms => -1,
+        };
+        sleep(1h);
+    } handle _ {
+        println("expired");
+    };
+    release.send(2).expect("release");
+    println(expires.recv() ?? 0);
+    println(expires.recv() ?? 0);
+    let (reopen, closed): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    let fails = stream.from_generator(slow("fails", closed));
+    println(fails.recv() ?? 0);
+    scope {
+        let got = select {
+            value from fails.recv() => value ?? 0,
+            after 1ms => -1,
+        };
+        println(got);
+        panic("give up");
+    } handle _ {
+        println("handled");
+    };
+    reopen.send(2).expect("release");
+    println(fails.recv() ?? 0);
+    println(fails.recv() ?? 0);
+}

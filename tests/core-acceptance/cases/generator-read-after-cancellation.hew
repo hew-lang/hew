@@ -1,0 +1,49 @@
+// A generator follows the cancellation of whoever reads it. Its body forks a
+// task, or yields, inside a scope of its own during a read whose reader then
+// fails. That failure is the first reader's: the next read, in a scope that
+// isn't cancelled, still gets the item, and the generator then ends as usual.
+import std.stream;
+
+// Forks a task in its own scope, then yields what the task returns.
+gen fn forked(label: string) -> i64 {
+    defer println(f"{label}: closed");
+    scope {
+        let task = fork {
+            sleep(1ms);
+            5
+        };
+        yield 1;
+        yield await task;
+    };
+}
+
+// Yields twice inside a nested scope of its own.
+gen fn nested(label: string) -> i64 {
+    defer println(f"{label}: closed");
+    scope {
+        yield 1;
+        sleep(1ms);
+        yield 2;
+    };
+}
+
+fn read_after_a_failed_reader(items: Stream<i64>, label: string) {
+    scope {
+        println(items.recv() ?? 0);
+        panic("give up");
+    } handle _ {
+        println(f"{label}: gave up");
+    };
+    scope {
+        println(items.recv() ?? 0);
+    } handle _ {
+        println(f"{label}: failed");
+    };
+    println(items.recv() ?? 0);
+}
+
+fn main() {
+    read_after_a_failed_reader(stream.from_generator(forked("forked")), "forked");
+    read_after_a_failed_reader(stream.from_generator(nested("nested")), "nested");
+    println("end");
+}

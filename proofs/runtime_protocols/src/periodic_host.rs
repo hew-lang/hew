@@ -36,6 +36,7 @@ pub fn probe(handle: usize) -> Probe {
         .expect("periodic: scheduled timer must remain registered");
     Probe(Arc::downgrade(ctx))
 }
+/// Retire one timer as shutdown retires each.
 pub fn cancel(handle: usize) {
     let ctx = REGISTRY
         .lock()
@@ -44,7 +45,9 @@ pub fn cancel(handle: usize) {
         .find(|ctx| Arc::as_ptr(ctx) as usize == handle)
         .cloned();
     if let Some(ctx) = ctx {
-        entry::cancel(&ctx);
+        ctx.mark_cancelled();
+        ctx.drain();
+        unregister_timer(ctx.actor, handle);
     }
 }
 pub unsafe fn schedule(actor: *mut HewActor, wheel: *mut HewTimerWheel, interval: u64) -> usize {

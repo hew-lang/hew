@@ -500,11 +500,14 @@ impl Plan {
             }
             return;
         }
-        // Changing one integration test file selects that binary alone.
+        // Changing one integration test file selects that binary alone. Nextest
+        // refuses the name of one that the change deleted.
         if let Some((package, binary)) = integration_test(path) {
-            self.filters
-                .insert(format!("binary_id({package}::{binary})").into());
-            return;
+            if repo_root().join(path).exists() {
+                self.filters
+                    .insert(format!("binary_id({package}::{binary})").into());
+                return;
+            }
         }
         // Fixtures and helpers beside a crate's tests serve that crate.
         if let Some((package, _)) = path.split_once("/tests/") {
@@ -788,6 +791,12 @@ mod tests {
         ] {
             assert!(!Plan::for_paths([path]).runs_runtime_proofs(), "{path}");
         }
+    }
+
+    #[test]
+    fn a_deleted_test_program_is_not_named() {
+        let plan = Plan::for_paths(["hew-live/tests/no_longer_there.rs"]);
+        assert_eq!(plan.archive(), "(package(hew-live))");
     }
 
     #[test]

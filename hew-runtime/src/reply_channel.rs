@@ -981,12 +981,8 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_signal_ready(ch: *mut c_void) 
 ///
 /// Reply payloads come from the sized-block allocator inside
 /// [`alloc_reply_buffer`] (`buf_try_alloc`), which stamps a size header
-/// immediately before the payload. They **must** be freed with this function
-/// (which calls `buf_free`, reading that header back) — NOT with
-/// `hew_duplex_payload_free`, which reconstructs a headerless `Box<[u8]>`.
-/// Mixing the two would deallocate with the wrong `Layout` and produce
-/// **undefined behaviour**, even though both ultimately sit on the same
-/// Rust `GlobalAlloc`.
+/// immediately before the payload. They **must** be freed with this function,
+/// which calls `buf_free` and reads that header back.
 ///
 /// Passing `ptr = null` is safe and a no-op.
 ///
@@ -1688,7 +1684,6 @@ mod tests {
         // reply path woke the caller.
         fn caller_actor(id: u64) -> Box<HewActor> {
             Box::new(HewActor {
-                sched_link_next: AtomicPtr::new(ptr::null_mut()),
                 id,
                 state: ptr::null_mut(),
                 state_size: 0,

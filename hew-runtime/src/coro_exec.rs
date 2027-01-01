@@ -650,7 +650,6 @@ mod tests {
 
     fn exec_test_actor() -> Box<HewActor> {
         Box::new(HewActor {
-            sched_link_next: AtomicPtr::new(ptr::null_mut()),
             id: 1,
             state: ptr::null_mut(),
             state_size: 0,
@@ -1038,7 +1037,6 @@ mod forced_ordering_probe {
 
     fn probe_actor() -> Box<HewActor> {
         Box::new(HewActor {
-            sched_link_next: AtomicPtr::new(std::ptr::null_mut()),
             id: 1,
             state: ptr::null_mut(),
             state_size: 0,

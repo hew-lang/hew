@@ -115,13 +115,17 @@ def summarize(text):
 def tlc(jar, module_dir, module, cfg_text, name, scratch, workers):
     cfg = scratch / f"{name}.cfg"
     cfg.write_text(cfg_text)
+    # TLC unpacks its standard modules here and deletes them when it exits, so
+    # runs that share a directory can lose a module while they parse it.
+    unpacked = scratch / f"{name}.tmp"
+    unpacked.mkdir()
     command = [
         "java",
         "-XX:+UseParallelGC",
         # Bounded so that several runs fit in memory at once; the largest
         # model here needs well under this.
         "-Xmx4g",
-        f"-Djava.io.tmpdir={scratch}",
+        f"-Djava.io.tmpdir={unpacked}",
         "-cp",
         str(jar),
         "tlc2.TLC",

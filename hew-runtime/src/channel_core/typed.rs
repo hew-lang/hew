@@ -49,7 +49,7 @@ impl ChannelCore {
     /// # Safety
     /// The compiler retains the exact descriptor through this construction.
     pub(crate) unsafe fn new_typed(capacity: usize, layout: HewValueLayout) -> Arc<Self> {
-        let core = Arc::new(Self::new(capacity));
+        let core = Arc::new(Self::new_typed_shell(capacity));
         // SAFETY: the compiler supplies canonical managed metadata for T.
         let width = unsafe { layout.managed.as_ref() }
             .expect("typed Pipe element metadata")
@@ -81,7 +81,229 @@ impl ChannelCore {
     }
 
     pub(crate) fn is_typed(&self) -> bool {
-        self.locked().typed.is_some()
+        self.typed
+    }
+
+    unsafe fn copy_slot_out(slot: Slot, out: *mut c_void) {
+        if slot.layout.size != 0 {
+            // SAFETY: slot owns the exact image and out is disjoint writable storage.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    slot.as_ptr().cast::<u8>(),
+                    out.cast::<u8>(),
+                    slot.layout.size,
+                );
+            }
+        }
+        drop(slot);
+    }
+
+    unsafe fn push_typed_slot(inner: &mut super::Inner, slot: Slot) {
+        if let Some(ActorResult::Pending(_, is_error)) = inner.actor_result {
+            // SAFETY: the core pins its result descriptor and this fresh image.
+            if unsafe { is_error(slot.as_ptr()) } != 0 {
+                inner.actor_result = Some(ActorResult::Declared);
+            }
+        }
+        inner.queue.push_back(QueueItem::Typed(slot));
+    }
+
+    /// Complete an immediately ready typed pipe receive without allocating a
+    /// parked `TypedRead` receipt. Returns 1 with an owned element in `out`, 2
+    /// at EOF, 3 with an owned fault in `fault_out`, or 0 when the caller must
+    /// fall back to `TypedRead`.
+    ///
+    /// # Safety
+    /// The caller holds an exclusive stream borrow with its own resumable
+    /// frame, and `out`/`fault_out` are disjoint writable slots matching the
+    /// pipe's element descriptor.
+    pub(crate) unsafe fn try_recv_typed_ready(
+        &self,
+        out: *mut c_void,
+        fault_out: *mut *mut crate::fault::HewFault,
+    ) -> i32 {
+        let action = {
+            let mut guard = self.locked();
+            let inner = &mut *guard;
+            let Some(state) = inner.typed.as_mut() else {
+                return 0;
+            };
+            if state.producer.is_some()
+                || inner.actor_result.is_some()
+                || state.active
+                || state.frozen.is_some()
+            {
+                return 0;
+            }
+            if inner.queue.is_empty() {
+                if inner.sink_fault {
+                    None
+                } else if inner.sink_closed || inner.stream_closed {
+                    return 2;
+                } else {
+                    return 0;
+                }
+            } else {
+                let budget = state.owner.clone().map(|owner| {
+                    let old = Self::typed_bytes(inner.queue.len(), state.width)
+                        .expect("retained Pipe width");
+                    state.active = true;
+                    (owner, old, state.width)
+                });
+                let Some(QueueItem::Typed(slot)) = inner.queue.pop_front() else {
+                    std::process::abort();
+                };
+                let (writers, notify_foreign) = if budget.is_some() {
+                    (smallvec::SmallVec::new(), false)
+                } else {
+                    (
+                        std::mem::take(&mut inner.native_producers),
+                        inner.foreign_waiters != 0,
+                    )
+                };
+                Some((slot, budget, writers, notify_foreign))
+            }
+        };
+        let Some((slot, budget, writers, notify_foreign)) = action else {
+            // SAFETY: caller supplies writable fault_out.
+            unsafe {
+                *fault_out = Box::into_raw(Box::new(crate::fault::HewFault::with_message(
+                    crate::internal::types::HEW_TRAP_USER_PANIC,
+                    self.fault_message(),
+                )));
+            }
+            return 3;
+        };
+        if let Some((owner, old, width)) = budget {
+            let identity = std::ptr::from_ref(self) as usize;
+            owner
+                .prepare_in_place_change(
+                    ManagedStorage {
+                        identity,
+                        bytes: old,
+                    },
+                    old - width,
+                )
+                .expect("refund a ready Pipe slot")
+                .commit(identity);
+            // SAFETY: out is disjoint writable storage matching the element descriptor.
+            unsafe { Self::copy_slot_out(slot, out) };
+            self.finish_typed_activity();
+            return 1;
+        }
+        // SAFETY: out is disjoint writable storage matching the element descriptor.
+        unsafe { Self::copy_slot_out(slot, out) };
+        Self::wake_native(writers);
+        if notify_foreign {
+            self.cv.notify_all();
+        }
+        1
+    }
+
+    /// Complete an immediately ready typed pipe send without allocating a
+    /// parked `TypedWrite` operation. Returns `true` only when the item has
+    /// been moved into the queue; returns `false` leaving `input` untouched on
+    /// any closed, full, busy, pending-transfer, or over-budget condition.
+    ///
+    /// # Safety
+    /// `input` holds one initialized owned value matching `layout`, and
+    /// `source` is the account of the invocation that owns it.
+    pub(crate) unsafe fn try_send_typed_ready(
+        &self,
+        input: *mut c_void,
+        layout: HewValueLayout,
+        source: Option<ValueOwner>,
+    ) -> bool {
+        let (owner, binding, old, width) = {
+            let mut guard = self.locked();
+            let inner = &mut *guard;
+            if inner.stream_closed || inner.sink_closed || inner.sink_fault {
+                return false;
+            }
+            let Some(state) = inner.typed.as_mut() else {
+                return false;
+            };
+            if state.active || state.frozen.is_some() || inner.queue.len() >= inner.capacity {
+                return false;
+            }
+            let inert = source.is_none()
+                && state.owner.is_none()
+                // SAFETY: layout is a live compiler-verified descriptor.
+                && unsafe { transfer::is_inert(None, None, &raw const layout) };
+            if inert {
+                // SAFETY: input is an initialized value matching layout.
+                let slot = unsafe { Slot::copy_image(layout, input) };
+                // SAFETY: slot owns a fresh image matching the core's descriptor.
+                unsafe { Self::push_typed_slot(inner, slot) };
+                let reader = inner.native_consumer.take();
+                let notify_foreign = inner.foreign_waiters != 0;
+                drop(guard);
+                if let Some(reader) = reader.and_then(NativeRegistration::into_waker) {
+                    reader.wake();
+                }
+                if notify_foreign {
+                    self.cv.notify_all();
+                }
+                return true;
+            }
+            let Ok(old) = Self::typed_bytes(inner.queue.len(), state.width) else {
+                return false;
+            };
+            state.active = true;
+            (state.owner.clone(), state.binding.clone(), old, state.width)
+        };
+        let backing = if let Some(owner) = &owner {
+            let Some(bytes) = old.checked_add(width) else {
+                self.finish_typed_activity();
+                return false;
+            };
+            let Ok(backing) = owner.prepare_in_place_change(
+                ManagedStorage {
+                    identity: std::ptr::from_ref(self) as usize,
+                    bytes: old,
+                },
+                bytes,
+            ) else {
+                self.finish_typed_activity();
+                return false;
+            };
+            Some(backing)
+        } else {
+            None
+        };
+        let is_closed = || {
+            let inner = self.locked();
+            inner.stream_closed || inner.sink_closed || inner.sink_fault
+        };
+        if is_closed() {
+            drop(backing);
+            self.finish_typed_activity();
+            return false;
+        }
+        // SAFETY: input and layout stay live while active pins the destination pipe.
+        let mut transfer =
+            unsafe { transfer::ValueTransfer::begin(source, owner, &raw const layout, input) };
+        transfer.set_destination_binding(binding);
+        // SAFETY: source and destination remain pinned until commit or abort.
+        if !matches!(unsafe { transfer.poll_prepare() }, Ok(true)) || is_closed() {
+            drop(transfer);
+            drop(backing);
+            self.finish_typed_activity();
+            return false;
+        }
+        // SAFETY: reservation and transfer preparation pinned the unchanged input.
+        let slot = unsafe { Slot::copy_image(layout, input) };
+        // SAFETY: capacity and destination acquisition are accepted.
+        if unsafe { transfer.commit() }.is_err() {
+            std::process::abort();
+        }
+        if let Some(backing) = backing {
+            backing.commit(std::ptr::from_ref(self) as usize);
+        }
+        // SAFETY: slot owns a fresh committed image matching the core's descriptor.
+        unsafe { Self::push_typed_slot(&mut self.locked(), slot) };
+        self.finish_typed_activity();
+        true
     }
 
     fn typed_bytes(count: usize, width: u64) -> Result<u64, i32> {

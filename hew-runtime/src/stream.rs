@@ -4918,6 +4918,15 @@ mod tests {
                 ),
                 2
             );
+            assert_eq!(
+                crate::stream::native::hew_stream_write_ready_native(
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null(),
+                    ptr::null(),
+                ),
+                0
+            );
             assert!(crate::stream::native::hew_stream_read_start_native(
                 ptr::null_mut(),
                 ptr::null(),

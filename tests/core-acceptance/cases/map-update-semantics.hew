@@ -187,6 +187,24 @@ actor BudgetedMap {
     }
 }
 
+type Nested {
+    inner: HashMap<string, Nested>;
+}
+
+// Replacing an entry releases its old value however deeply its maps nest.
+fn check_deep_overwrite() {
+    var node = Nested { inner: HashMap.new() };
+    for _ in 0..100000 {
+        var inner: HashMap<string, Nested> = HashMap.new();
+        inner.insert("child", node);
+        node = Nested { inner: inner };
+    }
+    var held: HashMap<string, Nested> = HashMap.new();
+    held.insert("a", node);
+    held.insert("a", Nested { inner: HashMap.new() });
+    println(f"deep-ok {held.len()}");
+}
+
 fn main() {
     check_get_insert_cow_and_order();
     check_resource_overwrite_and_fault();
@@ -196,4 +214,5 @@ fn main() {
     println(f"budget {res}");
     stop(actor_ref);
     stopped(actor_ref);
+    check_deep_overwrite();
 }

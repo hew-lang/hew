@@ -3,9 +3,9 @@
 //! a scheduler worker. Only commit changes the map's ownership.
 
 use super::{
-    abort_layout_clone, alloc_layout_entries, can_direct_drop_or_noop, clone_layout_blob,
-    copy_slot_bytes, dealloc_layout_entries, key_eq, key_hash, slot_key, slot_state, slot_val,
-    try_clone_blob, HewLayoutHashMap, EMPTY, OCCUPIED, TOMBSTONE,
+    abort_layout_clone, alloc_layout_entries, clone_layout_blob, copy_slot_bytes,
+    dealloc_layout_entries, key_eq, key_hash, slot_key, slot_state, slot_val, try_clone_blob,
+    HewLayoutHashMap, EMPTY, OCCUPIED, TOMBSTONE,
 };
 use crate::owned_value_budget::copying::{abandon_value, copying};
 use crate::owned_value_budget::{self, BackingChange, DetachPermit, ManagedStorage, ValueOwner};
@@ -547,7 +547,7 @@ impl DirectKey for StringKey {
     #[inline(always)]
     #[expect(
         clippy::inline_always,
-        reason = "inlines string equality inside probe_ready_direct and probe_ready_staged hot loops"
+        reason = "inlines string equality inside the hot loop of probe_ready_direct"
     )]
     unsafe fn eq_prepared(lhs: *const c_void, query: Self::Prepared) -> bool {
         // SAFETY: `lhs` and `query` hold live managed string handles.
@@ -580,7 +580,7 @@ impl DirectKey for BytesKey {
     #[inline(always)]
     #[expect(
         clippy::inline_always,
-        reason = "inlines bytes equality inside probe_ready_direct and probe_ready_staged hot loops"
+        reason = "inlines bytes equality inside the hot loop of probe_ready_direct"
     )]
     unsafe fn eq_prepared(lhs: *const c_void, query: Self::Prepared) -> bool {
         // SAFETY: caller guarantees `lhs` holds a live `BytesTriple`.
@@ -1596,6 +1596,13 @@ enum InsertMode {
 }
 
 type ValuePermit = Option<crate::owned_value_budget::materialize::MaterializationPermit>;
+
+/// Whether releasing a value of `layout` runs no user code, cannot fail and
+/// does not wait, so an insertion can finish it in place.
+#[inline]
+const fn can_direct_drop_or_noop(layout: &HewValueLayout) -> bool {
+    layout.release_start.is_none() && (layout.drop_fn.is_none() || layout.can_direct_drop())
+}
 
 #[inline]
 const fn is_plain_copy_layout(layout: &HewValueLayout) -> bool {

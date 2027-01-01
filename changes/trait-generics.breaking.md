@@ -19,12 +19,3 @@
 - A wait in `#[nowait]` code, or in a callback that must not wait, has the code
   `E_NOWAIT_SUSPENDS`. It was reported as a general invalid operation.
   Update scripts that match the code.
-
-### Native, ABI and wire changes
-
-- **Rust crates** that match every variant handle
-  `hew_types::error::TypeErrorKind::NowaitSuspends` and
-  `hew_types::ClassError::ImplConditionUnmet`.
-- **Rust crates** that read `SemVtable::slots` match a slot by its `slot`
-  field, not by its position: a method that the trait object cannot call has no
-  entry.

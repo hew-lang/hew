@@ -1,9 +1,5 @@
 ### Fixed
 
-- A program with a `#[background]` actor waits for a child that crashes as
-  `main` returns. It could end before the supervisor decided to restart the
-  child, and then exited 1. A program could also end, or stop with "program
-  cannot finish", just as a restart delay ran out.
 - A program with a `#[background]` actor waits for the replacement of a child
   that `stop` or `terminate` ended. It ended while the replacement's `init`
   still waited.

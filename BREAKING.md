@@ -241,7 +241,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   `let w: dyn Walk = Holder { x: Rc.new(1) };`.
   So is `through(Holder { x: Rc.new(1) })`, where `through<W: Walk>` calls
   `walk`, also when `walk` is `Holder<T>`'s own method and no `impl` names the
-  trait. 0.15.0-rc1 accepted that last form; 0.14.0 refused it.
+  trait. A `#[nowait]` method of `Holder<T>`'s own that waits in the instance
+  such a bound call builds is refused too, as in
+  `through(Holder { x: Slow {} })` when that `walk` calls `self.x.go()` and
+  `Slow`'s `go` sleeps.
   When the instances cannot all be listed, the call is refused. Give the
   recursive call a type that is `Send`, or move the part that sends or must
   not wait into a function the recursion does not reach.
@@ -339,6 +342,14 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Actors and concurrency
 
+- A private actor method that can fail with a state field moved out no longer
+  lets its caller carry on with the field empty. A `handle` block, a deferred
+  action or an `#[on(crash)]` hook could read the empty value, and the next
+  assignment closed it a second time. The compiler refuses these programs, as
+  it already did when the move was written in the handler itself. Assign the
+  field in the `handle` block, prepare the replacement before the move so that
+  nothing can fail in between, or hold the field as an `Option` and use
+  `take()`.
 - A service contract that reaches two payload types with one declaration
   name, such as `orders.Event` and `audit.Event`, is refused with
   `E_WIRE_SERVICE_CONTRACT` at `Node.publish`, `Node.lookup`, `peer.export` or
@@ -430,6 +441,11 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Numerics and constants
 
+- **Constants refuse an operation that would trap.** `const A: i8 = 1 >> 9;`
+  and `const B: i8 = -128 % -1;` were `0`, and with `const LOW: i8 = -128;` and
+  `const ONE: i32 = 1;`, `-LOW + ONE` was `129`. The running program traps in
+  all three, and now each is `E_CONST_INITIALIZER`. Shift by less than the
+  operand's width, widen the operand first, or write the value you want.
 - **`instant` does not satisfy `Num`**, the bound of `math.min`, `math.max`,
   `math.abs`, `iter.sum` and `iter.product`. `math.max(first, second)` on two
   deadlines, and `fn total<T: Num>(a: T, b: T) -> T { a + b }` called with
@@ -448,6 +464,42 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
     (`E_INVALID_STDLIB_ARG`).
 
 #### Standard library API
+
+- **`std.crypto.sign` signs with ML-DSA-65 and Ed25519 together unless you name
+  an algorithm.** The combination is designed to resist forgery by a quantum
+  computer. To keep existing Ed25519 keys and signatures, pass `.Ed25519`; the
+  bytes are the same as before.
+
+  ```hew,ignore
+  // Before
+  let key = sign.from_seed(seed).expect("seed");
+  let public: bytes = key.public_key();
+  let valid = sign.verify(message, signature, public);
+
+  // After
+  let key = sign.from_secret(seed, .Ed25519).expect("seed");
+  let public: bytes = key.public_key().to_bytes();
+  let sender = sign.public_key(public, .Ed25519).expect("public key");
+  let valid = sender.verify(message, signature);
+  ```
+
+  | Before                                    | After                                                 |
+  | ----------------------------------------- | ----------------------------------------------------- |
+  | `sign.from_seed(sign.generate_seed())`    | `sign.generate(.Ed25519)`                             |
+  | `sign.from_seed(seed)`                    | `sign.from_secret(seed, .Ed25519)`                    |
+  | `sign.from_expanded(expanded)`            | `sign.from_secret(expanded, .Ed25519)`                |
+  | `key.expanded()`                          | `key.secret()`, the 32-byte seed when the key has one |
+  | `key.public_key()`                        | `key.public_key().to_bytes()`                         |
+  | `sign.verify(message, signature, public)` | `sign.public_key(public, .Ed25519)`, then `verify`    |
+
+  `sign.from_pkcs8` still loads Ed25519 documents, and `key.algorithm()` returns
+  what a document held. Always name `.Ed25519` when you load a 64-byte expanded
+  key: the combined secret has 64 bytes as well, so the wrong default would give
+  you a different key. `KeyError` has a new variant, `WrongAlgorithm`.
+
+  When Hew programs are at both ends, use the default. It needs new keys, a public
+  key is 1984 bytes and a signature 3373 bytes, against 32 and 64 for Ed25519, and
+  signing one message twice gives two different signatures.
 
 - **Errors are typed per module.** Each change below is refused at compile
   time, as a type mismatch, an unknown variant or a non-exhaustive match,
@@ -705,6 +757,13 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Numbers and text
 
+- Constants that mix integer widths compute each operation at its own width.
+  With `const SMALL: u8 = 1;` and `const BIG: u32 = 0;`, the constant
+  `~SMALL | BIG` was `4294967294` and is now `254`, as in a function. Widen
+  the operand first, as in `const WIDE: u32 = 1;`, for the old value.
+- **An unallocatable `string.repeat` or pad traps the actor.**
+  `string.repeat` and `pad_left`/`pad_right` with a length that cannot be
+  allocated trap the actor with `HeapExceeded`. They used to abort the process.
 - **Float `math.min` and `math.max` follow IEEE 754-2019** `minimumNumber`
   and `maximumNumber` everywhere: of the two zeros, `min` gives `-0.0` and
   `max` gives `+0.0` in either order. The result depended on the engine, the
@@ -716,6 +775,34 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Actors, timers and deadlines
 
+- **The first Ctrl-C or SIGTERM ends `main`.** It used to leave `main`
+  running until it returned: a `sleep`, a loop or a wait for standard input
+  ran on, and a call to an actor returned `ActorError.NodeNotRunning` or
+  `SendError.LocalShutdown`. The signal now ends `main` where it waits, or at
+  its next loop check. Its deferred actions run, its resources close, and
+  turns that actors had accepted finish. Code after that point in `main` no
+  longer runs. Move what must happen at the end into a `defer` or a stop hook,
+  or call `os.wait_for_shutdown()`: a `main` that has called it, waited for a
+  connection, opened `os.shutdown_signal()` or called `shutdown()` itself is
+  not ended, and its calls to actors keep working until it returns.
+- **A signal no longer waits for standard input in an actor either.** Once
+  only such reads remain, they are cancelled and the program stops. A program
+  that has called `os.wait_for_shutdown()`, or that takes the signal itself
+  with `os.shutdown_signal()`, still waits for its input.
+- **After `shutdown()` in a handler, `main` ends at its next new work.** A
+  call from `main` to an actor, also one it has just started, or a new process
+  or connection, used to return an error there. `main` now ends instead, with
+  its deferred actions and closes, so code that matched on those errors no
+  longer runs. The same calls as above keep such a `main` running.
+- **A `#[max_heap]` actor is charged for results built outside its turn:**
+  extern calls that return a string, bytes or a collection, `fs.read` and
+  other offloaded or native I/O results, codec results, interceptor metadata,
+  `split`, `lines`, regex captures and a failed `Node.peer`. A pending
+  `mailbox(self, after:)` message counts as a pending send does until it is
+  cancelled or delivered. A `std.deque.Deque` is charged 8 bytes per ring slot
+  and a `std.encoding.protobuf.Message` 32 bytes per field plus each string's
+  length, to the actor that grows it. A program near its limit can now trap
+  with `HeapExceeded` where it used to run (or abort the process).
 - **Periodic and mailbox timers follow the destination's overflow policy.** A
   slow `#[every]` handler has at most one tick pending: ticks that fall due
   while one waits are dropped, the next tick keeps the phase set at spawn,
@@ -768,12 +855,60 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   fault. Closed wire enums still refuse unknown tags.
 - **Children sets** return a refused member start's keys with `.retry()`,
   and an initialization fault returns `Faulted(info)`.
+- **A set member's `init` runs beside its supervisor.** Starts no longer
+  wait for one another's `init`, and a member joins its set when its own
+  `init` returns, so members started together join in the order their
+  starts finish, not the order they began. That order is the set's start
+  order, which stopping reverses. A member whose `init` returns during a
+  group restart joins the rebuilt group. Code that relied on one start
+  finishing before the next began should wait for the first start's result.
 - **Under the deterministic driver**, `timestamp.now()` starts at the Unix
   epoch and advances with `instant.now()`. Tests that need the host's date
   use `#[real_time]`.
 - **With trace recording disabled**, relays forward the incoming trace
   identifiers unchanged. Use `call.trace()` for the sender's identifiers and
   `@trace_span` for the receiving span.
+
+- **A remote monitor or link keeps its grant.** A monitor or link made through a
+  handle from `Node.lookup` used to give its grant back when the handle was
+  dropped. It now keeps the grant while it lasts, because the peer needs it to
+  register the observation again after a dropped connection. A program that
+  watches more than 64 actors of one node without holding their handles can get
+  `LookupError.AtCapacity`. Raise `HEW_NODE_GRANT_LIMIT` on the node that
+  publishes them, or close monitors that are no longer needed.
+- **`terminate` cuts a supervisor that is already stopping.** After `stop(app)`,
+  `terminate(app)` ends the stop hooks that still run. It used to have no effect.
+  Leave out the `terminate` where the hooks must finish.
+- **`terminate` ends a `transient` child that waits out its restart delay.** The
+  child stays gone, and the crash that began the delay counts toward the exit
+  status. The child used to come back. Declare it `permanent` if it must return.
+- **A restart delay in a nested supervisor no longer holds the root's `stop`.**
+  The stop used to wait until the delay had passed and the child had restarted.
+  Now it cancels the restart, and the crash counts toward the exit status. To let
+  the restart finish first, wait for it before the stop:
+
+  ```hew
+  restarted(app.inner.worker);
+  stop(app);
+  ```
+
+- **A panic in a replacement's `init` after `stop(child)` counts as a crash.** The
+  program can exit with status 1 where it used to exit with 0. Handle the failure
+  inside `init`, or make the replacement's `init` unable to fail.
+- **A `transient` child waits out its `backoff` after `terminate`.** It used to
+  restart at once. Leave out `backoff:` on a child that must return at once.
+- **A `transient` nested supervisor restarts after `terminate`.** It follows the
+  rule every other `transient` child follows. It used to stay gone. Use `stop` to
+  end it for good.
+- **`stopped(role)` returns at once when the role ended before its supervisor was
+  replaced.** It used to wait for the new supervisor's child to end. To wait for
+  the live child's end, use `monitor(role)`.
+- **A terminated child's restart delay keeps the program alive after `main`.** The
+  child comes back and the program then ends as usual. It used to end during the
+  delay. Stop the supervisor at the end of `main` where the restart is not wanted.
+- **A crash hook's `GiveUp` or `Escalate` counts after a request too.** A crash
+  that follows a `stop` or `terminate` of the child used to restart it whatever
+  the hook answered. Answer `Restart` where the child must come back.
 
 #### Standard library
 
@@ -843,6 +978,60 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   or not its newline has arrived. A longer line used to be accepted, and one
   that never ended was buffered without limit. Use `LengthPrefixed` or your
   own codec for longer records.
+- **`quic.new_client()` checks the server's certificate.** It verifies the
+  certificate against the bundled public authorities, where it used to accept
+  any. For a private authority, use `quic.new_client_with_ca(pem)`, and give the
+  server a certificate that this authority issued: a certificate marked as an
+  authority itself, as `openssl req -x509` makes by default, is refused as a
+  server's. For a local test server that made its own certificate with `quic.new_server`, use
+  `quic.new_insecure_client()`, which accepts any server.
+- **The HTTP client refuses a redirect from `https://` to `http://`.** The
+  request fails instead of sending its headers over a connection that anyone on
+  the path can read. Request the final address directly if a server you trust
+  still redirects this way.
+- **`std.crypto.password` refuses extreme costs.** `password.hash_custom`
+  returns `PasswordError.InvalidCost` for a cost above 100, and
+  `password.verify` fails for a stored hash that asks for more than 1 GiB of
+  memory, 100 iterations or 16 lanes. Lower the cost before upgrading if a
+  program uses more, and hash those passwords again.
+- **`ipnet.is_private()` and `ipnet.is_loopback()` cover more ranges.**
+  `is_private()` also returns `true` for IPv4 link-local (`169.254.0.0/16`),
+  this host (`0.0.0.0/8`), carrier-grade NAT (`100.64.0.0/10`), protocol
+  assignments (`192.0.0.0/24`) and benchmarking (`198.18.0.0/15`), and for IPv6
+  `::`, unique local (`fc00::/7`), link-local (`fe80::/10`), site-local
+  (`fec0::/10`) and local NAT64 (`64:ff9b:1::/48`). Both functions look at the
+  IPv4 address inside an IPv4-mapped, IPv4-compatible, NAT64 or 6to4 IPv6
+  address. To mean only RFC 1918, test its three ranges with
+  `ipnet.cidr_contains`.
+- **A log message stays text.** With JSON output, `key=value` words inside the
+  message used to become fields of their own; only the values passed as fields
+  do now, so pass `log.info_with("done", [log.field_int("id", id)])` instead of
+  writing `id=7` into the message. With text output, a line break or other
+  control character in a message prints as an escape such as `\n`, and a field
+  value that needs quotes keeps them: `user="John Doe"`. Spaces, `=`, quotes and
+  control characters in a field's key become `_`. Update searches and
+  dashboards that look for the old text.
+- **`std.text.template` nests blocks at most 64 deep.** A template with more
+  nested `{{if}}` and `{{range}}` blocks fails with
+  `TemplateError.MaxDepthExceeded`.
+- **A test is refused for every host operation it can reach.** That now
+  includes one behind a value's `close()` or `#[on(abandon)]` method, a one-way
+  send, or an actor's hooks and `#[every]` handlers. A spawned actor's other
+  handlers count only when something sends to them. Operators and `Clone`,
+  `Display`, `From`, `Eq`, `Ord` and `Hash` methods count for every type whose
+  values the test handles, whether or not it runs them, and so do the functions
+  stored in fields that such a method calls. Mark such a test `#[real_time]`.
+
+  Generators and `#[confined]` functions follow the same rule, so code that
+  compiled can now be refused. Move the host operation out of the method, or
+  pass the file, connection or service in.
+
+  A test is also refused when an actor's `#[on(start)]`, `#[on(stop)]` or
+  `#[every]` handler calls a function held in the actor's state, even one that
+  does no I/O.
+
+  A `#[confined]` function that handles a value whose `Display` prints a `dyn`
+  field is refused even if it never prints the value.
 
 #### Command line and packages
 
@@ -947,6 +1136,12 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   `hew pkg install`. `hew pkg install` refuses a package that would land
   inside a path dependency, such as `a.b` beside `a = { path = "../a" }`;
   depend on one of the two by version, or rename one.
+- **Packages from the official registry** need a counter-signature by the
+  registry key that Hew carries, whichever server or mirror sent them. Only
+  `slepp/helloworld` 0.1.0 to 0.5.2 has none; use a newer version. Packages
+  that an earlier Hew cached are downloaded again. A build with `--offline`
+  refuses them, so run `hew pkg install` online once after the upgrade. Other
+  registries work as before.
 - **Diagnostic paths and codes.** Diagnostics, in text and JSON, name a file
   below the current directory relative to it; a source given as an absolute
   path keeps it. A module that `hew.toml` does not declare is
@@ -960,18 +1155,80 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   worker offers a job's profile. Once a worker connects, jobs pinned to
   unavailable workers share the backlog with movable jobs that have no
   matching profile. Retry with the same sequence.
+- **`hew pkg install` refuses a package without signatures.** A missing
+  signature used to give a warning. A package from the official registry needs
+  the registry's signature, and Hew also checks the publisher's when the record
+  carries one that it can read. A package from any other registry needs both.
+  For a registry that does not sign packages, pass `--allow-unsigned` to
+  `hew pkg install`, also with `--locked`, and to `hew update` and
+  `hew pkg publish`. `--allow-unsigned` does not replace the official
+  registry's signature. `hew build` and `hew run` then use the packages that
+  were installed. An unsigned package that you accepted once stays in this computer's cache, so
+  `hew build` and installs with `--locked` or `--offline` take it from there in
+  other projects too.
+- **Package downloads from an HTTPS registry use HTTPS.** Hew refuses an
+  `http://` download address, or a redirect to one, except on the local machine.
+  Give a private registry an `https://` address in its index's `dl`.
+- **`hew pkg publish` reads its key only from a private file of its own.** It refuses
+  an `id_ed25519` that other accounts can read, or that is a symbolic link, and a
+  `credentials.toml` that is a symbolic link. Run `chmod 600` on the key, and put
+  the files themselves in Hew's directory. On Windows, Hew restricts the files
+  that an earlier version wrote the first time it reads them.
+- **`[native]` takes compiler flags from a known list.** `cflags`, `cxxflags` and
+  `asflags` accept `-std=`, `-O`, `-g`, `-W<name>`, `-D`, `-U`, `-I`, `-isystem`,
+  `-pthread`, `-m<feature>` and the `-f` flags that only change how the package's
+  own sources compile; [the manifest reference](docs/package-manifest.md) has the
+  list. A build stops at any other flag and names it. Name libraries in
+  `link-libs` and their directories in `lib-dirs` instead of passing linker flags.
+  A `pkg-config` entry is the name of an installed package, not the path of a
+  `.pc` file.
+- **A package archive holds only file names that every system can store.** An
+  install refuses an archive whose paths contain a backslash, a control
+  character or any of `:<>"|?*`, end in a dot or a space, differ only in case, or
+  use a name that Windows reserves, such as `aux.hew` or `com0`.
+  `hew pkg publish` refuses to make one. Rename the file and publish a new
+  version.
 
 ### Native, ABI and wire changes
 
 #### Distributed peers
 
-- **0.15.0-rc1 and 0.15.0 nodes do not interoperate.** Final nodes refuse
-  service contracts that rc1 nodes admit, and metadata schema fingerprints
-  changed. Upgrade every rc1 node together.
-- **Wire protocol 15.** The distributed wire protocol moves from version 14 to
-  15, and older peers are refused during the handshake: upgrade
+- **Every cluster node needs a new key and a new enrolment.** Nodes now sign with
+  ML-DSA-65 and Ed25519 together, over node protocol version 16. Nodes on
+  earlier versions cannot join, and Hew refuses their key files, authority keys
+  and enrolments. Each `NodeId` changes, so update any filter or service grant
+  that names one.
+
+  Upgrade the whole cluster together:
+  1. Stop every node.
+  2. Move the old files away: the authority key, and each node's key, its
+     `.hew-state` journal and its enrolment.
+  3. Create a new authority: `hew node authority --key authority.key`.
+  4. Issue each node a key and an enrolment:
+     `hew node admit --authority authority.key --key node.key --output node.enrollment`.
+     For a node that keeps its key on its own machine, run
+     `hew node identity --key node.key` there and pass the credential it prints
+     with `--credential` in place of `--key`. Add `--region` where you used it.
+  5. Install the files, rebuild every program with this release and start the
+     nodes.
+
+  A program built with an older Hew that is given a new enrolment stops with
+  `Node.start: cannot load cluster enrolment: identity file exceeds its format
+bound`. Rebuild it with this release.
+
+  With SPIFFE admission there is no authority or enrolment: move each node's key
+  and `.hew-state` journal away, and the node creates a new key when it starts.
+
+  `Node.identity_key()`, `hew node identity` and `hew_node_api_identity_key`
+  return 3968 hexadecimal digits instead of 64. Widen any fixed-size field that
+  stores one, or store the 32-digit `NodeId`.
+
+- **Nodes on an 0.15.0 candidate up to rc4 cannot join 0.15.0 nodes.** They
+  speak protocol 15 and sign with Ed25519 alone. Upgrade every node together.
+- **Wire protocol 16.** The distributed wire protocol moves from version 14 to
+  16, and older peers are refused during the handshake: upgrade
   communicating nodes together, rebuild native and WASI programs and
-  regenerate sandbox bytecode. In version 15:
+  regenerate sandbox bytecode. Since version 14:
   - request tag 2 is declared submission, tag 3 stays rejection and tag 4 is
     retired;
   - envelopes carry ordered metadata at key 9 and the sender's trace context
@@ -1001,6 +1258,8 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### C embedders and runtime exports
 
+- **`hew_ed25519_*` is `hew_sign_*`.** The new functions take the algorithm: 0
+  for ML-DSA-65 and Ed25519 together, 1 for Ed25519.
 - **About 400 runtime functions that no compiled program calls are no longer
   exported.** A C caller cannot link them, and an `extern "rt"` block that
   names one is refused as unclassified.
@@ -1054,6 +1313,12 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
     `hew_hashmap_probe_insert_take`, `hew_hashset_insert_clone_layout`,
     `_insert_take_layout` and `hew_hashset_probe_insert_clone`, and the
     stream and sink helpers the compiler stopped emitting.
+- **Deque pushes and protobuf setters report a budget refusal.**
+  `hew_deque_push_front`, `hew_deque_push_back`, `hew_proto_msg_set_string`
+  and `hew_proto_msg_set_varint` are replaced by `_checked` forms that return
+  `0`, or `HEAP_EXCEEDED` with the deque or message unchanged when a
+  `#[max_heap]` actor cannot hold the growth. `hew_string_pad_checked` pads a
+  string in one write.
 - **Typed vector entry points are removed.** The runtime no longer exports,
   and `hew-cabi` no longer declares, scalar constructors other than
   `hew_vec_new`, `_new_i64`, `_new_f64` and `_new_str`; `push_*` other than
@@ -1101,7 +1366,8 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   - `hew_actor_submit_native*`, `hew_actor_construct_native` (adds the
     waiter bound) and the sender, message, invocation, stream and timer
     interfaces, including `hew_actor_timer_new` and
-    `hew_actor_timer_new_inline` (add a rejection flag and metadata);
+    `hew_actor_timer_new_inline` (add a rejection flag, metadata and a
+    seal status slot);
   - supervisor construction takes an `i64` restart count and a nanosecond
     window, and the new `hew_actor_mailbox_limits` sets mailbox limits;
   - the fifth parameter of `hew_stream_read_start_native` is the inner bytes
@@ -1120,13 +1386,32 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   `TransportUnavailable` (`-5`), `AlreadyRunning` (`-6`), `NotRunning` (`-7`)
   and `BindFailed` (`-8`) to `hew_cabi::node::NodeFailure`. Use
   `hew_errno_message` for an OS description.
+- **Circuit breakers are gone from the runtime.** No Hew program could
+  configure one. The statics `HEW_CIRCUIT_BREAKER_CLOSED`, `_OPEN` and
+  `_HALF_OPEN` are removed from the C header, and Hew Observe's trace events no
+  longer include `supervisor_circuit_open`, `supervisor_circuit_half_open` and
+  `supervisor_circuit_close`, which nothing could emit. Drop them from any
+  `switch` over event types.
+- `hew_log_emit` and `hew_log_emit_ex` take the entry's fields as a last
+  argument, a managed string of `key=value` pairs or null.
+- `hew_ser_finish_bytes` returns a fault, or null, in place of nothing.
+- `hew_quic_new_client` verifies the server's certificate.
+  `hew_quic_new_insecure_client` accepts any.
 
 #### Rust crates using Hew's libraries
 
+- **`hew_runtime::supervisor`** loses the functions that built a supervisor by
+  hand (`hew_supervisor_new`, `hew_supervisor_add_child_*`,
+  `hew_supervisor_set_child_*`, `HewChildSpec`, the role asks and
+  `hew_actor_set_state_clone`). Declare the supervisor in Hew.
 - **`hew-types`:** `service_contract::Payloads::name` is removed; a payload
   type's contract name is its declaration name.
 - **`hew-codec`:** `contract::Member` equality compares `label`, and a
   contract whose table has an empty or repeated member label is invalid.
+- **Rust tools matching physical MIR** bind the new `failure` edge of
+  `PhysicalTerminator::ExternCall`. `RuntimeSemanticContract` has
+  `result_budget()` and `publishes_managed_result()` in place of
+  `publishes_managed_leaf()`.
 - **`hew-cabi`:** `HewManagedStorageVisitor` has new `leaf_edges` and
   `pending` fields; set them to `None` and null when you build a visitor. A
   visitor handed to `visit_value` still has everything below the slot

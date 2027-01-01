@@ -10,6 +10,4 @@ If you need to install from a registry that does not yet sign packages, pass `--
 hew pkg install --allow-unsigned
 ```
 
-**Package downloads from an HTTPS registry use HTTPS.** Hew refuses an `http://` download address, or a redirect to one, except on the local machine. Give a private registry an `https://` address in its index's `dl`.
-
 **`hew pkg publish` reads its key only from a private file of its own.** It refuses an `id_mldsa65_ed25519` that other accounts can read, or that is a symbolic link, and a `credentials.toml` that is a symbolic link. Run `chmod 600` on the key, and put the files themselves in Hew's directory. On Windows, Hew restricts files of yours that others can read the first time it reads them.

@@ -50,6 +50,88 @@ mod managed;
 pub use managed::*;
 
 // ---------------------------------------------------------------------------
+// Inline element tail
+// ---------------------------------------------------------------------------
+
+/// Initial capacity speculatively reserved in the header's inline tail by
+/// `Vec.new()` when `LAZY_INLINE_CAP * elem_size <= LAZY_INLINE_MAX_BYTES`.
+pub(super) const LAZY_INLINE_CAP: usize = 4;
+
+/// Maximum inline tail bytes reserved speculatively by lazy `Vec.new()`.
+/// A vector that stays empty keeps them unused, so elements over 8 bytes get
+/// only the `HewVec` header.
+const LAZY_INLINE_MAX_BYTES: usize = 32;
+
+/// Maximum inline tail bytes reserved by exact-capacity constructors
+/// (literals, fixed arrays, `split`/`lines`, slices, and COW detaches). A
+/// vector that outgrows its tail keeps those bytes unused until it is freed.
+const EXACT_INLINE_MAX_BYTES: usize = 64;
+
+const _: () = {
+    assert!(core::mem::size_of::<HewVec>().is_multiple_of(crate::mem::BUF_ALIGN));
+};
+
+/// Bytes of inline tail to append to a lazy `Vec.new()` header.
+#[inline]
+fn lazy_inline_tail_bytes(elem_size: usize, align: usize) -> usize {
+    if elem_size == 0 || align > crate::mem::BUF_ALIGN {
+        return 0;
+    }
+    match elem_size.checked_mul(LAZY_INLINE_CAP) {
+        Some(bytes) if bytes <= LAZY_INLINE_MAX_BYTES => bytes,
+        _ => 0,
+    }
+}
+
+/// Bytes of inline tail to append to an exact-capacity header, or `0` when
+/// the payload must live in a separate allocation (or `capacity == 0`).
+#[inline]
+fn exact_inline_tail_bytes(capacity: usize, elem_size: usize, align: usize) -> usize {
+    if capacity == 0 || elem_size == 0 || align > crate::mem::BUF_ALIGN {
+        return 0;
+    }
+    match capacity.checked_mul(elem_size) {
+        Some(bytes) if bytes <= EXACT_INLINE_MAX_BYTES => bytes,
+        _ => 0,
+    }
+}
+
+/// Address immediately following the `HewVec` header in the same sized block.
+///
+/// Because `buf_try_alloc` aligns every block to [`crate::mem::BUF_ALIGN`] (16)
+/// and `size_of::<HewVec>()` is a multiple of 16, this pointer is 16-byte
+/// aligned.
+#[inline]
+pub(super) unsafe fn inline_buf_ptr(v: *const HewVec) -> *mut u8 {
+    // SAFETY: `v` points to a live `HewVec` block; offsetting by
+    // `size_of::<HewVec>()` reaches either the one-past-the-end address or
+    // the start of the inline tail in the same allocation.
+    unsafe {
+        v.cast::<u8>()
+            .cast_mut()
+            .add(core::mem::size_of::<HewVec>())
+    }
+}
+
+/// Usable inline tail bytes reserved after the `HewVec` header.
+#[inline]
+pub(super) unsafe fn inline_tail_bytes(v: *const HewVec) -> usize {
+    // SAFETY: every `HewVec` is allocated with `crate::mem::buf_try_alloc`.
+    unsafe { crate::mem::buf_size(v.cast()).saturating_sub(core::mem::size_of::<HewVec>()) }
+}
+
+/// Whether `v`'s active element buffer resides in its inline tail.
+#[inline]
+unsafe fn is_inline_buffer(v: *const HewVec) -> bool {
+    // SAFETY: `v` is live; when `data` is non-null, `buffer_start(v)` equals
+    // `inline_buf_ptr(v)` only while the non-empty inline tail is active,
+    // because no separate heap allocation can start inside `[v, v + sizeof + tail)`.
+    unsafe {
+        !(*v).data.is_null() && inline_tail_bytes(v) > 0 && buffer_start(v) == inline_buf_ptr(v)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
 
@@ -118,18 +200,40 @@ pub(crate) unsafe fn vec_needs_slot_data(v: *const HewVec) -> bool {
     )
 }
 
+/// Validated element alignment for a live vector's buffer allocation.
+#[inline]
+unsafe fn buffer_align(v: *const HewVec) -> usize {
+    // SAFETY: constructors validate that a non-null layout has power-of-two align.
+    unsafe {
+        (*v).layout
+            .as_ref()
+            .map_or(core::mem::align_of::<u128>(), |layout| layout.align)
+    }
+}
+
+/// Construct a validated allocation `Layout` for `size` bytes and power-of-two `align`.
+#[inline]
+unsafe fn layout_for_bytes(size: usize, align: usize) -> Layout {
+    debug_assert!(align != 0 && align.is_power_of_two());
+    let size = size.max(1);
+    if size > (isize::MAX as usize) - (align - 1) {
+        // SAFETY: overflow terminates via the standard vector panic path.
+        unsafe { allocation_size_overflow() };
+    }
+    // SAFETY: `align` is a validated non-zero power of two and `size` fits
+    // `Layout`'s rounded-up `isize::MAX` bound checked immediately above.
+    unsafe { Layout::from_size_align_unchecked(size, align) }
+}
+
 /// Geometry of the payload allocation. The count lives in the backing header.
+#[inline]
 unsafe fn buffer_allocation(v: *const HewVec, capacity: usize) -> Layout {
     // SAFETY: callers supply a live vector and an addressable capacity.
     unsafe {
         let size = capacity
             .checked_mul((*v).elem_size)
             .unwrap_or_else(|| allocation_size_overflow());
-        let align = (*v)
-            .layout
-            .as_ref()
-            .map_or(core::mem::align_of::<u128>(), |layout| layout.align);
-        Layout::from_size_align(size.max(1), align).unwrap_or_else(|_| allocation_size_overflow())
+        layout_for_bytes(size, buffer_align(v))
     }
 }
 
@@ -142,11 +246,13 @@ unsafe fn allocation_size_overflow() -> ! {
 }
 
 /// Original backing identity, independent of the live element range.
+#[inline]
 pub(crate) unsafe fn buffer_start(v: *const HewVec) -> *mut u8 {
     // SAFETY: the header records the consumed prefix within this allocation.
     unsafe { (*v).data.sub((*v).front * (*v).elem_size) }
 }
 
+#[inline]
 unsafe fn allocate_buffer(v: *const HewVec, capacity: usize) -> *mut u8 {
     // SAFETY: geometry is checked for size, alignment and addressability.
     unsafe {
@@ -158,6 +264,7 @@ unsafe fn allocate_buffer(v: *const HewVec, capacity: usize) -> *mut u8 {
     }
 }
 
+#[inline]
 unsafe fn release_buffer(v: *const HewVec) {
     // SAFETY: only a unique or retired owner releases payload storage.
     unsafe {
@@ -165,30 +272,78 @@ unsafe fn release_buffer(v: *const HewVec) {
     }
 }
 
+#[cold]
+#[inline(never)]
 unsafe fn resize_buffer(v: *mut HewVec, capacity: usize) {
     // SAFETY: the caller exclusively borrows the header. Shared bytes remain
     // immutable until this value has copied its live range into private storage.
     unsafe {
+        let elem_size = (*v).elem_size;
+        let old_cap = (*v).cap;
+        let front = (*v).front;
         let data = if (*v).data.is_null() {
-            allocate_buffer(v, capacity)
-        } else if (*v).front != 0 && capacity == (*v).cap {
+            let new_bytes = capacity
+                .checked_mul(elem_size)
+                .unwrap_or_else(|| allocation_size_overflow());
+            let tail = inline_tail_bytes(v);
+            if tail > 0 && new_bytes > 0 && new_bytes <= tail {
+                debug_assert!(buffer_align(v) <= crate::mem::BUF_ALIGN);
+                inline_buf_ptr(v)
+            } else {
+                let ptr = alloc(layout_for_bytes(new_bytes, buffer_align(v)));
+                if ptr.is_null() {
+                    abort_vector();
+                }
+                ptr
+            }
+        } else if front != 0 && capacity == old_cap {
             // Reuse the consumed prefix without allocating or changing its
             // budget identity. Overlap is expected when compacting live slots.
-            let data = buffer_start(v);
-            ptr::copy((*v).data, data, (*v).len * (*v).elem_size);
+            let data = (*v).data.sub(front * elem_size);
+            ptr::copy((*v).data, data, (*v).len * elem_size);
             data
-        } else if (*v).front == 0 {
-            let old_layout = buffer_allocation(v, (*v).cap);
-            let new_layout = buffer_allocation(v, capacity);
+        } else if capacity == old_cap {
+            return;
+        } else if is_inline_buffer(v) {
+            // Growing out of the inline tail moves live elements into a fresh
+            // external allocation; the inline tail is never passed to realloc
+            // or dealloc and is released together with the header by buf_free.
+            let align = buffer_align(v);
+            let new_bytes = capacity
+                .checked_mul(elem_size)
+                .unwrap_or_else(|| allocation_size_overflow());
+            let data = alloc(layout_for_bytes(new_bytes, align));
+            if data.is_null() {
+                abort_vector();
+            }
+            ptr::copy_nonoverlapping((*v).data, data, (*v).len * elem_size);
+            data
+        } else if front == 0 {
+            let align = buffer_align(v);
+            let old_layout = layout_for_bytes(old_cap * elem_size, align);
+            let new_bytes = capacity
+                .checked_mul(elem_size)
+                .unwrap_or_else(|| allocation_size_overflow());
+            let new_layout = layout_for_bytes(new_bytes, align);
             let base = realloc((*v).data, old_layout, new_layout.size());
             if base.is_null() {
                 abort_vector();
             }
             base
         } else {
-            let data = allocate_buffer(v, capacity);
-            ptr::copy_nonoverlapping((*v).data, data, (*v).len * (*v).elem_size);
-            release_buffer(v);
+            let align = buffer_align(v);
+            let new_bytes = capacity
+                .checked_mul(elem_size)
+                .unwrap_or_else(|| allocation_size_overflow());
+            let data = alloc(layout_for_bytes(new_bytes, align));
+            if data.is_null() {
+                abort_vector();
+            }
+            ptr::copy_nonoverlapping((*v).data, data, (*v).len * elem_size);
+            dealloc(
+                (*v).data.sub(front * elem_size),
+                layout_for_bytes(old_cap * elem_size, align),
+            ); // ALLOCATOR-PAIRING: std::alloc
             data
         };
         (*v).data = data;
@@ -366,31 +521,43 @@ unsafe fn validate_type_layout(layout: *const HewTypeLayout) {
     }
 }
 
+#[cold]
+#[inline(never)]
+unsafe fn abort_invalid_elem_layout(msg: &[u8]) -> ! {
+    // SAFETY: writing a static diagnostic precedes a terminal abort.
+    unsafe {
+        write_stderr(msg);
+        abort_vector();
+    }
+}
+
 /// Validate the authoritative thunk-bearing descriptor stored in a Vec.
 ///
 /// # Safety
 ///
 /// `layout` must point to a valid `HewValueLayout`.
+#[inline]
 unsafe fn validate_elem_layout(layout: *const HewValueLayout) {
     // SAFETY: caller guarantees `layout` is valid.
     unsafe {
         let descriptor = &*layout;
         if descriptor.align == 0 || !descriptor.align.is_power_of_two() {
-            let msg = b"PANIC: HewValueLayout align must be a non-zero power of two\n\0";
-            write_stderr(&msg[..msg.len() - 1]);
-            abort_vector();
+            abort_invalid_elem_layout(
+                b"PANIC: HewValueLayout align must be a non-zero power of two\n",
+            );
         }
         if !descriptor.size.is_multiple_of(descriptor.align) {
-            write_stderr(b"PANIC: HewValueLayout size must preserve element alignment\n");
-            abort_vector();
+            abort_invalid_elem_layout(
+                b"PANIC: HewValueLayout size must preserve element alignment\n",
+            );
         }
         if descriptor.ownership_kind != HewTypeOwnershipKind::Plain
             && descriptor.drop_fn.is_none()
             && descriptor.release_start.is_none()
         {
-            let msg = b"PANIC: HewValueLayout non-Plain ownership requires drop_fn\n\0";
-            write_stderr(&msg[..msg.len() - 1]);
-            abort_vector();
+            abort_invalid_elem_layout(
+                b"PANIC: HewValueLayout non-Plain ownership requires drop_fn\n",
+            );
         }
     }
 }
@@ -538,15 +705,15 @@ pub unsafe extern "C" fn hew_vec_new_f64() -> *mut HewVec {
 /// The returned pointer must eventually be freed with [`hew_vec_free`].
 #[must_use]
 pub unsafe extern "C" fn hew_vec_from_u8_data(data: *const u8, len: u32) -> *mut HewVec {
-    // SAFETY: Creates an i32-element vec.
-    let v = unsafe { hew_vec_new() };
     if len == 0 || data.is_null() {
-        return v;
+        // SAFETY: Creates an empty i32-element vec.
+        return unsafe { hew_vec_new() };
     }
-    // Pre-allocate capacity.
-    // SAFETY: v is freshly created and valid.
-    unsafe { ensure_cap_raw(v, len as usize) };
-    // SAFETY: v is valid and has capacity for len i32 elements after ensure_cap.
+    // SAFETY: `hew_layout_val_i32` is static and valid; allocates exact capacity.
+    let v = unsafe {
+        new_vec_with_elem_layout_exact(&crate::layout_intrinsics::hew_layout_val_i32, len as usize)
+    };
+    // SAFETY: v is valid and has capacity for len i32 elements.
     let dst = unsafe { (*v).data.cast::<i32>() };
     for i in 0..len as usize {
         // SAFETY: data is valid for len bytes; dst has capacity for len i32s.
@@ -781,11 +948,12 @@ pub(crate) unsafe fn vec_new_str_with_slots(
     count: usize,
     fill: impl FnOnce(&mut [core::mem::MaybeUninit<*mut HewString>]),
 ) -> *mut HewVec {
-    // SAFETY: `hew_vec_new_str` returns a uniquely owned string vector;
-    // `allocate_exact_capacity` reserves `count` writable handle slots.
+    // SAFETY: `hew_layout_val_string` is a static valid descriptor;
+    // `new_vec_with_elem_layout_exact` reserves `count` writable handle slots
+    // inline when `count * size_of::<*mut HewString>() <= EXACT_INLINE_MAX_BYTES`.
     unsafe {
-        let v = hew_vec_new_str();
-        allocate_exact_capacity(v, count);
+        let v =
+            new_vec_with_elem_layout_exact(&crate::layout_intrinsics::hew_layout_val_string, count);
         if count > 0 {
             let slots = core::slice::from_raw_parts_mut(
                 (*v).data.cast::<core::mem::MaybeUninit<*mut HewString>>(),
@@ -914,17 +1082,18 @@ pub unsafe extern "C-unwind" fn hew_vec_slice_range_owned(
         let clone_fn = owned_clone_fn(layout);
         let (start_u, end_u) = check_slice_bounds(v, start, end);
         let count = end_u - start_u;
-        let out = hew_vec_new_with_elem_layout(layout);
-        if out.is_null() {
-            abort_vector();
-        }
         if count == 0 {
+            let out = hew_vec_new_with_elem_layout(layout);
+            if out.is_null() {
+                abort_vector();
+            }
             return out;
         }
         let elem_size = layout.size;
         let first = (*v).data.add(start_u * elem_size);
+        let cap = capacity_for(0, count).unwrap_or_else(|| allocation_size_overflow());
         let Some(clone_fn) = clone_fn else {
-            ensure_cap_raw(out, count);
+            let out = new_vec_with_elem_layout_exact(layout, cap);
             core::ptr::copy_nonoverlapping(first, (*out).data, count * elem_size);
             (*out).len = count;
             return out;
@@ -932,10 +1101,9 @@ pub unsafe extern "C-unwind" fn hew_vec_slice_range_owned(
         // The caller charges the finished slice. Until then this reservation
         // covers its backing and its elements.
         let Ok(mut reservation) = slice_reservation(layout, first, count) else {
-            abandon_vector(out);
             return ptr::null_mut();
         };
-        ensure_cap_raw(out, count);
+        let out = new_vec_with_elem_layout_exact(layout, cap);
         let copy = || {
             (0..count).all(|i| {
                 let src = first.add(i * elem_size);
@@ -1152,11 +1320,35 @@ pub(crate) unsafe fn free_vector_storage(v: *mut HewVec) {
     unsafe { free_vector_storage_with_owner(v, owner.as_ref()) };
 }
 
+#[cold]
+#[inline(never)]
+unsafe fn release_vector_backing_budget(
+    v: *mut HewVec,
+    owner: &crate::owned_value_budget::ValueOwner,
+) {
+    // SAFETY: caller guarantees `v` is live and `(*v).data` is non-null.
+    unsafe {
+        let layout = owned_descriptor(v);
+        if let Some(managed) = layout.managed.as_ref() {
+            let bytes = managed
+                .slot_bytes
+                .checked_mul((*v).cap as u64)
+                .unwrap_or_else(|| std::process::abort());
+            owner.release_backing(buffer_start(v).cast(), bytes);
+        }
+    }
+}
+
 /// Release the Vec's element buffer and header using a pre-fetched budget owner.
 ///
 /// # Safety
 ///
 /// `v` must be a Vec allocation whose live elements are already released.
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "release_vector folds away owner=None on the unbudgeted fast path and tail-calls buf_free"
+)]
 unsafe fn free_vector_storage_with_owner(
     v: *mut HewVec,
     owner: Option<&crate::owned_value_budget::ValueOwner>,
@@ -1165,14 +1357,7 @@ unsafe fn free_vector_storage_with_owner(
     unsafe {
         if let Some(owner) = owner {
             if !(*v).data.is_null() {
-                let layout = owned_descriptor(v);
-                if let Some(managed) = layout.managed.as_ref() {
-                    let bytes = managed
-                        .slot_bytes
-                        .checked_mul((*v).cap as u64)
-                        .unwrap_or_else(|| std::process::abort());
-                    owner.release_backing(buffer_start(v).cast(), bytes);
-                }
+                release_vector_backing_budget(v, owner);
             }
         }
 
@@ -1180,7 +1365,7 @@ unsafe fn free_vector_storage_with_owner(
             .layout
             .as_ref()
             .map(|layout| crate::code_owner::CodeRoot::take(layout.code_owner));
-        if !(*v).data.is_null() {
+        if !(*v).data.is_null() && !is_inline_buffer(v) {
             release_buffer(v);
         }
         crate::mem::buf_free(v.cast()); // ALLOCATOR-PAIRING: GlobalAlloc
@@ -1242,42 +1427,50 @@ unsafe fn leaf_vector_kind(v: *const HewVec) -> Option<LeafVecKind> {
 ///
 /// `v` must be a uniquely owned (`last_vector` returned `true`) vector whose
 /// elements match `kind`.
-unsafe fn release_leaf_vector(v: *mut HewVec, kind: LeafVecKind) {
+unsafe fn release_leaf_vector_with_owner(
+    v: *mut HewVec,
+    kind: LeafVecKind,
+    owner: Option<&crate::owned_value_budget::ValueOwner>,
+) {
     // SAFETY: caller exclusively owns `v` and its initialized elements.
     unsafe {
-        let owner = crate::owned_value_budget::current_owner();
         if !(*v).data.is_null() {
             let len = (*v).len;
             match kind {
                 LeafVecKind::String => {
                     let slots = (*v).data.cast::<*mut HewString>();
                     for index in 0..len {
-                        crate::string::release_owned(slots.add(index).read(), owner.as_ref());
+                        crate::string::release_owned(slots.add(index).read(), owner);
                     }
                 }
                 LeafVecKind::Bytes => {
                     let slots = (*v).data.cast::<crate::bytes::BytesTriple>();
                     for index in 0..len {
                         let triple = slots.add(index).read();
-                        crate::bytes::release_owned(triple.ptr, owner.as_ref());
+                        crate::bytes::release_owned(triple.ptr, owner);
                     }
                 }
             }
         }
-        free_vector_storage_with_owner(v, owner.as_ref());
+        free_vector_storage_with_owner(v, owner);
     }
 }
 
-/// Retire one physical interest. Capture the accounting graph while our
-/// reference still protects every slot. The last owner refunds during teardown.
-pub(crate) unsafe fn last_vector(v: *mut HewVec) -> bool {
+/// Retire one physical interest using a pre-fetched budget owner.
+#[inline]
+unsafe fn last_vector_with_owner(
+    v: *mut HewVec,
+    owner: Option<&crate::owned_value_budget::ValueOwner>,
+) -> bool {
     // SAFETY: the caller transfers one physical interest in this vector.
     unsafe {
-        let owner = crate::owned_value_budget::current_owner();
-        let release = owner
-            .as_ref()
-            .filter(|_| !hew_vec_is_unique(v))
-            .map(|owner| crate::owned_value_budget::prepare_shared_vector_release(owner, v));
+        // Sole owner fast path: `Acquire` synchronizes with every prior owner's
+        // `Release` decrement and avoids an atomic RMW on unshared vectors.
+        if (*v).owners.load(Ordering::Acquire) == 1 {
+            return true;
+        }
+        let release =
+            owner.map(|owner| crate::owned_value_budget::prepare_shared_vector_release(owner, v));
         if (*v).owners.fetch_sub(1, Ordering::Release) == 1 {
             // Every other owner's use happens before the teardown. This is a
             // load and not a fence, which ThreadSanitizer does not model.
@@ -1291,6 +1484,14 @@ pub(crate) unsafe fn last_vector(v: *mut HewVec) -> bool {
     }
 }
 
+/// Retire one physical interest. Capture the accounting graph while our
+/// reference still protects every slot. The last owner refunds during teardown.
+pub(crate) unsafe fn last_vector(v: *mut HewVec) -> bool {
+    let owner = crate::owned_value_budget::current_owner();
+    // SAFETY: forwarded exclusive physical interest transfer.
+    unsafe { last_vector_with_owner(v, owner.as_ref()) }
+}
+
 /// Release a whole Vec through the walker.
 ///
 /// `deferred` joins a walk already in progress instead of draining here, which
@@ -1299,22 +1500,40 @@ pub(crate) unsafe fn last_vector(v: *mut HewVec) -> bool {
 /// # Safety
 ///
 /// `v` must be null or a Vec allocation this call exclusively owns.
+#[inline]
 unsafe fn release_vector(v: *mut HewVec, deferred: bool) {
     // SAFETY: caller guarantees the allocation contract.
     unsafe {
         if v.is_null() {
             return;
         }
-        if !last_vector(v) {
+        if !crate::owned_value_budget::has_live_owners()
+            && (*v).owners.load(Ordering::Acquire) == 1
+            && ((*v).len == 0 || !element_needs_drop(v))
+        {
+            free_vector_storage_with_owner(v, None);
+            return;
+        }
+        release_vector_slow(v, deferred);
+    }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn release_vector_slow(v: *mut HewVec, deferred: bool) {
+    // SAFETY: caller guarantees `v` is a non-null Vec allocation it owns.
+    unsafe {
+        let owner = crate::owned_value_budget::current_owner();
+        if !last_vector_with_owner(v, owner.as_ref()) {
             return;
         }
         if (*v).len == 0 || !element_needs_drop(v) {
             // Nothing below owns anything: skip the worklist entirely.
-            free_vector_storage(v);
+            free_vector_storage_with_owner(v, owner.as_ref());
             return;
         }
         if let Some(kind) = leaf_vector_kind(v) {
-            release_leaf_vector(v, kind);
+            release_leaf_vector_with_owner(v, kind, owner.as_ref());
             return;
         }
         let item = ReleaseItem::Vector { vec: v };
@@ -1411,6 +1630,7 @@ unsafe fn copy_vector(v: *const HewVec, len: usize, capacity: usize) -> Result<*
                 },
             );
             (*out).elem_kind = src.elem_kind;
+            allocate_exact_capacity(out, capacity);
             out
         } else {
             let layout = &*src.layout;
@@ -1420,9 +1640,8 @@ unsafe fn copy_vector(v: *const HewVec, len: usize, capacity: usize) -> Result<*
             {
                 abort_owned_thunk_missing("clone");
             }
-            hew_vec_new_with_elem_layout(src.layout)
+            new_vec_with_elem_layout_exact(layout, capacity)
         };
-        allocate_exact_capacity(new_v, capacity);
         if len == 0 {
             return Ok(new_v);
         }
@@ -1968,6 +2187,73 @@ unsafe fn owned_clone_fn(layout: &HewValueLayout) -> Option<hew_cabi::value::Hew
     }
 }
 
+/// Allocate and initialize a descriptor-backed `HewVec` header with an optional
+/// inline tail of `inline_tail` bytes. Leaves `data = null` and `cap = 0`.
+///
+/// # Safety
+///
+/// `descriptor` must already have passed `validate_elem_layout` and ABI size
+/// validation.
+#[inline]
+unsafe fn alloc_vec_header_with_elem_layout(
+    descriptor: &HewValueLayout,
+    inline_tail: usize,
+) -> *mut HewVec {
+    // SAFETY: `size_of::<HewVec>() + inline_tail` fits `usize` because callers
+    // bound `inline_tail` by `EXACT_INLINE_MAX_BYTES`.
+    unsafe {
+        let total = core::mem::size_of::<HewVec>()
+            .checked_add(inline_tail)
+            .unwrap_or_else(|| allocation_size_overflow());
+        let v: *mut HewVec = crate::mem::buf_try_alloc(total).cast(); // ALLOCATOR-PAIRING: GlobalAlloc
+        if v.is_null() {
+            abort_vector();
+        }
+        crate::code_owner::CodeRoot::retain_for_carrier(descriptor.code_owner);
+        (*v).data = ptr::null_mut();
+        (*v).len = 0;
+        (*v).front = 0;
+        (*v).cap = 0;
+        (*v).elem_size = descriptor.size;
+        // Owned elements use the Plain bulk-buffer kind; ownership is driven by
+        // the descriptor thunks, not the legacy `elem_kind` string path.
+        (*v).elem_kind = ElemKind::Plain;
+        (*v).layout_storage = *descriptor;
+        (*v).layout = core::ptr::addr_of!((*v).layout_storage);
+        (*v).owners = AtomicUsize::new(1);
+        v
+    }
+}
+
+/// Allocate a descriptor-backed `HewVec` with exact `capacity`, storing the
+/// element buffer in the header's inline tail when it fits within
+/// [`EXACT_INLINE_MAX_BYTES`] and `descriptor.align <= BUF_ALIGN`.
+///
+/// # Safety
+///
+/// `descriptor` must already have passed `validate_elem_layout` and ABI size
+/// validation.
+#[inline]
+unsafe fn new_vec_with_elem_layout_exact(
+    descriptor: &HewValueLayout,
+    capacity: usize,
+) -> *mut HewVec {
+    // SAFETY: `descriptor` is validated; `inline_buf_ptr(v)` is 16-byte aligned
+    // and has at least `tail == capacity * descriptor.size` writable bytes.
+    unsafe {
+        let tail = exact_inline_tail_bytes(capacity, descriptor.size, descriptor.align);
+        let v = alloc_vec_header_with_elem_layout(descriptor, tail);
+        if tail > 0 {
+            (*v).data = inline_buf_ptr(v);
+            (*v).cap = capacity;
+        } else if capacity > 0 {
+            (*v).data = allocate_buffer(v, capacity);
+            (*v).cap = capacity;
+        }
+        v
+    }
+}
+
 /// Create a new owned-element `HewVec` backed by a `HewValueLayout`.
 ///
 /// Copies the descriptor into the vec's inline `layout_storage` so `layout`
@@ -1987,19 +2273,13 @@ pub unsafe extern "C" fn hew_vec_new_with_elem_layout(
     unsafe {
         validate_elem_layout(layout);
         let descriptor = &*layout;
-        let elem_size = i64::try_from(descriptor.size).unwrap_or_else(|_| {
+        if i64::try_from(descriptor.size).is_err() {
             let msg = b"PANIC: HewValueLayout size exceeds Hew ABI range\n\0";
             write_stderr(&msg[..msg.len() - 1]);
             abort_vector();
-        });
-        let v = hew_vec_new_with_elem_size(elem_size);
-        // Owned elements use the Plain bulk-buffer kind; ownership is driven by
-        // the descriptor thunks, not the legacy `elem_kind` string path.
-        (*v).elem_kind = ElemKind::Plain;
-        crate::code_owner::CodeRoot::retain_for_carrier(descriptor.code_owner);
-        (*v).layout_storage = *descriptor;
-        (*v).layout = core::ptr::addr_of!((*v).layout_storage);
-        v
+        }
+        let tail = lazy_inline_tail_bytes(descriptor.size, descriptor.align);
+        alloc_vec_header_with_elem_layout(descriptor, tail)
     }
 }
 
@@ -2018,15 +2298,18 @@ pub unsafe extern "C" fn hew_vec_new_with_elem_layout_capacity(
     layout: *const HewValueLayout,
     capacity: i64,
 ) -> *mut HewVec {
-    // SAFETY: the constructor validates and copies the supplied descriptor.
+    cabi_guard!(layout.is_null(), ptr::null_mut());
+    // SAFETY: null was rejected above; validates descriptor and capacity.
     unsafe {
         let capacity = usize::try_from(capacity).unwrap_or_else(|_| abort_vector());
-        let value = hew_vec_new_with_elem_layout(layout);
-        if value.is_null() {
-            return value;
+        validate_elem_layout(layout);
+        let descriptor = &*layout;
+        if i64::try_from(descriptor.size).is_err() {
+            let msg = b"PANIC: HewValueLayout size exceeds Hew ABI range\n\0";
+            write_stderr(&msg[..msg.len() - 1]);
+            abort_vector();
         }
-        allocate_exact_capacity(value, capacity);
-        value
+        new_vec_with_elem_layout_exact(descriptor, capacity)
     }
 }
 
@@ -2056,22 +2339,29 @@ pub unsafe extern "C" fn hew_vec_try_new_with_elem_layout_capacity(
     };
     // SAFETY: the compiler emits a fully described element layout.
     unsafe { validate_elem_layout(layout) };
-    let value = crate::mem::buf_try_alloc(core::mem::size_of::<HewVec>()).cast::<HewVec>();
+    let tail = exact_inline_tail_bytes(capacity, descriptor.size, descriptor.align);
+    let Some(total) = core::mem::size_of::<HewVec>().checked_add(tail) else {
+        return ptr::null_mut();
+    };
+    let value = crate::mem::buf_try_alloc(total).cast::<HewVec>();
     if value.is_null() {
         return ptr::null_mut();
     }
-    // SAFETY: the computed layout is non-zero and valid for this allocation.
-    let base = if capacity == 0 {
+    let base = if tail > 0 {
+        // SAFETY: `value` was allocated with `size_of::<HewVec>() + tail` bytes.
+        unsafe { inline_buf_ptr(value) }
+    } else if capacity == 0 {
         ptr::null_mut()
     } else {
         // SAFETY: the computed layout is non-zero and valid.
-        unsafe { alloc(buffer_layout) }
+        let external = unsafe { alloc(buffer_layout) };
+        if external.is_null() {
+            // SAFETY: no element or descriptor owner has been published yet.
+            unsafe { crate::mem::buf_free(value.cast()) };
+            return ptr::null_mut();
+        }
+        external
     };
-    if capacity != 0 && base.is_null() {
-        // SAFETY: no element or descriptor owner has been published yet.
-        unsafe { crate::mem::buf_free(value.cast()) };
-        return ptr::null_mut();
-    }
     // SAFETY: the fresh header and optional aligned buffer are uniquely owned.
     unsafe {
         (*value).owners = AtomicUsize::new(1);
@@ -2115,6 +2405,107 @@ pub unsafe extern "C" fn hew_vec_push_owned(
 ) {
     // SAFETY: forwarded vector and source contracts.
     copied(unsafe { try_push_owned(slot, data) });
+}
+
+/// Unbudgeted push entry point flattened for unique vectors: skips redundant
+/// handle/null/uniqueness checks and skips source-aliasing arithmetic when the
+/// buffer is empty. Shared vectors fall back to `try_push_owned[_move]`.
+///
+/// # Safety
+/// `slot` holds a non-null live descriptor-backed `HewVec`, and `data` has
+/// already passed `vec_needs_slot_data`.
+#[inline]
+pub(super) unsafe fn push_unbounded(
+    slot: *mut *mut HewVec,
+    data: *const c_void,
+    moved: u32,
+) -> i32 {
+    // SAFETY: caller verified `*slot` is non-null and `data` matches the descriptor.
+    unsafe {
+        let v = *slot;
+        if (*v).owners.load(Ordering::Acquire) != 1 {
+            return if moved == 0 {
+                try_push_owned(slot, data)
+            } else {
+                try_push_owned_move(slot, data)
+            }
+            .err()
+            .unwrap_or(0);
+        }
+        let layout = owned_descriptor(v);
+        let clone_fn = if moved == 0 {
+            if layout.ownership_kind == HewTypeOwnershipKind::Plain {
+                layout.clone_fn
+            } else {
+                owned_clone_fn(layout)
+            }
+        } else {
+            None
+        };
+        let elem_size = layout.size;
+        let len = (*v).len;
+        let Some(new_len) = len.checked_add(1) else {
+            abort_vector();
+        };
+        let mut src = data;
+        if (*v).cap - (*v).front < new_len {
+            let tail = if (*v).data.is_null() && new_len <= LAZY_INLINE_CAP {
+                inline_tail_bytes(v)
+            } else {
+                0
+            };
+            if tail > 0
+                && elem_size > 0
+                && elem_size
+                    .checked_mul(LAZY_INLINE_CAP)
+                    .is_some_and(|bytes| bytes <= tail)
+            {
+                debug_assert!(buffer_align(v) <= crate::mem::BUF_ALIGN);
+                (*v).data = inline_buf_ptr(v);
+                (*v).front = 0;
+                (*v).cap = LAZY_INLINE_CAP;
+            } else {
+                let offset = if (*v).data.is_null() {
+                    None
+                } else {
+                    src.addr()
+                        .checked_sub((*v).data.addr())
+                        .filter(|offset| *offset < len * elem_size)
+                };
+                let new_cap =
+                    capacity_for((*v).cap, new_len).unwrap_or_else(|| allocation_size_overflow());
+                resize_buffer(v, new_cap);
+                if let Some(offset) = offset {
+                    src = (*v).data.add(offset).cast();
+                }
+            }
+        }
+        let dst = (*v).data.add(len * elem_size);
+        match elem_size {
+            8 => {
+                // SAFETY: `src` and `dst` are non-overlapping 8-byte slots.
+                dst.cast::<u64>()
+                    .write_unaligned(src.cast::<u64>().read_unaligned());
+            }
+            4 => {
+                // SAFETY: `src` and `dst` are non-overlapping 4-byte slots.
+                dst.cast::<u32>()
+                    .write_unaligned(src.cast::<u32>().read_unaligned());
+            }
+            0 => {}
+            _ => {
+                core::ptr::copy_nonoverlapping(src.cast::<u8>(), dst, elem_size);
+            }
+        }
+        if let Some(clone_fn) = clone_fn {
+            let status = clone_fn(src, dst.cast::<c_void>());
+            if status != 0 {
+                return status;
+            }
+        }
+        (*v).len = new_len;
+        0
+    }
 }
 
 /// Copy an element in, or return the status it refused with. A refusal leaves
@@ -4620,5 +5011,427 @@ mod vec_owned_tests {
             hew_vec_free(custom);
         }
         assert_eq!(CUSTOM_DROPS.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn inline_tail_activation_thresholds_and_growth() {
+        // 1. i64 (8B, align 8): 4 * 8 = 32 <= 32 -> lazy inline tail reserved.
+        let i64_layout = &raw const crate::layout_intrinsics::hew_layout_val_i64;
+        // SAFETY: descriptor is static and valid; vector is freed once.
+        unsafe {
+            let mut v = hew_vec_new_with_elem_layout(i64_layout);
+            assert!((*v).data.is_null());
+            assert_eq!((*v).cap, 0);
+            assert_eq!(inline_tail_bytes(v), 32);
+            assert!(!is_inline_buffer(v));
+
+            for n in 1..=4_i64 {
+                assert_eq!(
+                    hew_vec_push_managed(&raw mut v, (&raw const n).cast(), 0, ptr::null()),
+                    0
+                );
+                assert!(is_inline_buffer(v), "push {n} must stay in inline tail");
+                assert_eq!((*v).data, inline_buf_ptr(v));
+                assert_eq!((*v).cap, 4);
+            }
+
+            // 5th push grows out of the inline tail into an external buffer.
+            let fifth = 5_i64;
+            assert_eq!(
+                hew_vec_push_managed(&raw mut v, (&raw const fifth).cast(), 0, ptr::null()),
+                0
+            );
+            assert!(
+                !is_inline_buffer(v),
+                "5th push must move to external storage"
+            );
+            assert_eq!((*v).cap, 8);
+            assert_eq!((*v).len, 5);
+            for i in 0..5_i64 {
+                assert_eq!(hew_vec_get_i64(v, i), i + 1);
+            }
+            hew_vec_free_owned(v);
+        }
+
+        // 2. 16B struct (4 * 16 = 64 > 32): no lazy inline tail.
+        let big_layout = HewValueLayout {
+            code_owner: ptr::null(),
+            managed: ptr::null(),
+            release_start: None,
+            size: 16,
+            align: 8,
+            ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
+            clone_fn: None,
+            drop_fn: None,
+        };
+        // SAFETY: descriptor is live for constructor; vector is freed once.
+        unsafe {
+            let mut v = hew_vec_new_with_elem_layout(&raw const big_layout);
+            assert_eq!(inline_tail_bytes(v), 0);
+            let elem = [7u64, 8];
+            assert_eq!(
+                hew_vec_push_managed(&raw mut v, (&raw const elem).cast(), 0, ptr::null()),
+                0
+            );
+            assert!(!is_inline_buffer(v));
+            assert_eq!((*v).cap, 4);
+            hew_vec_free_owned(v);
+        }
+
+        // 3. Over-aligned element (align 32 > BUF_ALIGN 16): no inline tail.
+        let over_aligned_layout = HewValueLayout {
+            code_owner: ptr::null(),
+            managed: ptr::null(),
+            release_start: None,
+            size: 32,
+            align: 32,
+            ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
+            clone_fn: None,
+            drop_fn: None,
+        };
+        // SAFETY: descriptor is live for constructor; vector is freed once.
+        unsafe {
+            let mut v = hew_vec_new_with_elem_layout(&raw const over_aligned_layout);
+            assert_eq!(inline_tail_bytes(v), 0);
+            let elem = [0u8; 32];
+            assert_eq!(
+                hew_vec_push_managed(&raw mut v, (&raw const elem).cast(), 0, ptr::null()),
+                0
+            );
+            assert!(!is_inline_buffer(v));
+            assert_eq!((*v).data as usize % 32, 0);
+            hew_vec_free_owned(v);
+        }
+
+        // 4. Zero-sized element: no inline tail, never treated as inline.
+        let zst_layout = HewValueLayout {
+            code_owner: ptr::null(),
+            managed: ptr::null(),
+            release_start: None,
+            size: 0,
+            align: 1,
+            ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
+            clone_fn: None,
+            drop_fn: None,
+        };
+        // SAFETY: descriptor is live for constructor; vector is freed once.
+        unsafe {
+            let mut v = hew_vec_new_with_elem_layout(&raw const zst_layout);
+            assert_eq!(inline_tail_bytes(v), 0);
+            assert_eq!(
+                hew_vec_push_managed(&raw mut v, ptr::null(), 0, ptr::null()),
+                0
+            );
+            assert!(!is_inline_buffer(v));
+            assert_eq!((*v).len, 1);
+            hew_vec_free_owned(v);
+        }
+    }
+
+    #[test]
+    fn exact_capacity_constructors_inline_threshold() {
+        let i64_layout = &raw const crate::layout_intrinsics::hew_layout_val_i64;
+        // SAFETY: static descriptor; each allocated vector is freed once.
+        unsafe {
+            // Exact capacity 8 * 8 = 64B fits inline; 9 * 8 = 72B is external.
+            let v_inline = hew_vec_new_with_elem_layout_capacity(i64_layout, 8);
+            assert!(is_inline_buffer(v_inline));
+            assert_eq!((*v_inline).cap, 8);
+            assert_eq!(inline_tail_bytes(v_inline), 64);
+            hew_vec_free_owned(v_inline);
+
+            let v_ext = hew_vec_new_with_elem_layout_capacity(i64_layout, 9);
+            assert!(!is_inline_buffer(v_ext));
+            assert_eq!((*v_ext).cap, 9);
+            assert_eq!(inline_tail_bytes(v_ext), 0);
+            hew_vec_free_owned(v_ext);
+
+            let v_zero = hew_vec_new_with_elem_layout_capacity(i64_layout, 0);
+            assert!((*v_zero).data.is_null());
+            assert_eq!(inline_tail_bytes(v_zero), 0);
+            hew_vec_free_owned(v_zero);
+
+            // Fallible exact-capacity constructor obeys the same 64B rule.
+            let t_inline = hew_vec_try_new_with_elem_layout_capacity(i64_layout, 8);
+            assert!(!t_inline.is_null() && is_inline_buffer(t_inline));
+            hew_vec_free_owned(t_inline);
+
+            let t_ext = hew_vec_try_new_with_elem_layout_capacity(i64_layout, 9);
+            assert!(!t_ext.is_null() && !is_inline_buffer(t_ext));
+            assert_eq!(inline_tail_bytes(t_ext), 0);
+            hew_vec_free_owned(t_ext);
+
+            // vec_new_str_with_slots (split / lines) uses inline tail up to 64B.
+            let s_inline = vec_new_str_with_slots(4, |slots| {
+                for slot in slots {
+                    slot.write(hew_cabi::string::string_from_str("ok"));
+                }
+            });
+            assert!(is_inline_buffer(s_inline));
+            hew_vec_free_owned(s_inline);
+
+            let over_count = EXACT_INLINE_MAX_BYTES / core::mem::size_of::<*mut HewString>() + 1;
+            let s_ext = vec_new_str_with_slots(over_count, |slots| {
+                for slot in slots {
+                    slot.write(ptr::null_mut());
+                }
+            });
+            assert!(!is_inline_buffer(s_ext));
+            assert_eq!(inline_tail_bytes(s_ext), 0);
+            hew_vec_free_owned(s_ext);
+
+            // Slice and COW detach preserve inline storage for short vectors.
+            let mut src = hew_vec_new_with_elem_layout(i64_layout);
+            for i in 0..40_i64 {
+                hew_vec_push_owned(&raw mut src, (&raw const i).cast());
+            }
+            let slice_short = hew_vec_slice_range_owned(src, 2, 8); // len 6, cap 8 = 64B
+            assert!(is_inline_buffer(slice_short));
+            assert_eq!(hew_vec_len(slice_short), 6);
+            assert_eq!(hew_vec_get_i64(slice_short, 0), 2);
+            assert_eq!(hew_vec_get_i64(slice_short, 5), 7);
+
+            // Share the inline slice, then mutate one handle to trigger COW detach.
+            let mut shared = hew_vec_clone_owned(slice_short);
+            let extra = 99_i64;
+            assert_eq!(
+                hew_vec_push_managed(&raw mut shared, (&raw const extra).cast(), 0, ptr::null()),
+                0
+            );
+            assert!(is_inline_buffer(shared));
+            assert_ne!(shared, slice_short);
+            assert_eq!(hew_vec_len(slice_short), 6);
+            assert_eq!(hew_vec_len(shared), 7);
+            assert_eq!(hew_vec_get_i64(shared, 6), 99);
+
+            let slice_long = hew_vec_slice_range_owned(src, 0, 40); // cap 64 = 512B
+            assert!(!is_inline_buffer(slice_long));
+
+            hew_vec_free_owned(slice_short);
+            hew_vec_free_owned(shared);
+            hew_vec_free_owned(slice_long);
+            hew_vec_free_owned(src);
+        }
+    }
+
+    #[test]
+    fn inline_tail_front_compaction_and_growth_from_front() {
+        let i64_layout = &raw const crate::layout_intrinsics::hew_layout_val_i64;
+        // SAFETY: static descriptor; vector is freed once.
+        unsafe {
+            let mut v = hew_vec_new_with_elem_layout(i64_layout);
+            for n in [10_i64, 20, 30, 40] {
+                assert_eq!(
+                    hew_vec_push_managed(&raw mut v, (&raw const n).cast(), 0, ptr::null()),
+                    0
+                );
+            }
+            assert!(is_inline_buffer(v));
+
+            // Remove two elements from the front: front == 2, still inline.
+            let mut out = 0_i64;
+            assert_eq!(
+                hew_vec_remove_at_owned(&raw mut v, 0, (&raw mut out).cast()),
+                1
+            );
+            assert_eq!(out, 10);
+            assert_eq!(
+                hew_vec_remove_at_owned(&raw mut v, 0, (&raw mut out).cast()),
+                1
+            );
+            assert_eq!(out, 20);
+            assert_eq!((*v).front, 2);
+            assert!(is_inline_buffer(v));
+
+            // Pushing 50 and 60 compacts in place inside the inline tail.
+            for n in [50_i64, 60] {
+                assert_eq!(
+                    hew_vec_push_managed(&raw mut v, (&raw const n).cast(), 0, ptr::null()),
+                    0
+                );
+            }
+            assert!(is_inline_buffer(v));
+            assert_eq!((*v).front, 0);
+            assert_eq!((*v).cap, 4);
+            assert_eq!((*v).len, 4);
+            assert_eq!(hew_vec_get_i64(v, 0), 30);
+            assert_eq!(hew_vec_get_i64(v, 3), 60);
+
+            // Remove one more (front == 1), then push two to force growth out
+            // of the inline tail while front > 0.
+            assert_eq!(
+                hew_vec_remove_at_owned(&raw mut v, 0, (&raw mut out).cast()),
+                1
+            );
+            assert_eq!(out, 30);
+            assert_eq!((*v).front, 1);
+            assert!(is_inline_buffer(v));
+
+            for n in [70_i64, 80] {
+                assert_eq!(
+                    hew_vec_push_managed(&raw mut v, (&raw const n).cast(), 0, ptr::null()),
+                    0
+                );
+            }
+            assert!(!is_inline_buffer(v));
+            assert_eq!((*v).front, 0);
+            assert_eq!((*v).cap, 8);
+            assert_eq!((*v).len, 5);
+            for (i, expected) in [40_i64, 50, 60, 70, 80].into_iter().enumerate() {
+                assert_eq!(hew_vec_get_i64(v, i64::try_from(i).unwrap()), expected);
+            }
+            hew_vec_free_owned(v);
+        }
+    }
+
+    #[test]
+    fn inline_tail_max_heap_accounting_exact() {
+        use crate::owned_value_budget::{with_value_owner, ValueOwner};
+
+        let i64_layout = &raw const crate::layout_intrinsics::hew_layout_val_i64;
+        let owner = ValueOwner::new(Some(128));
+        with_value_owner(&Some(owner.clone()), || {
+            // SAFETY: all vectors and handles are owned by this test.
+            unsafe {
+                let mut v = hew_vec_new_with_elem_layout(i64_layout);
+                assert_eq!(
+                    owner.live_bytes(),
+                    0,
+                    "empty vector with inline tail must charge 0 bytes"
+                );
+                for n in 1..=4_i64 {
+                    assert_eq!(
+                        hew_vec_push_managed(&raw mut v, (&raw const n).cast(), 0, ptr::null()),
+                        0
+                    );
+                    assert!(is_inline_buffer(v));
+                    assert_eq!(owner.live_bytes(), 32);
+                }
+
+                // Remove front + compact in place keeps inline identity and 32B charge.
+                let mut removed = 0_i64;
+                assert_eq!(
+                    hew_vec_remove_at_owned(&raw mut v, 0, (&raw mut removed).cast()),
+                    1
+                );
+                let extra = 5_i64;
+                assert_eq!(
+                    hew_vec_push_managed(&raw mut v, (&raw const extra).cast(), 0, ptr::null()),
+                    0
+                );
+                assert!(is_inline_buffer(v));
+                assert_eq!(owner.live_bytes(), 32);
+
+                // 5th live element grows inline (32B) -> external (64B).
+                let sixth = 6_i64;
+                assert_eq!(
+                    hew_vec_push_managed(&raw mut v, (&raw const sixth).cast(), 0, ptr::null()),
+                    0
+                );
+                assert!(!is_inline_buffer(v));
+                assert_eq!(owner.live_bytes(), 64);
+
+                hew_vec_free_owned(v);
+                assert_eq!(owner.live_bytes(), 0);
+            }
+        });
+
+        // Tight budget refuses the very first push without activating inline storage.
+        let tight = ValueOwner::new(Some(16));
+        with_value_owner(&Some(tight.clone()), || {
+            // SAFETY: vector is owned by this test and freed once.
+            unsafe {
+                let mut v = hew_vec_new_with_elem_layout(i64_layout);
+                let n = 1_i64;
+                assert_eq!(
+                    hew_vec_push_managed(&raw mut v, (&raw const n).cast(), 0, ptr::null()),
+                    hew_cabi::managed::HEAP_EXCEEDED
+                );
+                assert_eq!((*v).len, 0);
+                assert!((*v).data.is_null());
+                assert_eq!(tight.live_bytes(), 0);
+                hew_vec_free_owned(v);
+                assert_eq!(tight.live_bytes(), 0);
+            }
+        });
+    }
+
+    #[test]
+    fn inline_tail_drop_order_inline_shared_and_front() {
+        use std::sync::Mutex;
+
+        static DROPS: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+
+        unsafe extern "C" fn clone_id(src: *const c_void, dst: *mut c_void) -> i32 {
+            // SAFETY: `src` and `dst` are valid i64 slots.
+            unsafe {
+                dst.cast::<i64>().write(src.cast::<i64>().read());
+            }
+            0
+        }
+        unsafe extern "C-unwind" fn drop_id(slot: *mut c_void) {
+            // SAFETY: `slot` holds an initialized i64 element.
+            let id = unsafe { slot.cast::<i64>().read() };
+            DROPS.lock().unwrap().push(id);
+        }
+
+        static DROP_ORDER_LAYOUT: HewValueLayout = HewValueLayout {
+            code_owner: ptr::null(),
+            managed: ptr::null(),
+            release_start: None,
+            size: core::mem::size_of::<i64>(),
+            align: core::mem::align_of::<i64>(),
+            ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
+            clone_fn: Some(clone_id),
+            drop_fn: Some(drop_id),
+        };
+
+        // SAFETY: descriptor is static; vectors are freed once per handle.
+        unsafe {
+            // (a) Inline-tail Vec drops in exact forward index order.
+            DROPS.lock().unwrap().clear();
+            let mut v = hew_vec_new_with_elem_layout(&raw const DROP_ORDER_LAYOUT);
+            for id in [10_i64, 20, 30] {
+                hew_vec_push_owned(&raw mut v, (&raw const id).cast());
+            }
+            assert!(is_inline_buffer(v));
+            hew_vec_free_owned(v);
+            assert_eq!(*DROPS.lock().unwrap(), vec![10, 20, 30]);
+
+            // (b) Shared inline-tail Vec drops only on the final handle.
+            DROPS.lock().unwrap().clear();
+            let mut a = hew_vec_new_with_elem_layout(&raw const DROP_ORDER_LAYOUT);
+            for id in [1_i64, 2, 3] {
+                hew_vec_push_owned(&raw mut a, (&raw const id).cast());
+            }
+            assert!(is_inline_buffer(a));
+            let b = hew_vec_clone_owned(a);
+            hew_vec_free_owned(a);
+            assert!(DROPS.lock().unwrap().is_empty());
+            hew_vec_free_owned(b);
+            assert_eq!(*DROPS.lock().unwrap(), vec![1, 2, 3]);
+
+            // (c) Inline-tail Vec after remove_at(0) (front > 0) drops only live slots in order.
+            DROPS.lock().unwrap().clear();
+            let mut q = hew_vec_new_with_elem_layout(&raw const DROP_ORDER_LAYOUT);
+            for id in [100_i64, 200, 300, 400] {
+                hew_vec_push_owned(&raw mut q, (&raw const id).cast());
+            }
+            assert!(is_inline_buffer(q));
+            let mut moved_out = 0_i64;
+            assert_eq!(
+                hew_vec_remove_at_owned(&raw mut q, 0, (&raw mut moved_out).cast()),
+                1
+            );
+            assert_eq!(moved_out, 100);
+            assert_eq!((*q).front, 1);
+            assert!(is_inline_buffer(q));
+            hew_vec_free_owned(q);
+            assert_eq!(*DROPS.lock().unwrap(), vec![200, 300, 400]);
+        }
     }
 }

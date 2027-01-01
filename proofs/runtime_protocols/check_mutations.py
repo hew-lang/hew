@@ -1512,9 +1512,9 @@ MUTATIONS = [
     (
         "vector_width_push_move",
         "vector_width",
-        "vec/managed.rs",
-        "if moved == 0 {\n            try_push_owned(slot, data)",
-        "if moved != 0 {\n            try_push_owned(slot, data)",
+        "vec.rs",
+        "let clone_fn = if moved == 0 {",
+        "let clone_fn = if moved != 0 {",
         None,
     ),
     (
@@ -1593,8 +1593,8 @@ MUTATIONS = [
         "vector_header_uninitialized",
         "vector",
         "vec.rs",
-        "(*v).len = 0;\n        (*v).front = 0;\n        (*v).cap = 0;",
-        "(*v).len = 0;\n        (*v).cap = 0;",
+        "(*v).front = 0;\n        (*v).cap = 0;\n        (*v).elem_size = descriptor.size;",
+        "(*v).cap = 0;\n        (*v).elem_size = descriptor.size;",
         "vector_header_starts",
     ),
     (
@@ -1681,8 +1681,8 @@ MUTATIONS = [
         "vector_direct_abort",
         "vector",
         "vec.rs",
-        "Layout::from_size_align(size.max(1), align).unwrap_or_else(|_| allocation_size_overflow())",
-        "Layout::from_size_align(size.max(1), align).unwrap_or_else(|_| libc::abort())",
+        "unsafe { allocation_size_overflow() };\n    }\n    // SAFETY: `align` is",
+        "unsafe { libc::abort() };\n    }\n    // SAFETY: `align` is",
         "vector_buffer_layout_checks_full_width_extents",
     ),
     (

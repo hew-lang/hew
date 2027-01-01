@@ -84,6 +84,9 @@ pub mod owned_value_budget {
     }
     pub struct ClonePermit;
     pub type StorageReservation = ClonePermit;
+    pub fn has_live_owners() -> bool {
+        false
+    }
     pub fn current_owner() -> Option<ValueOwner> {
         None
     }

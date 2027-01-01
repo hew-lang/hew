@@ -1,0 +1,153 @@
+// Inline-tail short vectors preserve exact close order (inline, shared,
+// after remove(0), and when an element's close faults), and a #[max_heap]
+// actor created while unbudgeted actors already run sees exact charges from
+// its very first vector allocation.
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+#[resource]
+type FaultTicket {
+    id: i64;
+}
+
+impl FaultTicket {
+    fn close(consume self) {
+        println(f"fault-close {self.id}");
+        if self.id == 2 {
+            panic("element 2 close failed");
+        }
+    }
+}
+
+actor Background {
+    receive fn work(n: i64) -> i64 {
+        var xs: Vec<i64> = Vec.new();
+        var i = 0;
+        while i < n {
+            xs.push(i);
+            i += 1;
+        }
+        xs.len()
+    }
+}
+
+// 16 bytes is smaller than the first 4-slot Vec<i64> backing (32 bytes), so
+// the very first push must fail with HeapExceeded even when unbudgeted actors
+// started first on other threads.
+#[max_heap(16)]
+actor TightFirst {
+    receive fn first_push() -> i64 {
+        scope {
+            var v: Vec<i64> = Vec.new();
+            v.push(42);
+            v.len()
+        } handle failure { -1 }
+    }
+}
+
+// 48 bytes fits the 4-element inline tail (32 bytes) but rejects growth to 8
+// slots (64 bytes).
+#[max_heap(48)]
+actor TightGrow {
+    receive fn grow_past_inline() -> i64 {
+        var v: Vec<i64> = Vec.new();
+        v.push(1);
+        v.push(2);
+        v.push(3);
+        v.push(4);
+        let before = v.len();
+        let failed = scope {
+            v.push(5);
+            0
+        } handle failure { 1 };
+        before * 10 + failed
+    }
+}
+
+fn check_inline_order() {
+    println("inline:");
+    {
+        var v: Vec<Ticket> = Vec.new();
+        v.push(Ticket { id: 1 });
+        v.push(Ticket { id: 2 });
+        v.push(Ticket { id: 3 });
+    };
+}
+
+fn check_shared_order() {
+    println("shared:");
+    {
+        var a: Vec<Rc<Ticket>> = Vec.new();
+        a.push(Rc.new(Ticket { id: 10 }));
+        a.push(Rc.new(Ticket { id: 20 }));
+        a.push(Rc.new(Ticket { id: 30 }));
+        let b = a.clone();
+        {
+            let _drop_first = a;
+        };
+        println("after-first-drop");
+        let _keep = b.len();
+    };
+}
+
+fn check_front_order() {
+    println("front:");
+    {
+        var v: Vec<Ticket> = Vec.new();
+        v.push(Ticket { id: 100 });
+        v.push(Ticket { id: 200 });
+        v.push(Ticket { id: 300 });
+        v.push(Ticket { id: 400 });
+        let first = v.remove(0);
+        {
+            let _drop_rest = v;
+        };
+        println("after-vec-drop");
+        let _drop_removed = first;
+    };
+}
+
+fn check_close_fault() {
+    println("fault:");
+    let outcome = scope {
+        var v: Vec<FaultTicket> = Vec.new();
+        v.push(FaultTicket { id: 1 });
+        v.push(FaultTicket { id: 2 });
+        v.push(FaultTicket { id: 3 });
+        0
+    } handle failure { 99 };
+    println(f"fault-outcome {outcome}");
+}
+
+fn check_cross_thread_budget() {
+    let bg = spawn Background;
+    let warmed = bg.work(12).expect("background work");
+    let tight_first = spawn TightFirst;
+    let first_res = tight_first.first_push().expect("tight first handled");
+    let tight_grow = spawn TightGrow;
+    let grow_res = tight_grow.grow_past_inline().expect("tight grow handled");
+    println(f"budget {warmed} {first_res} {grow_res}");
+    stop(bg);
+    stop(tight_first);
+    stop(tight_grow);
+    stopped(bg);
+    stopped(tight_first);
+    stopped(tight_grow);
+}
+
+fn main() {
+    check_inline_order();
+    check_shared_order();
+    check_front_order();
+    check_close_fault();
+    check_cross_thread_budget();
+}

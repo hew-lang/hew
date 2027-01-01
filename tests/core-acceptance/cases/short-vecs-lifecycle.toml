@@ -1,0 +1,33 @@
+[[case]]
+id = "short-vecs-lifecycle"
+intent = "Short inline-tail vectors preserve exact close order across inline, shared, front-removed, and faulting-close paths, and #[max_heap] actors observe exact first-allocation charges after unbudgeted actors have already run."
+source = "cases/short-vecs-lifecycle.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = """
+inline:
+close 1
+close 2
+close 3
+shared:
+after-first-drop
+close 10
+close 20
+close 30
+front:
+close 200
+close 300
+close 400
+after-vec-drop
+close 100
+fault:
+fault-close 1
+fault-close 2
+fault-close 3
+fault-outcome 99
+budget 12 -1 41
+"""
+exit = 0

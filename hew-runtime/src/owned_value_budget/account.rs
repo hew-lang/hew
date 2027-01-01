@@ -1,7 +1,23 @@
 //! Managed heap ledger and transactional allocation guards used by `ValueOwner`.
 use crate::runtime_sync::{Mutex, MutexGuard};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+
+/// Count of live `ValueOwner` accounts across the process.
+///
+/// When zero, no actor or invocation holds a managed heap budget, so
+/// `current_owner()` and `invocation_owner()` can return `None` in one
+/// `Acquire` load without touching thread-local context or invocation slots.
+/// `ValueOwner::new` increments with `Release` before any handle can be
+/// published to another thread, and `Account::drop` decrements only after the
+/// last `Arc<Account>` handle is released.
+static LIVE_VALUE_OWNERS: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+pub(crate) fn has_live_owners() -> bool {
+    LIVE_VALUE_OWNERS.load(Ordering::Acquire) != 0
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BudgetExceeded {
@@ -132,31 +148,33 @@ pub(super) struct Account {
     pub(super) incarnation: std::sync::OnceLock<crate::lifetime::live_actors::ActorIncarnation>,
 }
 
-/// The last holder of an actor's account goes after everything the actor owned,
-/// so nothing may be left on it: a charge that stays would, in a longer life,
-/// have ended the actor at a limit it never reached.
-#[cfg(all(debug_assertions, not(test)))]
+/// Decrement the live-owner counter when the last `Arc<Account>` drops, and
+/// verify in debug builds that a bounded actor released all charges.
 impl Drop for Account {
     fn drop(&mut self) {
-        let Some(actor) = self.incarnation.get() else {
-            return;
-        };
-        let ledger = self
-            .ledger
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if ledger.cleanup.balance != Balance::Due {
-            return;
-        }
-        if ledger.live != 0 || ledger.reserved != 0 || !ledger.storage.is_empty() {
-            eprintln!(
-                "fatal: actor {} ended with {} byte(s) charged and {} reserved: {:?}",
-                actor.actor_id(),
-                ledger.live,
-                ledger.reserved,
-                ledger.storage,
-            );
-            std::process::abort();
+        LIVE_VALUE_OWNERS.fetch_sub(1, Ordering::Release);
+        #[cfg(all(debug_assertions, not(test)))]
+        {
+            let Some(actor) = self.incarnation.get() else {
+                return;
+            };
+            let ledger = self
+                .ledger
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if ledger.cleanup.balance != Balance::Due {
+                return;
+            }
+            if ledger.live != 0 || ledger.reserved != 0 || !ledger.storage.is_empty() {
+                eprintln!(
+                    "fatal: actor {} ended with {} byte(s) charged and {} reserved: {:?}",
+                    actor.actor_id(),
+                    ledger.live,
+                    ledger.reserved,
+                    ledger.storage,
+                );
+                std::process::abort();
+            }
         }
     }
 }
@@ -170,6 +188,7 @@ pub struct ValueOwner(pub(super) Arc<Account>);
 impl ValueOwner {
     #[must_use]
     pub fn new(limit: Option<u64>) -> Self {
+        LIVE_VALUE_OWNERS.fetch_add(1, Ordering::Release);
         Self(Arc::new(Account {
             limit,
             ledger: Mutex::new(Ledger::default()),

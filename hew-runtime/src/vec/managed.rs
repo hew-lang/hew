@@ -2,9 +2,10 @@
 //! implementation remains the authority for allocation and element semantics.
 
 use super::{
-    abort_oob, bounds::checked_index, buffer_start, capacity_for, handle, owned_descriptor,
-    set_owned_release, try_append, try_get_clone, try_push_owned, try_push_owned_move, try_unique,
-    HewValueLayout, HewVec, OldVector,
+    abort_oob, bounds::checked_index, buffer_start, capacity_for, handle, inline_buf_ptr,
+    inline_tail_bytes, owned_descriptor, set_owned_release, try_append, try_get_clone,
+    try_push_owned, try_push_owned_move, try_unique, HewTypeOwnershipKind, HewValueLayout, HewVec,
+    OldVector, LAZY_INLINE_CAP,
 };
 use crate::coro_state::HewCoroState;
 use crate::owned_value_budget::{
@@ -13,6 +14,7 @@ use crate::owned_value_budget::{
     BackingChange, ManagedStorage, ValueOwner,
 };
 use crate::release_walker::HewReleaseCursor;
+use core::sync::atomic::Ordering;
 use core::{ffi::c_void, ptr};
 use hew_cabi::managed::HEAP_EXCEEDED;
 
@@ -117,6 +119,81 @@ pub unsafe extern "C" fn hew_vec_push_managed(
 ) -> i32 {
     // SAFETY: the caller lends the receiver slot and matching source.
     unsafe {
+        if slot.is_null() {
+            return hew_cabi::managed::UNDESCRIBED;
+        }
+        let v = *slot;
+        if v.is_null()
+            || data.is_null()
+            || crate::owned_value_budget::has_live_owners()
+            || (*v).owners.load(Ordering::Acquire) != 1
+        {
+            return push_managed_slow(slot, data, moved, invocation);
+        }
+        let layout = (*v).layout;
+        if layout.is_null()
+            || (moved == 0
+                && ((*layout).ownership_kind != HewTypeOwnershipKind::Plain
+                    || (*layout).clone_fn.is_some()))
+        {
+            return push_managed_slow(slot, data, moved, invocation);
+        }
+        let elem_size = (*layout).size;
+        let len = (*v).len;
+        let Some(new_len) = len.checked_add(1) else {
+            return push_managed_slow(slot, data, moved, invocation);
+        };
+        if (*v).cap - (*v).front < new_len {
+            let tail = if (*v).data.is_null() && new_len <= LAZY_INLINE_CAP {
+                inline_tail_bytes(v)
+            } else {
+                0
+            };
+            if tail > 0
+                && elem_size > 0
+                && elem_size
+                    .checked_mul(LAZY_INLINE_CAP)
+                    .is_some_and(|bytes| bytes <= tail)
+            {
+                (*v).data = inline_buf_ptr(v);
+                (*v).front = 0;
+                (*v).cap = LAZY_INLINE_CAP;
+            } else {
+                return push_managed_slow(slot, data, moved, invocation);
+            }
+        }
+        let dst = (*v).data.add(len * elem_size);
+        match elem_size {
+            8 => {
+                // SAFETY: `data` and `dst` are non-overlapping 8-byte slots.
+                dst.cast::<u64>()
+                    .write_unaligned(data.cast::<u64>().read_unaligned());
+            }
+            4 => {
+                // SAFETY: `data` and `dst` are non-overlapping 4-byte slots.
+                dst.cast::<u32>()
+                    .write_unaligned(data.cast::<u32>().read_unaligned());
+            }
+            0 => {}
+            _ => {
+                core::ptr::copy_nonoverlapping(data.cast::<u8>(), dst, elem_size);
+            }
+        }
+        (*v).len = new_len;
+        0
+    }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn push_managed_slow(
+    slot: *mut *mut HewVec,
+    data: *const c_void,
+    moved: u32,
+    invocation: *const HewCoroState,
+) -> i32 {
+    // SAFETY: the caller lends the receiver slot and matching source.
+    unsafe {
         let vector = handle(slot);
         if vector.is_null() || (data.is_null() && super::vec_needs_slot_data(vector)) {
             return hew_cabi::managed::UNDESCRIBED;
@@ -124,18 +201,7 @@ pub unsafe extern "C" fn hew_vec_push_managed(
         if let Some(owner) = invocation_owner(invocation) {
             return push_bounded(slot, data, moved, &owner);
         }
-        push(slot, data, moved).err().unwrap_or(0)
-    }
-}
-
-unsafe fn push(slot: *mut *mut HewVec, data: *const c_void, moved: u32) -> Result<(), i32> {
-    // SAFETY: the caller lends the receiver slot and matching source.
-    unsafe {
-        if moved == 0 {
-            try_push_owned(slot, data)
-        } else {
-            try_push_owned_move(slot, data)
-        }
+        super::push_unbounded(slot, data, moved)
     }
 }
 

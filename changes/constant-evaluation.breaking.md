@@ -1,9 +1,10 @@
 ### Source changes
 
-**Constants refuse a shift or remainder that would trap.** A constant such as
-`const A: i8 = 1 >> 9;` was `0`, and `const B: i8 = -128 % -1;` was `0`, where
-the running program traps. Both are now `E_CONST_INITIALIZER`. Shift by less
-than the operand's width, and write the value you want.
+**Constants refuse an operation that would trap.** `const A: i8 = 1 >> 9;` and
+`const B: i8 = -128 % -1;` were `0`, and with `const LOW: i8 = -128;` and
+`const ONE: i32 = 1;`, `-LOW + ONE` was `129`. The running program traps in all
+three, and now each is `E_CONST_INITIALIZER`. Shift by less than the operand's
+width, widen the operand first, or write the value you want.
 
 ### Behaviour changes
 

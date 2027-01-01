@@ -384,9 +384,9 @@ fn child_exit_awaited() -> bool {
 ///
 /// The sources are read one at a time, while a turn moves between them: its
 /// wake leaves one, and its run parks it on another. Every wake schedules an
-/// actor or counts a task as active before its source stops counting, and every run parks or finishes a
-/// turn, so a scan that found nothing holds only if none of that happened
-/// while it looked.
+/// actor or counts a task as active before its source stops counting, and every
+/// run parks or finishes a turn, so a scan that found nothing holds only if none
+/// of that happened while it looked.
 pub(crate) fn can_progress() -> bool {
     scan_finds(has_wake_source)
 }

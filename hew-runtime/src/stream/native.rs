@@ -187,9 +187,9 @@ impl Drop for StreamState {
 
 /// Begin one receive without blocking a scheduler worker.
 ///
-/// Complete an immediately ready generator or untyped pipe receive without
-/// creating a parked operation. Other backings, pending generators and empty
-/// open pipes return pending (0).
+/// Complete an immediately ready generator or pipe receive without creating a
+/// parked operation. Other backings, pending generators and empty open pipes
+/// return pending (0).
 /// Returns 1 with an owned element in `out`, 2 at EOF, or 3 with an owned fault.
 ///
 /// # Safety

@@ -911,7 +911,7 @@ pub(super) unsafe fn try_write_typed_ready(
             return false;
         }
         // SAFETY: the gate serializes this write; operands stay live through the call.
-        let accepted = unsafe { core.try_send_typed_ready(data, layout, parent) };
+        let accepted = unsafe { send_ready(core, data, layout, parent) };
         owner.release();
         return accepted;
     }
@@ -923,7 +923,36 @@ pub(super) unsafe fn try_write_typed_ready(
         return false;
     }
     // SAFETY: operands stay live for this immediate send attempt.
-    unsafe { core.try_send_typed_ready(data, layout, parent) }
+    unsafe { send_ready(&core, data, layout, parent) }
+}
+
+/// Try one send while the sender's account holds the slot of its input, as a
+/// parked write does. A refused slot is left to that write, which reports it.
+///
+/// # Safety
+/// As [`try_write_typed_ready`]; the caller serializes writes to `core`.
+unsafe fn send_ready(
+    core: &ChannelCore,
+    data: *mut c_void,
+    layout: HewValueLayout,
+    parent: *const crate::coro_state::HewCoroState,
+) -> bool {
+    // SAFETY: the caller retains its live invocation across this call.
+    let source = unsafe { crate::owned_value_budget::materialize::invocation_owner(parent) };
+    let input = match &source {
+        None => None,
+        // SAFETY: the checked layout describes the caller's initialized value.
+        Some(owner) => match unsafe { crate::owned_value_budget::visit::slot_bytes(&layout) }
+            .map(|bytes| owner.reserve_new(bytes))
+        {
+            Ok(Ok(reservation)) => Some(reservation),
+            _ => return false,
+        },
+    };
+    // SAFETY: forwarded.
+    let accepted = unsafe { core.try_send_typed_ready(data, layout, source) };
+    drop(input);
+    accepted
 }
 
 /// Transfer one byte sink and a checked synchronous encoder into a sender.

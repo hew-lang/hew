@@ -207,15 +207,13 @@ impl ChannelCore {
     ///
     /// # Safety
     /// `input` holds one initialized owned value matching `layout`, and
-    /// `parent` is the caller's live resumable invocation frame.
+    /// `source` is the account of the invocation that owns it.
     pub(crate) unsafe fn try_send_typed_ready(
         &self,
         input: *mut c_void,
         layout: HewValueLayout,
-        parent: *const crate::coro_state::HewCoroState,
+        source: Option<ValueOwner>,
     ) -> bool {
-        // SAFETY: the caller retains its live invocation frame across this call.
-        let source = unsafe { crate::owned_value_budget::materialize::invocation_owner(parent) };
         let (owner, binding, old, width) = {
             let mut guard = self.locked();
             let inner = &mut *guard;

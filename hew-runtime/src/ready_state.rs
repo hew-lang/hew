@@ -97,7 +97,7 @@ impl<A: AtomicByte> ReadyState<A> {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "stall-dump")]
     pub(crate) fn parked(&self) -> bool {
         self.0.load(Ordering::Acquire) == IDLE
     }

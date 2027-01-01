@@ -23,6 +23,7 @@ use std::sync::Mutex;
 use crate::actor_native::wait_graph::TaskWait;
 use crate::coro_state::HewCoroState;
 use crate::runtime_sync::{InlineCondvar, InlineMutex};
+use crate::task_scope::checked::count_active;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::util::MutexExt;
 use crate::wake::HewWaker;
@@ -122,7 +123,7 @@ impl WaitSignal {
         let deliver = {
             let mut state = self.state.lock();
             if let Some(task) = &state.task {
-                task.set_stackful_wait(false);
+                count_active(task, true);
             }
             match std::mem::replace(&mut state.signal, Signal::Woken) {
                 Signal::Armed(deliver) => Some(deliver),
@@ -199,7 +200,7 @@ impl WaitSignal {
     /// lock. Only a wait that parks or blocks pays for this.
     fn task_waits(state: &mut State) {
         if let Some(task) = crate::actor_native::wait_graph::polled_task() {
-            task.set_stackful_wait(true);
+            count_active(&task, false);
             state.task = Some(task);
         }
     }
@@ -208,7 +209,7 @@ impl WaitSignal {
     /// its record for the caller to release outside the lock.
     fn task_runs(state: &mut State) -> Option<Arc<TaskWait>> {
         let task = state.task.take()?;
-        task.set_stackful_wait(false);
+        count_active(&task, true);
         Some(task)
     }
 

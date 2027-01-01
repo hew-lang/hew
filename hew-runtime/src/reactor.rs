@@ -1001,19 +1001,6 @@ pub(crate) fn stdin_slot() -> Arc<Slot> {
     Arc::clone(STDIN_SLOT.get_or_init(|| Arc::new(new_slot(STDIN_HANDLE, IoObject::Stdin))))
 }
 
-/// The forked tasks whose only move is input to a read of standard input.
-pub(crate) fn tasks_waiting_for_stdin() -> Vec<crate::program_end::observer::Owner> {
-    let queued: Vec<_> = STDIN_SLOT.get().map_or_else(Vec::new, |slot| {
-        let state = slot.state.lock();
-        state.readers.queue.iter().cloned().collect()
-    });
-    // A task dropped here may take the slot's lock, so it is released first.
-    queued
-        .iter()
-        .filter_map(|operation| crate::async_io::net::parked_stdin_task(operation))
-        .collect()
-}
-
 /// Hand new standard input to its waiter. The Windows reader thread is the
 /// readiness source for its slot; on every platform, `hew_stdin_unread` is
 /// too, waking a reader that found the buffer empty before the input returned.

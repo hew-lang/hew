@@ -1,0 +1,37 @@
+// A program with a background actor looks for its work actor by actor, and its\n// workers never rest. So the end of the task itself has to end the program.
+fn work(pause: duration) {
+    sleep(pause);
+    println("task done");
+}
+
+gen fn source(pause: duration) -> i64 {
+    scope {
+        fork work(pause);
+        yield 1;
+        yield 2;
+    }
+}
+
+actor Holder {
+    let values: Generator<i64, ()>;
+    init(pause: duration) {
+        values = source(pause);
+    }
+    receive fn first() -> i64 {
+        values.next().expect("a value")
+    }
+}
+
+#[background]
+actor Spinner {
+    receive fn spin() {
+        let _ = mailbox(self).spin();
+    }
+}
+
+fn main() {
+    let spinner = spawn Spinner;
+    let _ = mailbox(spinner).spin();
+    let holder = spawn Holder { pause: 50ms };
+    println(holder.first().expect("first"));
+}

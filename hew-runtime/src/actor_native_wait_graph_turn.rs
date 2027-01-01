@@ -30,9 +30,10 @@ pub struct TaskWait {
     index: AtomicUsize,
     /// Resumes the task, for a report that must reach its wait.
     pub(crate) root: OnceLock<TaskRoot>,
-    /// Whether the task is parked or blocked on an ordinary-function wait.
-    /// Only the signal that holds the task's record sets or clears it.
-    stackful: AtomicBool,
+    /// Whether the task is queued or runs. Its executor clears it when a poll
+    /// returns, and the signal of an ordinary-function wait while the task is
+    /// parked or blocked there.
+    active: AtomicBool,
 }
 
 /// The live tasks of one actor's turn.
@@ -125,14 +126,15 @@ impl TurnTasks {
 }
 
 impl TaskWait {
-    /// Count the task as waiting in an ordinary function, or as running.
-    pub(crate) fn set_stackful_wait(&self, waiting: bool) {
-        self.stackful.store(waiting, Ordering::Release);
+    /// Mark the task active or waiting. Returns whether that changed it.
+    pub(crate) fn set_active(&self, active: bool) -> bool {
+        self.active.swap(active, Ordering::AcqRel) != active
     }
 
-    /// Whether the task is parked or blocked in an ordinary function.
-    pub(crate) fn stackful_waiting(&self) -> bool {
-        self.stackful.load(Ordering::Acquire)
+    #[cfg(test)]
+    #[allow(dead_code, reason = "only the Loom models read it")]
+    pub(crate) fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
     }
 
     /// Join `turn` as a running task.
@@ -259,10 +261,7 @@ impl ActorTurn {
     /// Unlike the stuck-turn walk, this reads each wait on its own: some of
     /// them may end meanwhile.
     pub(crate) fn waiting_for(&self) -> Vec<ActorIncarnation> {
-        let tasks = self
-            .tasks()
-            .map(|tasks| lock(&tasks.members).tasks.clone())
-            .unwrap_or_default();
+        let tasks = self.live_tasks();
         let slots = [&self.stream_release, &self.handler]
             .into_iter()
             .chain(tasks.iter().map(|task| &task.slot));
@@ -291,6 +290,14 @@ impl ActorTurn {
         // SAFETY: a published pointer holds this turn's own reference until
         // the turn is dropped.
         unsafe { self.tasks.load(Ordering::Acquire).as_ref() }
+    }
+
+    /// The live tasks of this actor. They outlive the turn that started them
+    /// inside a generator the actor holds.
+    pub(crate) fn live_tasks(&self) -> Vec<Arc<TaskWait>> {
+        self.tasks()
+            .map(|tasks| lock(&tasks.members).tasks.clone())
+            .unwrap_or_default()
     }
 
     /// Pin the task set while a new member joins this turn.

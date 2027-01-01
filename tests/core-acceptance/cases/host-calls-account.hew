@@ -20,10 +20,21 @@ actor Limited {
     receive fn abandoned_read() -> bool {
         let fifo = f"{os.temp_dir()}/hew-host-calls-{os.pid()}";
         process.run(f"mkfifo {fifo}").expect("create fifo");
-        let late = scope within 20ms {
-            fs.read(fifo).is_ok()
-        } handle failure { false };
+        // The holder's open returns once a read has the fifo open, and then
+        // keeps that read waiting. A busy machine may not start the read before
+        // the deadline passes, so try again until one was left behind.
+        let opened = f"{fifo}.opened";
+        let holder = process.start(process.command("sh", ["-c", f"exec 3>{fifo}; : >{opened}; exec sleep 60"])).expect("holder");
+        var late = false;
+        while !late && !fs.exists(opened) {
+            late = scope within 20ms {
+                fs.read(fifo).is_ok()
+            } handle failure { false };
+        }
         fs.write(fifo, "late contents").expect("release the reader");
+        holder.kill().expect("stop the holder");
+        let _ = holder.wait().expect("reap the holder");
+        fs.delete(opened).expect("remove marker");
         fs.delete(fifo).expect("remove fifo");
         late
     }

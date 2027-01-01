@@ -680,24 +680,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     ) -> CodegenResult<(IntValue<'ctx>, IntValue<'ctx>, IntValue<'ctx>)> {
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let word = self.ctx.ptr_sized_int_type(self.target_data, None);
-        let wait_frame = if can_wait {
-            Some(self.frame.as_ref().ok_or_else(|| {
-                CodegenError::FailClosed(
-                    "waiting submission requires a resumable invocation".into(),
-                )
-            })?)
+        let frame = self.frame.as_ref().ok_or_else(|| {
+            CodegenError::FailClosed("actor submission requires a resumable invocation".into())
+        })?;
+        let state = frame.state;
+        let wait_slot = if can_wait {
+            frame.shared_actor_call_storage(self.ctx)?
         } else {
-            None
-        };
-        let state = self
-            .frame
-            .as_ref()
-            .map(|frame| frame.state)
-            .or_else(|| self.stack_wait.get())
-            .unwrap_or_else(|| ptr.const_null());
-        let wait_slot = match wait_frame {
-            Some(frame) => frame.shared_actor_call_storage(self.ctx)?,
-            None => ptr.const_null(),
+            ptr.const_null()
         };
         let quota_status =
             self.body_storage(self.ctx.i32_type().into(), "submission.seal.status")?;
@@ -842,7 +832,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         }
         self.builder.position_at_end(live);
         self.clear_owned(source)?;
-        let final_status = if let Some(frame) = wait_frame {
+        let final_status = if can_wait {
             let wait = self.ctx.append_basic_block(self.value, "submission.wait");
             let ready = self.ctx.append_basic_block(self.value, "submission.ready");
             let must_wait = self

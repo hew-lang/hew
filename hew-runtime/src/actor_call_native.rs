@@ -987,8 +987,8 @@ unsafe fn actor_call_resume_into(
 /// # Safety
 /// `payload_or_src` points to `size` initialized wrapper bytes (inline stack
 /// storage when `inline_src` is true, or a `hew_actor_payload_try_alloc` block
-/// otherwise, which this entry frees on pre-seal failure). `state` is null or
-/// the caller's live invocation; `metadata` is null or its live snapshot. If
+/// otherwise, which this entry frees on pre-seal failure). `state` is the
+/// caller's live invocation; `metadata` is null or its live snapshot. If
 /// `wait_slot` is non-null, it satisfies [`hew_actor_call_init_in_place`]. All
 /// out-pointers are writable and non-overlapping.
 #[no_mangle]
@@ -1032,36 +1032,29 @@ pub unsafe extern "C" fn hew_actor_submit_direct(
             unsafe { crate::mem::buf_free(payload_or_src) }; // ALLOCATOR-PAIRING: GlobalAlloc
         }
     };
-    let state = if state.is_null() {
-        crate::turn_poll::published_invocation().cast_const()
-    } else {
-        state
+    // SAFETY: every function with a `Submit` is resumable and passes its live
+    // invocation state.
+    let Some(state_ref) = (unsafe { state.as_ref() }) else {
+        std::process::abort();
     };
-    if !immediate && !state.is_null() {
-        // SAFETY: a non-null invocation state stays live throughout this call.
+    if !immediate {
+        // SAFETY: `state` is the live caller invocation.
         if unsafe { crate::coro_state::hew_coro_state_is_cancelled(state) } != 0 {
             free_shallow();
             return -1;
         }
     }
-    let deadline = if state.is_null() {
-        crate::request_deadline::RequestDeadline::default()
-    } else {
-        // SAFETY: `state` is the live caller invocation.
-        let raw = unsafe { crate::coro_state::hew_coro_state_request_deadline(state) };
-        crate::request_deadline::RequestDeadline::from_raw(raw)
-    };
-    // SAFETY: `state` is live if non-null.
-    let caller_stamp = match unsafe { state.as_ref() } {
-        Some(state) => {
-            let id = state.execution().actor_turn.actor_id();
-            if id == 0 {
-                crate::actor_caller::HewCallerStamp::default()
-            } else {
-                crate::actor_caller::HewCallerStamp::actor(id)
-            }
+    // SAFETY: `state` is the live caller invocation.
+    let deadline = crate::request_deadline::RequestDeadline::from_raw(unsafe {
+        crate::coro_state::hew_coro_state_request_deadline(state)
+    });
+    let caller_stamp = {
+        let id = state_ref.execution().actor_turn.actor_id();
+        if id == 0 {
+            crate::actor_caller::HewCallerStamp::default()
+        } else {
+            crate::actor_caller::HewCallerStamp::actor(id)
         }
-        None => crate::actor_caller::local_sender(),
     };
     if crate::platform::host_io::is_imported_actor(token) {
         if wait_slot.is_null() {
@@ -1129,8 +1122,8 @@ pub unsafe extern "C" fn hew_actor_submit_direct(
         free_shallow();
         // Match `route_call_expiry`: a scope deadline that also cancelled the
         // caller reports cancellation rather than a call timeout.
-        if !immediate && !state.is_null() {
-            // SAFETY: `state` is live if non-null.
+        if !immediate {
+            // SAFETY: `state` is the live caller invocation.
             if unsafe { crate::coro_state::hew_coro_state_is_cancelled(state) } != 0 {
                 return -1;
             }
@@ -1559,6 +1552,8 @@ mod tests {
             let mut refused = false;
             let mut discarded = false;
             if immediate {
+                let state =
+                    crate::coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
                 let code = hew_actor_submit_direct(
                     actor.local_pid_id,
                     1,
@@ -1566,7 +1561,7 @@ mod tests {
                     size_of_val(&source),
                     drop_counted,
                     true,
-                    ptr::null(),
+                    state,
                     ptr::null(),
                     kind.submission_tag(true),
                     None,
@@ -1578,6 +1573,7 @@ mod tests {
                     &raw mut discarded,
                     &raw mut status,
                 );
+                crate::coro_state::hew_coro_state_free(state);
                 assert_eq!(status, 0);
                 assert_eq!(code, AskError::Backpressure as i32);
                 assert!(refused);
@@ -1657,6 +1653,8 @@ mod tests {
             actor.mailbox = mb.cast();
             let actor = crate::test_actor::TrackedTestActor::install(actor);
 
+            let live_state =
+                crate::coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
             let drops = Arc::new(AtomicUsize::new(0));
             let mut p1 = Arc::into_raw(drops.clone());
             let mut p2 = Arc::into_raw(drops.clone());
@@ -1669,7 +1667,7 @@ mod tests {
                     size_of_val(&p1),
                     drop_counted,
                     true,
-                    ptr::null(),
+                    live_state,
                     ptr::null(),
                     RequestKind::SendDeclared.submission_tag(false),
                     None,
@@ -1694,7 +1692,7 @@ mod tests {
                     size_of_val(&p2),
                     drop_counted,
                     true,
-                    ptr::null(),
+                    live_state,
                     ptr::null(),
                     RequestKind::SendDeclared.submission_tag(false),
                     None,
@@ -1738,7 +1736,7 @@ mod tests {
                     size_of_val(&p1),
                     drop_counted,
                     true,
-                    ptr::null(),
+                    live_state,
                     ptr::null(),
                     RequestKind::SendReject.submission_tag(false),
                     None,
@@ -1760,7 +1758,7 @@ mod tests {
                     size_of_val(&p2),
                     drop_counted,
                     true,
-                    ptr::null(),
+                    live_state,
                     ptr::null(),
                     RequestKind::SendReject.submission_tag(false),
                     None,
@@ -1774,6 +1772,7 @@ mod tests {
                 ),
                 AskError::MailboxFull as i32
             );
+            crate::coro_state::hew_coro_state_free(live_state);
             assert!(refused && !discarded && quota == 0);
             assert_eq!(drops.load(Ordering::SeqCst), 0);
             drop_counted((&raw mut p2).cast());

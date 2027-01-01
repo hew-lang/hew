@@ -1,0 +1,35 @@
+// A replacement waits for the shutdown in its `init`. The program announces it,
+// which cancels that `init` and leaves the crash unrecovered
+// (HEW-SPEC-2026 §5.10.3).
+import std.os;
+
+actor Count {
+    var starts: i64 = 0;
+    receive fn next() -> i64 {
+        starts += 1;
+        starts
+    }
+}
+
+actor Worker {
+    init(count: Count) {
+        let start = count.next().expect("count");
+        println(f"start {start}");
+        if start > 1 {
+            os.wait_for_shutdown();
+        }
+    }
+
+    receive fn crash() {
+        panic("worker");
+    }
+}
+
+supervisor Tree(count: Count) {
+    child worker: Worker { count: count };
+}
+
+fn main() {
+    let tree = spawn Tree { count: spawn Count };
+    let _ = mailbox(tree.worker).crash();
+}

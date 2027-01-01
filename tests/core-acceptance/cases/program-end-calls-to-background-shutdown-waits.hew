@@ -1,0 +1,30 @@
+// An actor's call reaches, through another actor, a `#[background]` actor that
+// waits for the shutdown. Nothing else can move the program, so it announces
+// the shutdown itself and the caller gets its answer.
+import std.os;
+
+#[background]
+actor Watch {
+    receive fn closing() -> i64 {
+        os.wait_for_shutdown();
+        7
+    }
+}
+
+#[background]
+actor Relay {
+    receive fn ask(watch: Watch) -> i64 {
+        watch.closing().expect("watch")
+    }
+}
+
+actor Caller {
+    receive fn go(relay: Relay, watch: Watch) {
+        println(f"{relay.ask(watch):?}");
+    }
+}
+
+fn main() {
+    let caller = spawn Caller;
+    let _ = mailbox(caller).go(spawn Relay, spawn Watch);
+}

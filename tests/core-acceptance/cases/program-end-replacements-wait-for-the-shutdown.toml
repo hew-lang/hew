@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-replacements-wait-for-the-shutdown"
+intent = "A replacement whose init waits for the shutdown does not hold the program and is no stall."
+source = "cases/program-end-replacements-wait-for-the-shutdown.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "start 1\nstart 2\n"
+exit = 1
+reports = ""

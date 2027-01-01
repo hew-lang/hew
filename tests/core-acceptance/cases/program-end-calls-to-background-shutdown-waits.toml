@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-calls-to-background-shutdown-waits"
+intent = "A call that reaches a background actor waiting for the shutdown gets its answer when nothing else can move the program."
+source = "cases/program-end-calls-to-background-shutdown-waits.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "Ok(7)\n"
+exit = 0
+reports = ""

@@ -86,3 +86,26 @@ fn test_capture_free_generator_still_works() {
     }
     assert(total == 6);
 }
+
+fn plus_one(n: i64) -> i64 {
+    n + 1
+}
+
+// The written yield type is a view of each function: a named one, and
+// closures with and without captures.
+gen fn functions(k: i64) -> fn(i64) -> i64 {
+    yield plus_one;
+    yield |n| n * 2;
+    yield |n| n * k;
+}
+
+// A deterministic test can't call a function that a generator hands it.
+#[real_time]
+#[test]
+fn test_gen_fn_yields_functions() {
+    var results: Vec<i64> = [];
+    for f in functions(3) {
+        results.push(f(10));
+    }
+    assert(results == [11, 20, 30]);
+}

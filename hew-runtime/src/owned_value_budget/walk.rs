@@ -155,6 +155,17 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// Callers report a refusal to take on a value as the actor's heap limit. An
+/// undescribed graph is instead a fault in the compiler's descriptors or the
+/// runtime's account, so a debug runtime stops where it finds one.
+fn refused(status: i32) -> i32 {
+    debug_assert_ne!(
+        status, UNDESCRIBED,
+        "an actor's account does not match the value it holds"
+    );
+    status
+}
+
 unsafe extern "C" fn leaf_edges(
     context: *mut c_void,
     identity: *const c_void,
@@ -221,7 +232,7 @@ impl ValueOwner {
         let status = unsafe { walk.value(layout, slot) };
         if status != 0 {
             walk.rollback();
-            return Err(status);
+            return Err(refused(status));
         }
         Ok(Acquisition {
             owner: self.clone(),
@@ -350,7 +361,7 @@ impl ValueOwner {
         let bytes = (walk.ledger.live - before).checked_add(walk.fresh);
         walk.rollback();
         if status != 0 {
-            return Err(status);
+            return Err(refused(status));
         }
         let bytes = bytes.ok_or(HEAP_EXCEEDED)?;
         self.check(&ledger, bytes).map_err(|_| HEAP_EXCEEDED)?;
@@ -413,7 +424,7 @@ impl StorageReservation {
         if status != 0 || walk.ledger.live - before > most {
             walk.rollback();
             ledger.reserved += self.bytes;
-            return Err(if status == 0 { UNDESCRIBED } else { status });
+            return Err(refused(if status == 0 { UNDESCRIBED } else { status }));
         }
         self.committed = true;
         Ok(())
@@ -510,6 +521,17 @@ mod tests {
                 .unwrap();
             assert_eq!(other.live_bytes(), 0);
         }
+    }
+
+    /// Storage without an identity can't be counted, whatever the limit.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "account does not match the value")]
+    fn a_debug_runtime_stops_at_a_value_it_cannot_account_for() {
+        let nodes = [0_usize, 0];
+        // SAFETY: the test's descriptor never dereferences its backing IDs.
+        let _ =
+            unsafe { ValueOwner::new(None).acquire_value(&layout(), (&raw const nodes).cast()) };
     }
 
     #[test]

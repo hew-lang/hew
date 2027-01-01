@@ -736,15 +736,7 @@ impl Forest {
     /// End a replacement that no role waits for any more. Its `init` has
     /// returned, so only a terminate or the cut leaves out its stop hook.
     fn discard(&mut self, node: NodeId, occupant: Occupant) {
-        let terminated = self.cut
-            || self
-                .upward(node)
-                .any(|at| self.nodes.get(&at).is_some_and(|state| state.terminated));
-        let request = if terminated {
-            Request::Terminate
-        } else {
-            Request::Stop
-        };
+        let request = self.end_of_late_child(node);
         match occupant {
             Occupant::Actor(actor) => {
                 self.commands.push(Command::DiscardActor { actor, request });

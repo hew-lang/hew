@@ -386,7 +386,11 @@ impl HewMemberStart {
             }
             roster.declarations[self.declaration].spec.stop_ns
         };
-        child_stop::stop_detached(&pin, bound);
+        let request = sup
+            .book
+            .tree
+            .read(|forest| forest.end_of_late_child(sup.book.node));
+        child_stop::end_detached(&pin, request, bound);
     }
 
     fn poll(

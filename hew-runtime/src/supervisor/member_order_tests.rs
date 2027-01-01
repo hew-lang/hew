@@ -695,6 +695,8 @@ fn a_member_init_starts_a_member_of_its_own_set() {
 enum ParkedEnd {
     /// The supervisor is stopped.
     Stop,
+    /// The supervisor is terminated.
+    Terminate,
     /// The caller waiting for the start is cancelled.
     Cancel,
 }
@@ -703,9 +705,9 @@ enum ParkedEnd {
 /// that still waits on a sibling's stop. Its start no longer has a member
 /// cancellation registered, so a stop reaches it only through the
 /// supervisor's start wake, and its reservation holds the teardown until it
-/// answers. Either end answers the start, stops the built member through
-/// its own stop, which releases its state once, and lets the teardown
-/// finish.
+/// answers. Each end answers the start, ends the built member through its own
+/// stop or, for a terminate, without it, which releases its state once, and
+/// lets the teardown finish.
 fn a_start_parked_behind_a_group_restart(end: ParkedEnd) {
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
@@ -744,8 +746,12 @@ fn a_start_parked_behind_a_group_restart(end: ParkedEnd) {
 
     let outcome = std::thread::scope(|scope| {
         let answered = match end {
-            ParkedEnd::Stop => {
-                teardown::request_supervisor_shutdown(tree.sup);
+            ParkedEnd::Stop | ParkedEnd::Terminate => {
+                if end == ParkedEnd::Terminate {
+                    hew_supervisor_terminate_native(tree.owner);
+                } else {
+                    teardown::request_supervisor_shutdown(tree.sup);
+                }
                 scope.spawn(|| {
                     parked.finish();
                     parked
@@ -769,7 +775,7 @@ fn a_start_parked_behind_a_group_restart(end: ParkedEnd) {
         outcome
     });
     let expected = match end {
-        ParkedEnd::Stop => 5,
+        ParkedEnd::Stop | ParkedEnd::Terminate => 5,
         ParkedEnd::Cancel => 4,
     };
     assert_eq!(outcome, expected, "{end:?}");
@@ -777,8 +783,12 @@ fn a_start_parked_behind_a_group_restart(end: ParkedEnd) {
     spin_until("the built member ends", || !is_live(built_member));
     assert_eq!(
         completion.cause(),
-        Some(crate::actor_native::EndCause::Stop),
-        "{end:?}: the built member ran its own stop"
+        Some(if end == ParkedEnd::Terminate {
+            crate::actor_native::EndCause::Terminate
+        } else {
+            crate::actor_native::EndCause::Stop
+        }),
+        "{end:?}: how the built member ended"
     );
     local_handles::hew_actor_handle_release(sibling_token);
     tree.stop();
@@ -794,6 +804,11 @@ fn a_start_parked_behind_a_group_restart(end: ParkedEnd) {
 #[test]
 fn a_stop_answers_a_start_parked_behind_a_group_restart() {
     a_start_parked_behind_a_group_restart(ParkedEnd::Stop);
+}
+
+#[test]
+fn a_terminate_answers_a_start_parked_behind_a_group_restart() {
+    a_start_parked_behind_a_group_restart(ParkedEnd::Terminate);
 }
 
 #[test]

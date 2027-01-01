@@ -1,0 +1,34 @@
+[[case]]
+id = "observe-from-every-place"
+intent = "link, monitor, unlink and MonitorRef.close act for the actor whose code calls them: in init, every lifecycle hook, a handler, a forked task, a select arm and a generator, whether main or another actor spawned it."
+source = "cases/observe-from-every-place.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo,seed=0"
+
+[case.expected]
+stdout = """
+main init: 1 down, 1 exit
+actor init: 1 down, 1 exit
+main start: 1 down, 1 exit
+actor start: 1 down, 1 exit
+main handler: 1 down, 1 exit
+actor handler: 1 down, 1 exit
+main task: 1 down, 1 exit
+actor task: 1 down, 1 exit
+main select: 1 down, 1 exit
+actor select: 1 down, 1 exit
+main generator: 1 down, 1 exit
+actor generator: 1 down, 1 exit
+main down: 1 down, 1 exit
+actor down: 1 down, 1 exit
+main link: 1 down, 1 exit
+actor link: 1 down, 1 exit
+spawner: 0 down, 8 exit
+stop hook: observed
+stop: dropped answers true
+crash hook: observed
+crash: dropped answers true
+"""
+exit = 1

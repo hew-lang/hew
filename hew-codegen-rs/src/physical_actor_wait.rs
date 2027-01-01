@@ -14,17 +14,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             CodegenError::FailClosed("actor observation requires a resumable invocation".into())
         })?;
         let ptr = self.ctx.ptr_type(AddressSpace::default());
-        let wake = get_or_declare_external(
-            self.llvm,
-            "hew_coro_state_waker",
-            ptr.fn_type(&[ptr.into()], false),
-        )?;
-        let waker = call_value(
-            &self.builder,
-            wake,
-            &[frame.state.into()],
-            "observation.waker",
-        )?;
         let new = get_or_declare_external_widened(
             self.llvm,
             "hew_native_actor_observe_new",
@@ -44,7 +33,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &[
                 target.into(),
                 self.ctx.i8_type().const_int(kind, false).into(),
-                waker.into(),
+                frame.state.into(),
             ],
             "observation.operation",
         )?

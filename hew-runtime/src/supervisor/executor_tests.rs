@@ -157,7 +157,93 @@ fn the_program_end_cancels_a_running_init_and_discards_what_it_returns() {
 
 #[test]
 fn the_end_of_restarts_cancels_a_running_init_and_discards_what_it_returns() {
-    a_running_init_is_cancelled(tree::cut_restarts);
+    a_running_init_is_cancelled(|| tree::cut_restarts().carry_out());
+}
+
+/// Notes whether `main` was cancelled each time a wait for a role is woken.
+struct Looks {
+    token: usize,
+    cancelled: Mutex<Vec<bool>>,
+    main: crate::wake::OwnedWaker,
+}
+
+impl crate::wake::WakeTarget for Looks {
+    fn owned_waker(&self) -> &crate::wake::OwnedWaker {
+        &self.main
+    }
+
+    fn wake(&self) {
+        let token = self.token as *mut crate::cancel_token::HewCancellationToken;
+        // SAFETY: the test keeps the token until nothing wakes this.
+        let requested = unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) };
+        self.cancelled.lock_or_recover().push(requested != 0);
+        self.main.wake();
+    }
+}
+
+/// `main` waits for a role that a restart delay brings back, and `end` ends the
+/// program. The restart is given up, so the role is gone, but `main` hears of
+/// its own cancellation first: it does not run on as if its wait were over.
+fn main_is_cancelled_before_its_role_is_gone(end: fn()) {
+    const HOUR_NS: i64 = 3_600_000_000_000;
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(1);
+    crate::exit_status::reset_process_exit_status();
+    // SAFETY: the test owns the tree, the token and the root until they end.
+    unsafe {
+        let delayed = HewNativeChildSpec {
+            backoff_initial_ns: HOUR_NS,
+            backoff_maximum_ns: HOUR_NS,
+            ..role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 0, spawn_plain)
+        };
+        let sup = spawn_tree(STRATEGY_ONE_FOR_ONE, 5, &[delayed]);
+        let finished = Arc::clone(&(*sup).completion);
+        actor::hew_actor_trap((*sup).roster.lock_or_recover().children[0], 1);
+        let book = &(*sup).book;
+        wait_until(|| book.tree.has_armed());
+        let token = crate::cancel_token::hew_cancel_token_new_child(ptr::null_mut());
+        let (readiness, waker) = crate::wake::blocking::Readiness::new();
+        let main = crate::program_end::MainRoot::enter(token, &readiness).expect("main");
+        let looks = Arc::new(Looks {
+            token: token as usize,
+            cancelled: Mutex::default(),
+            main: waker,
+        });
+        book.tree.register(&looks);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                crate::program_end::tests::await_main_parked();
+                end();
+            });
+            main.park(&readiness);
+        });
+        let seen = looks.cancelled.lock_or_recover().clone();
+        assert!(!seen.is_empty(), "the end of the restart is told");
+        assert!(seen.iter().all(|cancelled| *cancelled), "{seen:?}");
+        main.finish(true);
+        hew_supervisor_stop(sup);
+        wait_until(|| finished.is_finished());
+        crate::cancel_token::hew_cancel_token_release(token);
+    }
+    tree::resume_restarts();
+    crate::program_end::finish_root();
+    crate::program_end::reset();
+    crate::exit_status::reset_process_exit_status();
+}
+
+#[test]
+fn a_stall_cancels_main_before_the_role_it_waits_for_is_gone() {
+    main_is_cancelled_before_its_role_is_gone(|| {
+        let _ = crate::program_end::recover_stall(|| true);
+    });
+}
+
+#[test]
+fn a_deadline_cancels_main_before_the_role_it_waits_for_is_gone() {
+    main_is_cancelled_before_its_role_is_gone(|| {
+        crate::program_end::tests::claim_for_test();
+        crate::program_end::run_cut();
+    });
 }
 
 /// The first incarnation starts; every later `init` faults.

@@ -9508,7 +9508,9 @@ Five rules make every answer independent of scheduling:
    - `Returning` with no delay to wait out (a crash not yet ruled on, a crash
      hook yet to answer, a group restart): the request is held and applied to
      the incarnation the return installs, which runs its `#[on(start)]` and
-     then its stop. A later `terminate` escalates a held stop.
+     then its stop. A later `terminate` escalates a held stop. If the return
+     turns into one through a restart delay instead, because a replacement
+     faults in `init`, the held request settles then as the next case says.
    - `Returning` through a restart delay (a backoff):
      the request settles at once. A transient or temporary role becomes
      `Gone`, its armed restart is cancelled and the crash that armed it is

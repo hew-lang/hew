@@ -50,6 +50,28 @@ jobs:
     name: Runtime contracts
     uses: ./.github/workflows/runtime-proofs.yml
 
+  supervision:
+    name: Supervision in random orderings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ubuntu-dns
+      - uses: ./.github/actions/setup-rust-build
+        with:
+          cache-shared-key: supervision-walks
+      - name: Take three million walks through larger trees, new ones every night
+        env:
+          NIGHT: ${{ github.run_number }}
+        run: |
+          HEW_SUPERVISION_WALKS="$((NIGHT * 3000000))..$((NIGHT * 3000000 + 3000000))" \
+            cargo test -p hew-runtime --lib random_orderings_of_larger_trees
+
   llvm:
     name: Generated LLVM frame cleanup
     runs-on: ubuntu-24.04

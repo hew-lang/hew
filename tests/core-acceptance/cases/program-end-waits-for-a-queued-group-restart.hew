@@ -4,10 +4,23 @@
 
 actor Count {
     var n: i64 = 0;
+    var main_done: bool = false;
 
     receive fn next() -> i64 {
         n += 1;
         n
+    }
+
+    receive fn seen() -> i64 {
+        n
+    }
+
+    receive fn finish() {
+        main_done = true;
+    }
+
+    receive fn finished() -> bool {
+        main_done
     }
 }
 
@@ -26,7 +39,10 @@ actor Worker {
 actor Last {
     init(count: Count) {
         if count.next().expect("the count answers") == 2 {
-            sleep(200ms);
+            while !count.finished().expect("the count answers") {
+                sleep(1ms);
+            }
+            sleep(20ms);
         }
     }
 }
@@ -43,8 +59,14 @@ fn main() {
     let count = spawn Count;
     let app = spawn App { count: count };
     terminate(app.last);
-    sleep(20ms);
-    terminate(app.first);
-    sleep(20ms);
+    while count.seen().expect("the count answers") < 2 {
+        sleep(1ms);
+    }
+    let first = app.first;
+    terminate(first);
+    // The end of a `#[background]` child holds no program: only the restart it
+    // leads to does, which its supervisor owes once the child has stopped.
+    stopped(first);
     println("main is done");
+    count.finish().expect("the count answers");
 }

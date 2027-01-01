@@ -1,0 +1,147 @@
+// A generator belongs to whoever reads it now. An earlier reader's scope that
+// ran out of time doesn't cut its later reads. The scope or the turn that reads
+// it now ends its loop or its wait, whichever reader started it.
+
+import std.stream;
+
+gen fn count(label: string) -> i64 {
+    defer println(f"{label}: closed");
+    yield 1;
+    sleep(1ms);
+    yield 2;
+    yield 3;
+}
+
+gen fn spin(label: string) -> i64 {
+    defer println(f"{label}: closed");
+    yield 1;
+    var sum = 0;
+    loop {
+        sum = (sum + 1) % 1000;
+    }
+}
+
+fn nap() {
+    sleep(1h);
+}
+
+gen fn naps(label: string) -> i64 {
+    defer println(f"{label}: closed");
+    yield 1;
+    nap();
+}
+
+gen fn doubled(consume source: Generator<i64, ()>) -> i64 {
+    for value in source {
+        yield value * 2;
+    }
+}
+
+actor Timed {
+    var source: Generator<i64, ()> = count("timed");
+
+    receive fn within() -> i64 {
+        var got = 0;
+        scope within 100ms {
+            got = self.source.next() ?? 0;
+        };
+        sleep(120ms);
+        got
+    }
+
+    receive fn next() -> i64 {
+        self.source.next() ?? 0
+    }
+}
+
+actor Computes {
+    var source: Generator<i64, ()> = spin("computes");
+
+    receive fn first() -> i64 {
+        self.source.next() ?? 0
+    }
+
+    receive fn second() -> i64 {
+        terminate(self);
+        self.source.next() ?? 0
+    }
+}
+
+actor Waits {
+    var source: Generator<i64, ()> = naps("waits");
+
+    receive fn first() -> i64 {
+        self.source.next() ?? 0
+    }
+
+    receive fn second() -> i64 {
+        terminate(self);
+        self.source.next() ?? 0
+    }
+}
+
+fn show(label: string, result: Result<i64, ActorError>) {
+    match result {
+        .Ok(value) => println(f"{label}: {value}"),
+        .Err(_) => println(f"{label}: no reply"),
+    }
+}
+
+fn main() {
+    let timed = spawn Timed;
+    show("timed", timed.within());
+    show("timed", timed.next());
+    show("timed", timed.next());
+    show("timed", timed.next());
+    let computes = spawn Computes;
+    show("computes", computes.first());
+    show("computes", computes.second());
+    let waits = spawn Waits;
+    show("waits", waits.first());
+    show("waits", waits.second());
+    let source = count("main");
+    scope within 100ms {
+        println(source.next() ?? 0);
+    };
+    sleep(120ms);
+    println(source.next() ?? 0);
+    println(source.next() ?? 0);
+    let nested = doubled(count("nested"));
+    scope within 100ms {
+        println(nested.next() ?? 0);
+    };
+    sleep(120ms);
+    println(nested.next() ?? 0);
+    println(nested.next() ?? 0);
+    let items = stream.from_generator(count("stream"));
+    scope within 100ms {
+        println(items.recv() ?? 0);
+    };
+    sleep(120ms);
+    loop {
+        match items.try_recv() {
+            .Some(value) => {
+                println(value);
+                break;
+            }
+            .None => sleep(1ms),
+        }
+    }
+    println(items.recv() ?? 0);
+    let loops = spin("loops");
+    println(loops.next() ?? 0);
+    scope within 50ms {
+        let _ = loops.next();
+    } handle _ {
+        println("loops: out of time");
+    };
+    println(loops.next() ?? 0);
+    let cut = naps("cut");
+    println(cut.next() ?? 0);
+    scope within 50ms {
+        let _ = cut.next();
+    } handle _ {
+        println("cut: out of time");
+    };
+    println(cut.next() ?? 0);
+}

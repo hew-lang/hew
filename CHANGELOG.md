@@ -59,6 +59,34 @@
 
 ### Fixed
 
+- A generator that waits at a `yield` follows the cancellation of whoever reads
+  it next. One first read inside a `scope within` failed with a deadline fault
+  at every read after that scope's time had run out, also outside the scope.
+  `terminate` also couldn't end an actor whose turn computed in a generator that
+  an earlier turn had started. A generator that yields in a `scope` of its own,
+  or that forks, still belongs to the reader that started it, and a `select` or
+  `try_recv` doesn't change its reader either.
+- A program that handles a generator's fault and reads the generator again gets
+  that fault again, as from a failed pipe. The read ended its program, handler
+  or task without a message, with exit status 0 for a program, or crashed. If
+  the reader's own cancellation or time limit ended the body, the generator is
+  finished and the next read finds no item.
+- A `try_recv` on a generator that waits for an actor no longer leaves that wait
+  registered as the caller's, which could report a wait cycle that did not
+  exist. A read that does wait for a moved generator now finds a real cycle.
+- Moving a generator to an actor after its body has finished an `await` no longer
+  uses freed memory.
+- `try_recv` of a string or bytes item from a generator no longer aborts the
+  process in an actor with `#[max_heap]`.
+- In the browser VM, a generator runs only while something reads it, and
+  `try_recv` returns an item that is ready at once. A generator that waited ran
+  on without a reader, `try_recv` found nothing, and a handled fault of a
+  generator could still end the program with exit status 1.
+- A read that a time limit or cancellation ended just after the generator had
+  published its item no longer crashes the program at the next read.
+- Dropping a generator that waits in a `scope within` whose time has run out now
+  cancels the rest of its body. The drop waited until the body had finished, and
+  in the browser VM it still does.
 - A crash of a replacement in its `init` is reported with the role it was made
   for, such as `supervised as App#3/worker`, and appears in the crash list that
   `hew observe` shows. The report named the supervisor as the failed actor.
@@ -334,13 +362,14 @@
   the restart budget is spent, a group can restart twice and bring back a child
   that was stopped, `terminate` can wait, and the exit status can be 1 instead
   of 0. Check such a program with `hew run`.
-- A generator stays tied to the cancellation of whoever read it first. If the
-  first read is inside `scope within 10ms { ... }` and that time later runs
-  out, the next read outside the scope fails with a Deadline fault: in an
-  actor it crashes the handler, in `main` it ends the program. Read the
-  generator once outside the scope before using it inside. When an actor
-  keeps a generator between messages and the generator computes without
-  yielding, `terminate` can't end it, so the program never ends.
+- A generator that yields inside a `scope` of its own, or that forks, stays tied
+  to the cancellation of whoever read it first. If the first read is inside
+  `scope within 10ms { ... }` and that time later runs out, the next read
+  outside the scope fails. Read such a generator once outside the scope before
+  using it inside.
+- `try_recv` on a generator that is still computing can return no item when
+  other work is waiting, and a time limit around that call may not stop the
+  generator. Use `recv` to wait for the item.
 - A bounded actor (`#[max_heap]`) attached to a TLS or WebSocket connection
   with `attach` traps with `HeapExceeded` if the peer sends faster than its
   handler drains the messages. For a peer you do not trust, read with

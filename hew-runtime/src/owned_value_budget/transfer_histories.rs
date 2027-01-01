@@ -1630,11 +1630,11 @@ fn a_commit_whose_source_lacks_the_value_changes_nothing() {
 }
 
 /// The identity a receiver supplies names the running task scope, even one
-/// that names none, else the running actor.
+/// that names none, else the running actor, else none.
 #[test]
 fn a_receiver_supplies_the_identity_of_its_running_scope_or_actor() {
     let actors = Actors::install();
-    let current = || current_binding().map(Identity::from);
+    let current = || Identity::from(current_binding());
     let run = |task_scope| {
         TestExecutionContext::install(HewExecutionContext {
             actor: actors.owner.0.ptr(),
@@ -1642,11 +1642,15 @@ fn a_receiver_supplies_the_identity_of_its_running_scope_or_actor() {
             ..HewExecutionContext::default()
         })
     };
-    assert_eq!(current(), None);
+    let none = Identity {
+        turn: ActorIncarnation::NONE,
+        rc: None,
+    };
+    assert_eq!(current(), none);
     let owner = actors.owner.identity();
     let scope = {
         let _running = run(core::ptr::null_mut());
-        assert_eq!(current(), Some(owner));
+        assert_eq!(current(), owner);
         // SAFETY: a scope without a parent.
         unsafe { hew_checked_scope_new(core::ptr::null_mut()) }
     };
@@ -1657,14 +1661,10 @@ fn a_receiver_supplies_the_identity_of_its_running_scope_or_actor() {
         ((*scope).actor_turn, (*scope).rc_owner) = (binding.actor_turn, binding.rc_owner);
     }
     let running = run(scope);
-    assert_eq!(current(), Some(actors.bound.identity()));
+    assert_eq!(current(), actors.bound.identity());
     // SAFETY: as above.
     unsafe { ((*scope).actor_turn, (*scope).rc_owner) = (ActorIncarnation::NONE, None) };
-    let none = Identity {
-        turn: ActorIncarnation::NONE,
-        rc: None,
-    };
-    assert_eq!(current(), Some(none));
+    assert_eq!(current(), none);
     drop(running);
     // SAFETY: the scope has no tasks.
     unsafe { hew_checked_scope_close(scope) };

@@ -1,0 +1,30 @@
+// A finished await leaves nothing behind in the body that moves.
+import std.stream;
+
+gen fn asks() -> i64 {
+    for i in 0..3 {
+        let answer = fork {
+            sleep(1ms);
+            i
+        };
+        yield await answer;
+        yield i + 10;
+    }
+}
+
+actor Reader {
+    receive fn read(consume items: stream.Stream<i64>) -> i64 {
+        items.recv() ?? -1
+    }
+}
+
+fn main() {
+    let reader = spawn Reader;
+    var total = 0;
+    for _ in 0..100 {
+        let items = stream.from_generator(asks());
+        let first = items.recv() ?? -1;
+        total += first + (reader.read(items) handle _ { -100 });
+    }
+    println(f"total {total}");
+}

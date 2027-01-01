@@ -68,7 +68,7 @@ impl ChannelCore {
         core.locked().typed = Some(State {
             width,
             owner,
-            binding: transfer::current_binding(),
+            binding: Some(transfer::current_binding()),
             pipe_owner: crate::actor_native::wait_graph::join::root_owner(),
             frozen: None,
             prepared_children: false,
@@ -540,7 +540,7 @@ impl WatchRead {
                     pointer,
                 )
             };
-            transfer.set_destination_binding(transfer::current_binding());
+            transfer.set_destination_binding(Some(transfer::current_binding()));
             transfer.set_waker((**waker).clone());
             self.transfer = Some(transfer);
         }

@@ -1,0 +1,11 @@
+[[case]]
+id = "generator-try-recv-tasks"
+intent = "Tasks that a try_recv starts in a generator belong to the reading actor's turn, for asks back to it and for wait cycles."
+source = "cases/generator-try-recv-tasks.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "empty true\nread 42\nasked 5\nempty true\ncycle broken true\n"
+exit = 1

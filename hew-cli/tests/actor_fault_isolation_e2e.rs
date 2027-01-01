@@ -1124,3 +1124,72 @@ fn generator_driving_main_reports_an_unrecovered_fault() {
         &["unsupervised crash beside a generator drive"],
     );
 }
+
+const TRAP_WHILE_A_GENERATOR_WAITS: &str = r#"import std.stream;
+
+extern "C" {
+    fn hew_panic();
+}
+
+fn work(consume ready: Sink<i64>) -> i64 {
+    let cell = Rc.new(7);
+    ready.send(1).expect("ready");
+    sleep(200ms);
+    cell.get()
+}
+
+gen fn values(consume ready: Sink<i64>) -> i64 {
+    scope {
+        let task = fork work(ready);
+        yield 1;
+        yield await task;
+    }
+}
+
+actor Holder {
+    receive fn start(moves_on: bool, next: Holder) {
+        let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        let items = stream.from_generator(values(ready));
+        println(items.recv() ?? -1);
+        let _ = started.recv();
+        if moves_on {
+            mailbox(next).hold(items).expect("sent");
+        } else {
+            unsafe { hew_panic(); }
+            println(items.recv() ?? -1);
+        }
+    }
+
+    receive fn hold(consume items: Stream<i64>) {
+        unsafe { hew_panic(); }
+        println(items.recv() ?? -1);
+    }
+}
+
+fn main() {
+    let first = spawn Holder;
+    let second = spawn Holder;
+    first.start(MOVES_ON, second).expect("start");
+    stopped(second);
+    sleep(1s);
+    println("went on");
+}
+"#;
+
+/// The task of a generator's scope uses `Rc` values of the actor that holds the
+/// generator, which a crash frees. A trap that skips the handler's cleanup
+/// leaves the task running, so it ends the program.
+#[test]
+fn trap_while_a_held_generator_has_a_task_ends_the_program() {
+    require_codegen();
+    let dir = tempdir();
+    for moves_on in ["false", "true"] {
+        let source = TRAP_WHILE_A_GENERATOR_WAITS.replace("MOVES_ON", moves_on);
+        let binary = compile_fixture(&source, dir.path(), &format!("held-{moves_on}"));
+        let output = run_fixture(&binary);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("whose tasks may still run"), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "1\n");
+    }
+}

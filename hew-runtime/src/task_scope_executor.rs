@@ -106,7 +106,7 @@ impl TaskExecution {
                 fault: ptr::null_mut(),
                 actor_turn,
                 // SAFETY: the scope outlives every submitted child.
-                rc_owner: unsafe { (*(*task).scope).rc_owner.clone() },
+                rc_owner: unsafe { (*(*task).scope).rc_owner.allocations().cloned() },
                 // SAFETY: the lexical drain retains the incarnation account.
                 value_owner: unsafe { (*(*task).scope).value_owner.clone() },
                 request_deadline: crate::request_deadline::RequestDeadline::current(),

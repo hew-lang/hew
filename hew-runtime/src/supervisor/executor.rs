@@ -167,9 +167,9 @@ fn execute(tree: &Arc<Tree>, command: &Command) {
     #[cfg(test)]
     decided(command);
     match *command {
-        Command::EndActor { actor, request, .. } => end_actor(actor, request),
-        // It never ran, so it has nothing to stop gracefully (spec 5.3).
-        Command::DiscardActor { actor } => end_actor(actor, Request::Terminate),
+        Command::EndActor { actor, request, .. } | Command::DiscardActor { actor, request } => {
+            end_actor(actor, request);
+        }
         Command::EndNode {
             node,
             request,

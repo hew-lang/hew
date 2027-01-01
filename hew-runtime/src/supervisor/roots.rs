@@ -57,7 +57,7 @@ fn guest_supervisor_work(backoffs: bool) -> bool {
         roster
             .retiring_children
             .iter()
-            .any(|child| !child.is_finished())
+            .any(|child| !child.completion.is_finished())
             || roster.nested.iter().any(|nested| {
                 // A nested stop can free the child before the parent handles
                 // its notification. Only a pin proves the incarnation live.

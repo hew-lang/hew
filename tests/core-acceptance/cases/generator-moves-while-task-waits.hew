@@ -1,0 +1,109 @@
+// A generator can move to another actor while its tasks wait in an ordinary
+// function. Each task here waits for an hour, and ends when the receiver drops
+// the generator, so a send that waited for the task would not end in time. The
+// last task asks the actor that hands its generator over, which can't answer
+// before the generator has gone.
+import std.stream;
+
+fn hour() -> i64 {
+    sleep(1h);
+    1
+}
+
+fn twice() -> i64 {
+    hour() * 2
+}
+
+gen fn direct() -> i64 {
+    scope {
+        let task = fork hour();
+        yield 7;
+        yield 8;
+        yield await task;
+    }
+}
+
+gen fn called() -> i64 {
+    scope {
+        let task = fork {
+            twice() + 1
+        };
+        yield 7;
+        yield 8;
+        yield await task;
+    }
+}
+
+gen fn nested() -> i64 {
+    scope {
+        let task = fork {
+            scope {
+                let inner = fork twice();
+                await inner
+            }
+        };
+        yield 7;
+        yield 8;
+        yield await task;
+    }
+}
+
+actor Owner {
+    receive fn give(me: Owner) -> Stream<i64> {
+        let values = stream.from_generator(asking(me));
+        println(f"asking: {values.recv() ?? -1}");
+        sleep(1ms);
+        values
+    }
+
+    receive fn answer() -> i64 {
+        8
+    }
+}
+
+fn ask(owner: Owner) -> i64 {
+    owner.answer() handle _ { -1 }
+}
+
+gen fn asking(owner: Owner) -> i64 {
+    scope {
+        let task = fork ask(owner);
+        yield 7;
+        yield await task;
+    }
+}
+
+actor Receiver {
+    receive fn take(name: string, consume values: Stream<i64>) {
+        println(f"{name}: {values.recv() ?? -1}");
+    }
+
+    receive fn done() {}
+}
+
+actor Sender {
+    receive fn start(to: Receiver) {
+        let begun = instant.now();
+        for name in ["direct", "called", "nested"] {
+            let values = match name {
+                "direct" => stream.from_generator(direct()),
+                "called" => stream.from_generator(called()),
+                _ => stream.from_generator(nested()),
+            };
+            println(f"{name}: {values.recv() ?? -1}");
+            sleep(1ms);
+            mailbox(to).take(name, values).expect("sent");
+            to.done().expect("taken");
+        }
+        println(f"at once: {begun.elapsed() < 1h}");
+    }
+}
+
+fn main() {
+    let to = spawn Receiver;
+    let sender = spawn Sender;
+    sender.start(to).expect("start");
+    let owner = spawn Owner;
+    let values = owner.give(owner).expect("give");
+    println(f"asking: {values.recv() ?? -1}");
+}

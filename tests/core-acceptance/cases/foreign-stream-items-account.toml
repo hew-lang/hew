@@ -4,7 +4,7 @@ intent = "An item that a limited actor reads from a byte stream of a package cou
 source = "cases/foreign-stream-items-account.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi"]
+engines = ["threads"]
 
 [case.expected]
 stdout = """

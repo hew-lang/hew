@@ -52,6 +52,9 @@
 - A private actor method that can fail with a state field moved out is refused
   when its caller could carry on and read the empty field. See
   [BREAKING.md](BREAKING.md#source-changes).
+- A constant is computed as the running program computes the same expression.
+  A constant that mixed integer widths could have another value without an
+  error. See [BREAKING.md](BREAKING.md#behaviour-changes).
 
 ### Added
 
@@ -70,6 +73,8 @@
 
 ### Fixed
 
+- A program that uses `hew.db.postgres` links on Windows. The build stopped with
+  "undefined symbol: GetUserNameExW".
 - A function that passes a closure or a `dyn` value to an actor and waits
   nowhere else compiles. It stopped with "resumable destruction lacks caller
   continuation".
@@ -363,6 +368,8 @@
   in `make<A, B>(x)`. It joined the list onto one line.
 - `hew fmt` formats a record whose `..base` has a comment beside it or fields
   after it, and `82 .e7`, a field named like an exponent. It refused these files.
+- A constant can use `%` on floats, and a `<<` in a constant drops the bits
+  that leave the type, as it does elsewhere. Both were refused.
 
 ### Removed
 

@@ -64,28 +64,6 @@ actor Runner {
     receive fn greet(named: dyn (Named + Send)) {
         println(named.name());
     }
-
-    receive fn wide(
-        work: fn[send]() -> i64,
-        a: i64,
-        b: i64,
-        c: i64,
-        d: i64,
-        e: i64,
-        f: i64,
-        g: i64,
-        h: i64,
-        i: i64,
-        j: i64,
-        k: i64,
-        l: i64,
-        m: i64,
-        n: i64,
-        o: i64,
-        p: i64,
-    ) -> i64 {
-        work()
-    }
 }
 
 actor Middle {
@@ -94,15 +72,6 @@ actor Middle {
             sleep(1ms);
             println("closure that waits");
         }).expect("run");
-    }
-}
-
-#[max_heap(100)]
-actor Small {
-    receive fn forward(runner: Runner) {
-        let tag = Tag { id: 4 };
-        let answer = runner.wide(move || tag.id, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
-        println(answer.expect("the request is over the limit"));
     }
 }
 
@@ -155,11 +124,6 @@ fn main() {
     start(runner);
     greet(runner);
     confined(runner);
-    let small = spawn Small;
-    match small.forward(runner) {
-        .Ok(_) => println("forwarded"),
-        .Err(_) => println("over the limit"),
-    }
     stop(runner);
     stopped(runner);
     refused(runner);

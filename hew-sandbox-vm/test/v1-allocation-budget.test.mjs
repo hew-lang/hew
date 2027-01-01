@@ -22,7 +22,7 @@ const call = (family, args, result, to) => ({
 function repeatPackage(count) {
   return {
     schema_version: "hew.sandbox.bytecode.v1",
-    hew_version: "0.15.0-rc8",
+    hew_version: "0.15.0",
     compiler_version: "allocation-budget-test",
     profile: "sandbox-vm-export",
     entry: { function: 0, exit: "unit" },

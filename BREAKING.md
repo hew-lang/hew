@@ -227,11 +227,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   `let w: dyn Walk = Holder { x: Rc.new(1) };`.
   So is `through(Holder { x: Rc.new(1) })`, where `through<W: Walk>` calls
   `walk`, also when `walk` is `Holder<T>`'s own method and no `impl` names the
-  trait. 0.15.0-rc1 accepted that last form; 0.14.0 refused it. A
-  `#[nowait]` method of `Holder<T>`'s own that waits in the instance such a
-  bound call builds is refused too, as in `through(Holder { x: Slow {} })`
-  when that `walk` calls `self.x.go()` and `Slow`'s `go` sleeps. 0.15.0-rc1
-  accepted that as well.
+  trait. A `#[nowait]` method of `Holder<T>`'s own that waits in the instance
+  such a bound call builds is refused too, as in
+  `through(Holder { x: Slow {} })` when that `walk` calls `self.x.go()` and
+  `Slow`'s `go` sleeps.
   When the instances cannot all be listed, the call is refused. Give the
   recursive call a type that is `Send`, or move the part that sends or must
   not wait into a function the recursion does not reach.

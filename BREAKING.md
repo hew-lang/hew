@@ -1009,6 +1009,17 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   values the test handles, whether or not it runs them, and so do the functions
   stored in fields that such a method calls. Mark such a test `#[real_time]`.
 
+  Generators and `#[confined]` functions follow the same rule, so code that
+  compiled can now be refused. Move the host operation out of the method, or
+  pass the file, connection or service in.
+
+  A test is also refused when an actor's `#[on(start)]`, `#[on(stop)]` or
+  `#[every]` handler calls a function held in the actor's state, even one that
+  does no I/O.
+
+  A `#[confined]` function that handles a value whose `Display` prints a `dyn`
+  field is refused even if it never prints the value.
+
 #### Command line and packages
 
 - **Homebrew's `hew` installs finished releases only.** It used to follow
@@ -1131,13 +1142,15 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   worker offers a job's profile. Once a worker connects, jobs pinned to
   unavailable workers share the backlog with movable jobs that have no
   matching profile. Retry with the same sequence.
-- **`hew pkg install` refuses a package without signatures.** A package from a
-  registry needs its publisher's signature and the registry's; a missing one
-  used to give a warning. For a registry that does not sign packages, pass
-  `--allow-unsigned` to `hew pkg install`, also with `--locked`, and to
-  `hew update` and `hew pkg publish`. `hew build` and `hew run` then use the packages
-  that were installed. The official registry's own signature is always needed.
-  An unsigned package that you accepted once stays in this computer's cache, so
+- **`hew pkg install` refuses a package without signatures.** A missing
+  signature used to give a warning. A package from the official registry needs
+  the registry's signature, and Hew also checks the publisher's when the record
+  carries one that it can read. A package from any other registry needs both.
+  For a registry that does not sign packages, pass `--allow-unsigned` to
+  `hew pkg install`, also with `--locked`, and to `hew update` and
+  `hew pkg publish`. `--allow-unsigned` does not replace the official
+  registry's signature. `hew build` and `hew run` then use the packages that
+  were installed. An unsigned package that you accepted once stays in this computer's cache, so
   `hew build` and installs with `--locked` or `--offline` take it from there in
   other projects too.
 - **Package downloads from an HTTPS registry use HTTPS.** Hew refuses an

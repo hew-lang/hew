@@ -13,9 +13,9 @@
   public authorities. `quic.new_client_with_ca(pem)` trusts a private authority,
   and the new `quic.new_insecure_client()` accepts any server. See
   [BREAKING.md](BREAKING.md#behaviour-changes).
-- `hew pkg install` refuses packages without a publisher and a registry
-  signature unless you pass `--allow-unsigned`, and packages take compiler flags
-  from a known list. See [BREAKING.md](BREAKING.md#behaviour-changes).
+- `hew pkg install` refuses packages without the signatures it needs unless you
+  pass `--allow-unsigned`; packages from the official registry always need the
+  registry's signature, and packages take compiler flags from a known list. See [BREAKING.md](BREAKING.md#behaviour-changes).
 - Password costs and template nesting have limits, the HTTP client
   no longer follows a redirect from HTTPS to HTTP, and log messages stay apart
   from their fields. See
@@ -103,8 +103,6 @@
   an element is left out of the result, and so does an `Rc` cycle made by the
   initializer of a field, an error that a one-way message leaves to its actor,
   and the partial text of a list or map whose element panics in its `Display`.
-- An actor with a `#[max_heap]` limit can read the headers of an HTTP request or
-  response again. It always failed with `HeapExceeded`.
 - A generator passed to `init` keeps working after the actor that spawned the
   new one has ended. The `Rc` values of its running task were released with
   that actor.
@@ -396,9 +394,6 @@
 - A closure can use the value that a catch-all arm of a `match` or an arm of a
   `select` binds, as in `other => items.map(|item| item + other)`. The compiler
   stopped with an internal error.
-- A pattern can name the enum of a case inside a named field, as in
-  `Cell { held: Shape.Sized(size), .. }`. The compiler stopped with an internal
-  error unless the case was written `.Sized(size)`.
 
 ### Removed
 

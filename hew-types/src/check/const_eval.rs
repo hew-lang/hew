@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use hew_parser::ast::{BinaryOp, Expr, Literal, Spanned, UnaryOp};
 
 mod scalar;
-pub use scalar::{eval_scalar_const_expr, integer_literal_as_float};
+pub use scalar::{eval_scalar_const_expr, integer_literal_as_float, ScalarFacts};
 
 /// Module-level constexpr environment threaded into the integer evaluators.
 ///
@@ -67,6 +67,8 @@ pub enum ConstEvalError {
     ArithmeticOverflow,
     /// A target-typed division or remainder used zero as its divisor.
     DivisionByZero,
+    /// A shift count is negative or not less than the operand's width in bits.
+    ShiftOutOfRange,
     /// The completed value does not fit in the declared integer type.
     OutOfRange,
     /// An identifier reference did not resolve in the [`ConstEnv`].
@@ -121,6 +123,14 @@ impl ConstIntegerTarget {
         value >= self.min && value <= self.max
     }
 
+    fn shift_count(self, count: i128) -> Result<u32, ConstEvalError> {
+        let bits = (self.max - self.min).count_ones();
+        u32::try_from(count)
+            .ok()
+            .filter(|count| *count < bits)
+            .ok_or(ConstEvalError::ShiftOutOfRange)
+    }
+
     const fn wrap(self, value: i128) -> i128 {
         let mask = self.max - self.min;
         let bits = value & mask;
@@ -152,6 +162,7 @@ fn machine_const_error(error: ConstEvalError) -> ConstEvalError {
     match error {
         ConstEvalError::ArithmeticOverflow
         | ConstEvalError::DivisionByZero
+        | ConstEvalError::ShiftOutOfRange
         | ConstEvalError::OutOfRange => ConstEvalError::Overflow,
         other => other,
     }
@@ -323,18 +334,15 @@ fn eval_binary(
             if r == 0 {
                 return Err(ConstEvalError::DivisionByZero);
             }
+            // The running program divides to find the remainder, which
+            // overflows here.
+            if r == -1 && l == target.min {
+                return Err(ConstEvalError::ArithmeticOverflow);
+            }
             l.checked_rem(r).ok_or(ConstEvalError::ArithmeticOverflow)?
         }
-        BinaryOp::Shl => {
-            let shift = u32::try_from(r).map_err(|_| ConstEvalError::ArithmeticOverflow)?;
-            l.checked_shl(shift)
-                .ok_or(ConstEvalError::ArithmeticOverflow)?
-        }
-        BinaryOp::Shr => {
-            let shift = u32::try_from(r).map_err(|_| ConstEvalError::ArithmeticOverflow)?;
-            l.checked_shr(shift)
-                .ok_or(ConstEvalError::ArithmeticOverflow)?
-        }
+        BinaryOp::Shl => target.wrap(l << target.shift_count(r)?),
+        BinaryOp::Shr => l >> target.shift_count(r)?,
         BinaryOp::BitAnd => l & r,
         BinaryOp::BitOr => l | r,
         BinaryOp::BitXor => l ^ r,

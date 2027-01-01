@@ -428,6 +428,11 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Numerics and constants
 
+- **Constants refuse an operation that would trap.** `const A: i8 = 1 >> 9;`
+  and `const B: i8 = -128 % -1;` were `0`, and with `const LOW: i8 = -128;` and
+  `const ONE: i32 = 1;`, `-LOW + ONE` was `129`. The running program traps in
+  all three, and now each is `E_CONST_INITIALIZER`. Shift by less than the
+  operand's width, widen the operand first, or write the value you want.
 - **`instant` does not satisfy `Num`**, the bound of `math.min`, `math.max`,
   `math.abs`, `iter.sum` and `iter.product`. `math.max(first, second)` on two
   deadlines, and `fn total<T: Num>(a: T, b: T) -> T { a + b }` called with
@@ -739,6 +744,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Numbers and text
 
+- Constants that mix integer widths compute each operation at its own width.
+  With `const SMALL: u8 = 1;` and `const BIG: u32 = 0;`, the constant
+  `~SMALL | BIG` was `4294967294` and is now `254`, as in a function. Widen
+  the operand first, as in `const WIDE: u32 = 1;`, for the old value.
 - **An unallocatable `string.repeat` or pad traps the actor.**
   `string.repeat` and `pad_left`/`pad_right` with a length that cannot be
   allocated trap the actor with `HeapExceeded`. They used to abort the process.

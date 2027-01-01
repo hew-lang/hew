@@ -2146,6 +2146,7 @@ impl Checker {
                 super::const_eval::ConstEvalError::Overflow
                 | super::const_eval::ConstEvalError::ArithmeticOverflow
                 | super::const_eval::ConstEvalError::DivisionByZero
+                | super::const_eval::ConstEvalError::ShiftOutOfRange
                 | super::const_eval::ConstEvalError::OutOfRange,
             ) => {
                 self.errors.push(crate::error::TypeError::new(

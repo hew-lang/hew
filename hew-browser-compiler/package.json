@@ -1,6 +1,6 @@
 {
   "name": "@hew-lang/browser-compiler",
-  "version": "0.15.0-rc8",
+  "version": "0.15.0",
   "description": "Experimental: compile Hew to a WASI side module in a browser",
   "type": "module",
   "files": [

@@ -145,6 +145,29 @@ fn actor_release_types<'a>(
     }
 }
 
+/// What releasing the inputs a boundary consumes needs: whether one always
+/// takes a continuation, and the closes the releases call.
+fn moved_releases<'a>(
+    module: &hew_sir::SemModule,
+    types: &BTreeMap<hew_sir::ValueId, &hew_types::ResolvedTy>,
+    inputs: impl IntoIterator<Item = &'a hew_sir::BoundaryOperand>,
+) -> (bool, BTreeSet<CallableId>) {
+    let mut intrinsic = false;
+    let mut callees = BTreeSet::new();
+    for input in inputs {
+        if input.decision == hew_sir::BoundaryDecision::Move {
+            let (continuation, dependencies) = hew_sir::semantic_release_dependencies(
+                module,
+                types[&input.operand.value],
+                ReleaseDisposition::Whole,
+            );
+            intrinsic |= continuation;
+            callees.extend(dependencies);
+        }
+    }
+    (intrinsic, callees)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one terminator dispatch closes direct and selected callback dependencies"
@@ -280,6 +303,23 @@ pub(super) fn semantic_callables(
             } = &block.terminator
             {
                 driven.insert(function.callable);
+            }
+            // A refused request releases the arguments it would have sent.
+            if let hew_sir::SemTerminator::Suspend {
+                kind: hew_sir::SuspendKind::Ask { .. },
+                inputs,
+                ..
+            } = &block.terminator
+            {
+                let (intrinsic, dependencies) = moved_releases(module, &types, inputs);
+                if intrinsic {
+                    resumable.insert(function.callable);
+                }
+                calls
+                    .entry(function.callable)
+                    .or_default()
+                    .extend(dependencies.iter().copied());
+                driven.extend(dependencies);
             }
             match &block.terminator {
                 hew_sir::SemTerminator::Suspend {
@@ -470,24 +510,16 @@ pub(super) fn semantic_callables(
                     if types[&receiver.operand.value].is_shared_trait_object()
                         && receiver.decision != hew_sir::BoundaryDecision::Borrow
                     {
-                        for input in std::iter::once(receiver).chain(args) {
-                            if input.decision == hew_sir::BoundaryDecision::Move {
-                                let (intrinsic, dependencies) =
-                                    hew_sir::semantic_release_dependencies(
-                                        module,
-                                        types[&input.operand.value],
-                                        ReleaseDisposition::Whole,
-                                    );
-                                if intrinsic {
-                                    resumable.insert(function.callable);
-                                }
-                                calls
-                                    .entry(function.callable)
-                                    .or_default()
-                                    .extend(dependencies.iter().copied());
-                                driven.extend(dependencies);
-                            }
+                        let (intrinsic, dependencies) =
+                            moved_releases(module, &types, std::iter::once(receiver).chain(args));
+                        if intrinsic {
+                            resumable.insert(function.callable);
                         }
+                        calls
+                            .entry(function.callable)
+                            .or_default()
+                            .extend(dependencies.iter().copied());
+                        driven.extend(dependencies);
                     }
                     calls.entry(function.callable).or_default().extend(
                         module
@@ -629,6 +661,18 @@ pub(super) fn terminator_dependencies(
                 .is_some_and(|action| releases.suspends(action) || releases.raises_fault(action))
             {
                 direct = true;
+            }
+        }
+    }
+    if let PhysicalTerminator::ActorAsk { args, .. } = terminator {
+        // A refused request releases the arguments it would have sent.
+        for argument in args {
+            if let super::ArgumentTransfer::Move(source) = argument {
+                direct |= module
+                    .actor_recipes
+                    .get(&super::storage(function, *source)?.ty)
+                    .and_then(|recipe| recipe.destroy)
+                    .is_some_and(|action| releases.suspends(action));
             }
         }
     }

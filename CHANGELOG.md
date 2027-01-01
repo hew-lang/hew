@@ -70,6 +70,9 @@
 
 ### Fixed
 
+- A function that passes a closure or a `dyn` value to an actor and waits
+  nowhere else compiles. It stopped with "resumable destruction lacks caller
+  continuation".
 - A Ctrl-C or SIGTERM that arrives just before `main` starts to wait ends
   `main` there. When the stop finished what `main` was about to wait for, such
   as a call to an actor whose listener loop it ended, `main` could take the

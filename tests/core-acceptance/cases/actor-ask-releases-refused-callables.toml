@@ -1,0 +1,15 @@
+[[case]]
+id = "actor-ask-releases-refused-callables"
+intent = "A function that waits only in an actor call can pass a closure, a record that holds one or a trait object, and a refused request releases them: one whose release waits for a child, one over the sender's heap limit and one to a stopped actor."
+source = "cases/actor-ask-releases-refused-callables.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi"]
+workers = [1, 2]
+timeout_seconds = 30
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "closure that waits\nclosure\n7\nrecord: closure\ntag 3\nclosed 3\nconfined\nclosed 4\nover the limit\n1\nclosed 2\nclosed 1\nclosure refused\nclosed 5\ntrait object refused\n"
+exit = 1

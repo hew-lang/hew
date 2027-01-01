@@ -1,0 +1,167 @@
+// A call gives its arguments to the actor. When the request is refused, the
+// caller releases them instead, and releasing a closure or a trait object may
+// wait, also where the calling function waits nowhere else.
+trait Named {
+    fn name(self) -> string;
+}
+
+#[resource]
+type Tag {
+    id: i64;
+}
+
+impl Tag {
+    fn close(consume self) {
+        println(f"closed {self.id}");
+    }
+}
+
+impl Named for Tag {
+    fn name(self) -> string {
+        f"tag {self.id}"
+    }
+}
+
+type Job {
+    label: string;
+    work: fn[send]();
+}
+
+// Abandoning this generator cancels its forked child and waits for it.
+gen fn waiting() -> i64 {
+    let outer = Tag { id: 1 };
+    scope {
+        fork {
+            let inner = Tag { id: 2 };
+            sleep(1h);
+            println(inner.id);
+        };
+        sleep(1ms);
+        yield 1;
+        yield 2;
+    };
+    println(outer.id);
+}
+
+actor Runner {
+    receive fn run(work: fn[send, suspends]()) {
+        work();
+    }
+
+    receive fn answer(work: fn[send]() -> i64) -> i64 {
+        work()
+    }
+
+    receive fn once(work: fn[once, send, suspends]() -> i64) -> i64 {
+        work()
+    }
+
+    receive fn start(job: Job) {
+        print(f"{job.label}: ");
+        (job.work)();
+    }
+
+    receive fn greet(named: dyn (Named + Send)) {
+        println(named.name());
+    }
+
+    receive fn wide(
+        work: fn[send]() -> i64,
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        h: i64,
+        i: i64,
+        j: i64,
+        k: i64,
+        l: i64,
+        m: i64,
+        n: i64,
+        o: i64,
+        p: i64,
+    ) -> i64 {
+        work()
+    }
+}
+
+actor Middle {
+    receive fn forward(runner: Runner) {
+        runner.run(|| {
+            sleep(1ms);
+            println("closure that waits");
+        }).expect("run");
+    }
+}
+
+#[max_heap(100)]
+actor Small {
+    receive fn forward(runner: Runner) {
+        let tag = Tag { id: 4 };
+        let answer = runner.wide(move || tag.id, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
+        println(answer.expect("the request is over the limit"));
+    }
+}
+
+fn run(runner: Runner) {
+    runner.run(|| println("closure")).expect("run");
+}
+
+fn answer(runner: Runner) -> i64 {
+    runner.answer(|| 7).expect("answer")
+}
+
+fn start(runner: Runner) {
+    runner.start(Job { label: "record", work: || println("closure") }).expect("start");
+}
+
+fn greet(runner: Runner) {
+    runner.greet(Tag { id: 3 }).expect("greet");
+}
+
+#[confined]
+fn confined(runner: Runner) {
+    runner.run(|| println("confined")).expect("run");
+}
+
+fn refused(runner: Runner) {
+    let values = waiting();
+    println(values.next() ?? 0);
+    match runner.once(move || {
+        let taken = values;
+        taken.next() ?? 0
+    }) {
+        .Ok(_) => println("answered"),
+        .Err(_) => println("closure refused"),
+    }
+}
+
+fn refused_trait_object(runner: Runner) {
+    match runner.greet(Tag { id: 5 }) {
+        .Ok(_) => println("answered"),
+        .Err(_) => println("trait object refused"),
+    }
+}
+
+fn main() {
+    let runner = spawn Runner;
+    let middle = spawn Middle;
+    middle.forward(runner).expect("forward");
+    run(runner);
+    println(answer(runner));
+    start(runner);
+    greet(runner);
+    confined(runner);
+    let small = spawn Small;
+    match small.forward(runner) {
+        .Ok(_) => println("forwarded"),
+        .Err(_) => println("over the limit"),
+    }
+    stop(runner);
+    stopped(runner);
+    refused(runner);
+    refused_trait_object(runner);
+}

@@ -9,7 +9,7 @@ export function browserAssets(runtimePath) {
     "browser-compiler",
   );
   const assets = new Map([["/runtime.wasm", resolve(runtimePath)]]);
-  for (const name of ["worker.js", "index.js", "wasi.js", "stack.js"])
+  for (const name of ["worker.js", "index.js", "wasi.js", "net.js", "stack.js"])
     assets.set("/" + name, new URL("src/" + name, host));
   for (const name of [
     "hew_browser_compiler.js",

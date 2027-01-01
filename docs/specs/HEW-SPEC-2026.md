@@ -10177,12 +10177,15 @@ specification tracks two target tiers:
   WebAssembly execution.
 - **Tier 2** (`wasm32-wasip1`): WASI execution runtime with a
   single-threaded cooperative actor scheduler. Actor failures use §5.7.
-  Programs that a web page compiles use this tier.
+  `--link=dynamic` and a web page's compiler build a side module instead, which
+  runs beside the shared runtime in a module host such as `@hew-lang/wasm-host`.
 
 The Tier 2 checker admits supported operations and rejects those requiring
 native services. An admitted operation may require a host grant. For
 example, opening a file outside the guest's preopened directories returns an
-I/O error. The [capability matrix](../wasm-capability-matrix.md) lists the
+I/O error. A few operations, such as HTTP, need a module host: the checker
+admits them in a side module and rejects them in a standalone WASI program.
+The [capability matrix](../wasm-capability-matrix.md) lists the
 checker decision and runtime conditions for each feature.
 
 ### 8.3 Linking

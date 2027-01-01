@@ -894,7 +894,7 @@ mod tests {
 
     #[test]
     fn a_changed_case_runs_under_wasi() {
-        let ids = core_cases::engine_cases(repo_root(), "wasi");
+        let ids = core_cases::engine_cases(repo_root(), core_cases::WASM_ENGINES);
         assert!(ids.len() > core_cases::WASI_SHARDS);
         let path = |id: &str| format!("tests/core-acceptance/cases/{id}.hew");
         let plan = Plan::for_paths([path(&ids[core_cases::WASI_SHARDS + 7]).as_str()]);

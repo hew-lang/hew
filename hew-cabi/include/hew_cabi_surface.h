@@ -715,45 +715,59 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_http_request_body",
      "{\"native\": \"fn hew_async_http_request_body( *const HewHttpRequest, "
-     "*const HewWaker, ) -> *const HewAsyncIo\"}",
-     "native", "non-declarable-stdlib", "not-applicable",
+     "*const HewWaker, ) -> *const HewAsyncIo\", \"wasm32-wasip1\": \"fn "
+     "hew_async_http_request_body( *const HewHttpRequest, *const HewWaker, ) "
+     "-> *const HewAsyncIo\"}",
+     "native,wasm32-wasip1", "non-declarable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_http_respond",
      "{\"native\": \"fn hew_async_http_respond( *mut HewHttpRequest, i32, "
      "*const HewString, *const HewString, *const HewWaker, ) -> *const "
-     "HewAsyncIo\"}",
-     "native", "non-declarable-stdlib", "not-applicable",
+     "HewAsyncIo\", \"wasm32-wasip1\": \"fn hew_async_http_respond( *mut "
+     "HewHttpRequest, i32, *const HewString, *const HewString, *const "
+     "HewWaker, ) -> *const HewAsyncIo\"}",
+     "native,wasm32-wasip1", "non-declarable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_http_send",
      "{\"native\": \"fn hew_async_http_send( *const HewString, *const "
      "HewString, *const HewString, *mut HewVec, *const HewWaker, ) -> *const "
-     "HewAsyncIo\"}",
-     "native", "non-declarable-stdlib", "not-applicable",
+     "HewAsyncIo\", \"wasm32-wasip1\": \"fn hew_async_http_send( *const "
+     "HewString, *const HewString, *const HewString, *mut HewVec, *const "
+     "HewWaker, ) -> *const HewAsyncIo\"}",
+     "native,wasm32-wasip1", "non-declarable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_http_server_recv",
      "{\"native\": \"fn hew_async_http_server_recv( *const HewHttpServer, "
-     "*const HewWaker, ) -> *const HewAsyncIo\"}",
-     "native", "non-declarable-stdlib", "not-applicable",
+     "*const HewWaker, ) -> *const HewAsyncIo\", \"wasm32-wasip1\": \"fn "
+     "hew_async_http_server_recv( *const HewHttpServer, *const HewWaker, ) -> "
+     "*const HewAsyncIo\"}",
+     "native,wasm32-wasip1", "non-declarable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_http_take_body",
      "{\"native\": \"fn hew_async_http_take_body( *const HewAsyncIo, *mut *mut "
-     "HewString, ) -> i32\"}",
-     "native", "non-declarable-stdlib", "not-applicable",
+     "HewString, ) -> i32\", \"wasm32-wasip1\": \"fn hew_async_http_take_body( "
+     "*const HewAsyncIo, *mut *mut HewString, ) -> i32\"}",
+     "native,wasm32-wasip1", "non-declarable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_http_take_request",
      "{\"native\": \"fn hew_async_http_take_request( *const HewAsyncIo, *mut "
-     "*mut HewHttpRequest, ) -> i32\"}",
-     "native", "non-declarable-stdlib", "not-applicable",
+     "*mut HewHttpRequest, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_async_http_take_request( *const HewAsyncIo, *mut *mut "
+     "HewHttpRequest, ) -> i32\"}",
+     "native,wasm32-wasip1", "non-declarable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_http_take_respond",
      "{\"native\": \"fn hew_async_http_take_respond( *const HewAsyncIo, *mut "
-     "i32, ) -> i32\"}",
-     "native", "non-declarable-stdlib", "not-applicable",
+     "i32, ) -> i32\", \"wasm32-wasip1\": \"fn hew_async_http_take_respond( "
+     "*const HewAsyncIo, *mut i32, ) -> i32\"}",
+     "native,wasm32-wasip1", "non-declarable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_http_take_response",
      "{\"native\": \"fn hew_async_http_take_response( *const HewAsyncIo, *mut "
-     "*mut HewHttpResponse, ) -> i32\"}",
-     "native", "non-declarable-stdlib", "not-applicable",
+     "*mut HewHttpResponse, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_async_http_take_response( *const HewAsyncIo, *mut *mut "
+     "HewHttpResponse, ) -> i32\"}",
+     "native,wasm32-wasip1", "non-declarable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_io_cancel",
      "{\"native\": \"fn hew_async_io_cancel( *const HewAsyncIo) -> i32\", "
@@ -3927,127 +3941,163 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "native", "stable", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_http_last_error",
-     "{\"native\": \"fn hew_http_last_error() -> *mut HewString\"}", "native",
-     "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+     "{\"native\": \"fn hew_http_last_error() -> *mut HewString\", "
+     "\"wasm32-wasip1\": \"fn hew_http_last_error() -> *mut HewString\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_http_last_error_kind",
-     "{\"native\": \"fn hew_http_last_error_kind() -> i32\"}", "native",
-     "stable-stdlib", "not-applicable", "not-applicable",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "{\"native\": \"fn hew_http_last_error_kind() -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_http_last_error_kind() -> i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_last_error_limit",
-     "{\"native\": \"fn hew_http_last_error_limit() -> i64\"}", "native",
-     "stable-stdlib", "not-applicable", "not-applicable",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "{\"native\": \"fn hew_http_last_error_limit() -> i64\", "
+     "\"wasm32-wasip1\": \"fn hew_http_last_error_limit() -> i64\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_last_listen_errno",
-     "{\"native\": \"fn hew_http_last_listen_errno() -> i64\"}", "native",
-     "stable-stdlib", "not-applicable", "not-applicable",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "{\"native\": \"fn hew_http_last_listen_errno() -> i64\", "
+     "\"wasm32-wasip1\": \"fn hew_http_last_listen_errno() -> i64\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_request_free",
-     "{\"native\": \"fn hew_http_request_free( *mut HewHttpRequest)\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "{\"native\": \"fn hew_http_request_free( *mut HewHttpRequest)\", "
+     "\"wasm32-wasip1\": \"fn hew_http_request_free( *mut HewHttpRequest)\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_request_has_header",
      "{\"native\": \"fn hew_http_request_has_header( *const HewHttpRequest, "
-     "*const HewString, ) -> bool\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "*const HewString, ) -> bool\", \"wasm32-wasip1\": \"fn "
+     "hew_http_request_has_header( *const HewHttpRequest, *const HewString, ) "
+     "-> bool\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_request_header",
      "{\"native\": \"fn hew_http_request_header( *const HewHttpRequest, *const "
-     "HewString, ) -> *mut HewString\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+     "HewString, ) -> *mut HewString\", \"wasm32-wasip1\": \"fn "
+     "hew_http_request_header( *const HewHttpRequest, *const HewString, ) -> "
+     "*mut HewString\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_http_request_headers",
      "{\"native\": \"fn hew_http_request_headers( *const HewHttpRequest) -> "
-     "*mut HewVec\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_FRESH, "hew_vec_free_owned"},
+     "*mut HewVec\", \"wasm32-wasip1\": \"fn hew_http_request_headers( *const "
+     "HewHttpRequest) -> *mut HewVec\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_vec_free_owned"},
     {"hew_http_request_is_valid",
      "{\"native\": \"fn hew_http_request_is_valid( *const HewHttpRequest) -> "
-     "bool\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "bool\", \"wasm32-wasip1\": \"fn hew_http_request_is_valid( *const "
+     "HewHttpRequest) -> bool\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_request_method",
      "{\"native\": \"fn hew_http_request_method( *const HewHttpRequest) -> "
-     "*mut HewString\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+     "*mut HewString\", \"wasm32-wasip1\": \"fn hew_http_request_method( "
+     "*const HewHttpRequest) -> *mut HewString\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_http_request_path",
      "{\"native\": \"fn hew_http_request_path( *const HewHttpRequest) -> *mut "
-     "HewString\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+     "HewString\", \"wasm32-wasip1\": \"fn hew_http_request_path( *const "
+     "HewHttpRequest) -> *mut HewString\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_http_respond_stream",
      "{\"native\": \"fn hew_http_respond_stream( *mut HewHttpRequest, i32, "
-     "*const HewString, ) -> *mut HewSink\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_FRESH, "hew_sink_close"},
+     "*const HewString, ) -> *mut HewSink\", \"wasm32-wasip1\": \"fn "
+     "hew_http_respond_stream( *mut HewHttpRequest, i32, *const HewString, ) "
+     "-> *mut HewSink\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_sink_close"},
     {"hew_http_response_body",
      "{\"native\": \"fn hew_http_response_body( *const HewHttpResponse) -> "
-     "*mut HewString\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+     "*mut HewString\", \"wasm32-wasip1\": \"fn hew_http_response_body( *const "
+     "HewHttpResponse) -> *mut HewString\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_http_response_free",
-     "{\"native\": \"fn hew_http_response_free( *mut HewHttpResponse)\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "{\"native\": \"fn hew_http_response_free( *mut HewHttpResponse)\", "
+     "\"wasm32-wasip1\": \"fn hew_http_response_free( *mut HewHttpResponse)\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_response_has_header",
      "{\"native\": \"fn hew_http_response_has_header( *const HewHttpResponse, "
-     "*const HewString, ) -> bool\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "*const HewString, ) -> bool\", \"wasm32-wasip1\": \"fn "
+     "hew_http_response_has_header( *const HewHttpResponse, *const HewString, "
+     ") -> bool\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_response_header",
      "{\"native\": \"fn hew_http_response_header( *const HewHttpResponse, "
-     "*const HewString, ) -> *mut HewString\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+     "*const HewString, ) -> *mut HewString\", \"wasm32-wasip1\": \"fn "
+     "hew_http_response_header( *const HewHttpResponse, *const HewString, ) -> "
+     "*mut HewString\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_http_response_headers",
      "{\"native\": \"fn hew_http_response_headers( *const HewHttpResponse) -> "
-     "*mut HewVec\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_FRESH, "hew_vec_free_owned"},
+     "*mut HewVec\", \"wasm32-wasip1\": \"fn hew_http_response_headers( *const "
+     "HewHttpResponse) -> *mut HewVec\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_vec_free_owned"},
     {"hew_http_response_status",
      "{\"native\": \"fn hew_http_response_status( *const HewHttpResponse) -> "
-     "i32\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "i32\", \"wasm32-wasip1\": \"fn hew_http_response_status( *const "
+     "HewHttpResponse) -> i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_server_cancel_connections",
      "{\"native\": \"fn hew_http_server_cancel_connections( *const "
-     "HewHttpServer)\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "HewHttpServer)\", \"wasm32-wasip1\": \"fn "
+     "hew_http_server_cancel_connections( *const HewHttpServer)\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_server_close",
-     "{\"native\": \"fn hew_http_server_close( *mut HewHttpServer)\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "{\"native\": \"fn hew_http_server_close( *mut HewHttpServer)\", "
+     "\"wasm32-wasip1\": \"fn hew_http_server_close( *mut HewHttpServer)\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_server_is_valid",
      "{\"native\": \"fn hew_http_server_is_valid( *const HewHttpServer) -> "
-     "bool\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "bool\", \"wasm32-wasip1\": \"fn hew_http_server_is_valid( *const "
+     "HewHttpServer) -> bool\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_server_new",
      "{\"native\": \"fn hew_http_server_new( *const HewString) -> *mut "
-     "HewHttpServer\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_FRESH, "hew_http_server_close"},
+     "HewHttpServer\", \"wasm32-wasip1\": \"fn hew_http_server_new( *const "
+     "HewString) -> *mut HewHttpServer\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH,
+     "hew_http_server_close"},
     {"hew_http_server_new_with_limits",
      "{\"native\": \"fn hew_http_server_new_with_limits( *const HewString, "
-     "i64, i64, i64, ) -> *mut HewHttpServer\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_FRESH, "hew_http_server_close"},
+     "i64, i64, i64, ) -> *mut HewHttpServer\", \"wasm32-wasip1\": \"fn "
+     "hew_http_server_new_with_limits( *const HewString, i64, i64, i64, ) -> "
+     "*mut HewHttpServer\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH,
+     "hew_http_server_close"},
     {"hew_http_server_port",
-     "{\"native\": \"fn hew_http_server_port( *const HewHttpServer) -> i32\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "{\"native\": \"fn hew_http_server_port( *const HewHttpServer) -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_http_server_port( *const HewHttpServer) -> "
+     "i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_server_set_request_timeout_ms",
      "{\"native\": \"fn hew_http_server_set_request_timeout_ms( *mut "
-     "HewHttpServer, i64, ) -> i32\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "HewHttpServer, i64, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_http_server_set_request_timeout_ms( *mut HewHttpServer, i64, ) -> "
+     "i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_server_stop_accepting",
      "{\"native\": \"fn hew_http_server_stop_accepting( *const "
-     "HewHttpServer)\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
+     "HewHttpServer)\", \"wasm32-wasip1\": \"fn "
+     "hew_http_server_stop_accepting( *const HewHttpServer)\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_i64_to_string",
      "{\"native\": \"fn hew_i64_to_string( i64) -> *mut HewString\", "
      "\"wasm32-wasip1\": \"fn hew_i64_to_string( i64) -> *mut HewString\"}",

@@ -88,6 +88,8 @@ enum Engine {
     Threads,
     Driver,
     Wasi,
+    /// A side module under the wasm host, for what plain WASI lacks.
+    Module,
 }
 
 const WORKERS_VARIABLE: &str = "HEW_WORKERS";
@@ -1267,6 +1269,9 @@ fn validate_engines(case: &Case) -> Result<()> {
         if case.engines[..index].contains(engine) {
             return Err(format!("{id} names an engine twice"));
         }
+    }
+    if case.engines.contains(&Engine::Wasi) && case.engines.contains(&Engine::Module) {
+        return Err(format!("{id} names module, which wasi already includes"));
     }
     if !case.engines.contains(&Engine::Threads) && !case.engines.contains(&Engine::Driver) {
         return Err(format!("{id} must run on the threads or the driver engine"));
@@ -2496,7 +2501,11 @@ pub(crate) fn wasm_host_cases(args: &[String]) -> Result<()> {
     let cases = manifest
         .cases
         .iter()
-        .filter(|case| case.engines.contains(&Engine::Wasi))
+        .filter(|case| {
+            case.engines
+                .iter()
+                .any(|engine| matches!(engine, Engine::Wasi | Engine::Module))
+        })
         .collect();
     let cases = match rest {
         [] => cases,
@@ -2599,15 +2608,18 @@ fn host_case(
     }
     let (stdout, exit) = case.expected.run_expectation();
     // A single-threaded engine runs the driver's virtual clock: the schedule
-    // the case names, else first-in first-out.
+    // the case names, else first-in first-out. What only a module host supplies
+    // has no virtual clock.
     let mut env = serde_json::Map::new();
-    env.insert(
-        DETERMINISTIC_VARIABLE.into(),
-        case.deterministic
-            .as_deref()
-            .unwrap_or("schedule=fifo")
-            .into(),
-    );
+    if !case.engines.contains(&Engine::Module) {
+        env.insert(
+            DETERMINISTIC_VARIABLE.into(),
+            case.deterministic
+                .as_deref()
+                .unwrap_or("schedule=fifo")
+                .into(),
+        );
+    }
     for (key, value) in &case.env {
         env.insert(key.clone(), value.clone().into());
     }

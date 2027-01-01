@@ -46,6 +46,39 @@ export interface RunOptions extends WasiOptions {
   program: ModuleSource;
   /** Stop the program this long after it starts, not counting time queued behind other runs. */
   timeLimitMs?: number;
+  /**
+   * Let the program send HTTP requests to other sites, through `fetch` and
+   * under the page's own rules (CORS, content security policy). No cookies
+   * are sent. Off by default; `localhost` always means the program itself.
+   */
+  outside?: boolean;
+  /** The program began (`open`) or stopped listening on a port. */
+  onListen?: (port: number, open: boolean) => void;
+}
+
+/** Whether this engine can run programs that use HTTP. */
+export const supportsHttp: boolean;
+
+export interface HttpRequest {
+  /** A port the program listens on. */
+  port: number;
+  method?: string;
+  /** Path and query. */
+  target?: string;
+  headers?: [name: string, value: string][];
+  body?: Uint8Array | string;
+}
+
+export interface HttpHead {
+  status: number;
+  headers: [name: string, value: string][];
+}
+
+export interface HttpRequestOptions {
+  onHead?: (head: HttpHead) => void;
+  /** Receives the body as it arrives; the answer's `body` is then empty. */
+  onChunk?: (bytes: Uint8Array) => void;
+  signal?: AbortSignal;
 }
 
 export interface RunResult {
@@ -68,12 +101,21 @@ export function run(options: RunOptions): Promise<RunResult>;
 /** Run on a worker started from `@hew-lang/wasm-host/worker`, which cancel() terminates. */
 export function runInWorker(
   worker: WorkerLike,
-  options: Omit<RunOptions, "stdout" | "stderr">,
+  options: Omit<RunOptions, "stdout" | "stderr" | "onListen">,
   sinks?: {
     stdout?: (bytes: Uint8Array) => void;
     stderr?: (bytes: Uint8Array) => void;
+    onListen?: (port: number, open: boolean) => void;
   },
-): { result: Promise<RunResult>; cancel: () => void };
+): {
+  result: Promise<RunResult>;
+  /** Send an HTTP request to the running program. */
+  request: (
+    request: HttpRequest,
+    options?: HttpRequestOptions,
+  ) => Promise<HttpHead & { body: Uint8Array }>;
+  cancel: () => void;
+};
 
 export function createWasi(options?: WasiOptions & { deadline?: number }): {
   imports: WebAssembly.ModuleImports;

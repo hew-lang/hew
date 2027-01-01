@@ -64,9 +64,9 @@ async function handle({
     new URL("../../hew-wasm-host/src/worker.js", import.meta.url),
     { resourceLimits: { stackSizeMb: 256 } },
   );
-  let result;
+  let result, limit;
   try {
-    result = await runInWorker(
+    const run = runInWorker(
       worker,
       {
         runtime,
@@ -87,8 +87,12 @@ async function handle({
         stdout: (chunk) => stdout.push(Buffer.from(chunk)),
         stderr: (chunk) => stderr.push(Buffer.from(chunk)),
       },
-    ).result;
+    );
+    // The program's own limit leaves out the time a server waits for requests.
+    limit = setTimeout(() => run.cancel(), timeout + 1000);
+    result = await run.result;
   } finally {
+    clearTimeout(limit);
     if (result?.status !== "exited" || result.error) {
       await worker.terminate();
       worker = undefined;

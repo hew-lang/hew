@@ -1,6 +1,8 @@
 use super::*;
+use crate::http::headers_vec::HewStringPair;
 use crate::test_operation::Pending;
 use crate::test_string::ManagedString;
+use hew_cabi::string::string_release;
 use std::io::{Read as _, Write as _};
 use std::net::{Shutdown, TcpStream};
 
@@ -47,9 +49,11 @@ fn cancelling_a_body_read_while_another_reader_holds_the_exchange() {
     use std::task::{Context, Waker};
 
     let inner = Arc::new(Inner {
-        method: String::new(),
-        target: String::new(),
-        headers: vec![],
+        head: Head {
+            method: String::new(),
+            target: String::new(),
+            headers: vec![],
+        },
         exchange: tokio::sync::Mutex::new(None),
         read: Mutex::default(),
         wire: Arc::default(),
@@ -350,19 +354,18 @@ fn http_error_and_errno_follow_actor_across_worker_threads() {
 
 #[test]
 fn response_status_and_content_type_are_checked() {
-    assert_eq!(validate_http_status(99), None);
-    assert_eq!(validate_http_status(600), None);
-    assert_eq!(validate_http_status(200), Some(StatusCode::OK));
+    assert!(check_response_head(99, "").is_err());
+    assert!(check_response_head(600, "").is_err());
 
     for (value, refusal) in [
         ("text/plain\r\nX-Injected: yes", "forbidden bytes"),
         ("text/pl\0ain", "NUL"),
         ("t\u{e9}xt/plain", "forbidden bytes"),
     ] {
-        let error = content_type_header(value).unwrap_err();
+        let error = check_response_head(200, value).unwrap_err();
         assert!(error.contains(refusal), "{error}");
     }
-    assert_eq!(content_type_header(""), Ok(None));
+    assert_eq!(check_response_head(200, ""), Ok(()));
 
     let server = Server::new();
     let client = get(server.url());

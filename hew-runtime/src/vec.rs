@@ -767,21 +767,6 @@ pub unsafe extern "C" fn hew_vec_push_str(slot: *mut *mut HewVec, val: *const He
     }
 }
 
-/// Reserve capacity for at least `needed` elements on a uniquely owned `HewVec`.
-///
-/// # Safety
-///
-/// `v` must be a non-null, uniquely owned (`owners == 1`) `HewVec`.
-pub(crate) unsafe fn vec_reserve_unique(v: *mut HewVec, needed: usize) {
-    // SAFETY: caller guarantees `v` is uniquely owned.
-    unsafe {
-        debug_assert!(!v.is_null() && (*v).owners.load(Ordering::Acquire) == 1);
-        if needed > 0 {
-            ensure_cap_raw(v, needed);
-        }
-    }
-}
-
 /// Transfer one owned managed string handle onto a uniquely owned string `HewVec`.
 ///
 /// Avoids the retain-and-release atomic RMW pair when a runtime producer builds
@@ -1996,7 +1981,7 @@ pub unsafe extern "C" fn hew_vec_try_new_with_elem_layout_capacity(
 }
 
 /// Allocate a fresh buffer without geometric capacity rounding.
-unsafe fn allocate_exact_capacity(value: *mut HewVec, capacity: usize) {
+pub(crate) unsafe fn allocate_exact_capacity(value: *mut HewVec, capacity: usize) {
     // SAFETY: callers supply a new vector with no backing allocation.
     unsafe {
         if capacity == 0 {

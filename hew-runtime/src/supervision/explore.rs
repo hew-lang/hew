@@ -187,6 +187,9 @@ struct Raised {
     undisturbed: bool,
     /// Its supervisor had started every child.
     started: bool,
+    /// A restart has brought the role back since, and the one that answers for
+    /// the crash has not taken it again because a sibling failed.
+    replaced: bool,
     outcome: Option<Outcome>,
 }
 
@@ -376,6 +379,16 @@ impl World {
             .filter(|(node, role)| self.forest.own_ruling(*node, *role) == Ruling::Gone)
             .collect();
         let commands = self.forest.apply(event, self.now);
+        for (id, fault) in self.forest.faults.walk() {
+            let owner = fault
+                .owner
+                .and_then(|owner| self.forest.recoveries.get(owner));
+            if owner.is_some_and(|restart| restart.taken.contains(&fault.role)) {
+                if let Some(raised) = self.raised.get_mut(&id) {
+                    raised.replaced = false;
+                }
+            }
+        }
         // A supervisor that a restart takes leaves its requests to the next.
         let kept = gone.into_iter().filter(|(node, _)| {
             let parent = self.forest.nodes.get(node).and_then(|node| node.parent);
@@ -683,16 +696,21 @@ impl World {
         if stays_down && raised.answer != Some(Answer::Escalate) {
             assert_eq!(outcome, Outcome::Accepted, "a declared crash is accepted");
         }
-        let ended = !self.sups.contains_key(&node) || self.is_ending(node);
-        assert!(
-            outcome != Outcome::Unrecovered
-                || ended
-                || self.forest.own_ruling(node, role) == Ruling::Gone
-                || self.left.cut != case.budget.cut
-                || self.left.program_end != case.budget.program_end
-                || case.child(self, node, role).kind == Permanent,
-            "a crash whose role returns counts as lost"
-        );
+        let ended = !self.sups.contains_key(&node)
+            || self.is_ending(node)
+            || self.left.cut != case.budget.cut
+            || self.left.program_end != case.budget.program_end;
+        if outcome == Outcome::Unrecovered && !ended {
+            assert!(
+                self.forest.own_ruling(node, role) == Ruling::Gone
+                    || case.child(self, node, role).kind == Permanent,
+                "a crash whose role returns counts as lost"
+            );
+            assert!(
+                !raised.replaced,
+                "a crash whose role was back counts as lost"
+            );
+        }
         match outcome {
             Outcome::Recovered => {
                 assert!(
@@ -952,6 +970,11 @@ impl World {
                     };
                     if !crashed {
                         self.failing.remove(&(node, role));
+                        for raised in self.raised.values_mut() {
+                            if raised.path[0] == (node, role) {
+                                raised.replaced = true;
+                            }
+                        }
                     }
                     Built::Up(occupant)
                 }
@@ -999,6 +1022,7 @@ impl World {
                 && self.asked_roles.is_empty()
                 && self.owed.is_empty(),
             started: self.sups[&node].building.is_none(),
+            replaced: false,
             outcome: None,
         };
         self.raised.insert(fault, raised);
@@ -1642,9 +1666,9 @@ fn key(world: &World) -> u64 {
 
 /// Visit every state the case can reach. A failed check reports the shortest
 /// ordering that leads to it.
-fn explore(case: &Case) {
+fn explore(case: &Case, start: World) {
     let mut seen = HashSet::new();
-    let mut frontier = vec![(World::new(case), None::<Rc<Trace>>)];
+    let mut frontier = vec![(start, None::<Rc<Trace>>)];
     while !frontier.is_empty() {
         let mut next = Vec::new();
         for (world, trace) in frontier {
@@ -1707,7 +1731,7 @@ fn run(shapes: &[(String, Shape)], budgets: &[Budget], answers: &[Answer]) {
         for _ in 0..threads {
             scope.spawn(|| {
                 while let Some(case) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    explore(case);
+                    explore(case, World::new(case));
                 }
             });
         }
@@ -2201,6 +2225,60 @@ fn every_ordering_of_two_delays() {
         ..Budget::default()
     };
     run(&pairs.collect::<Vec<_>>(), &[budget], &[Answer::Restart]);
+}
+
+/// A child that waits out a delay is asked to end while restarts of its
+/// siblings overlap. Each crash counts as recovered only once its role is back.
+#[test]
+fn every_ordering_of_a_stop_during_overlapping_restarts() {
+    let up = || actor(Permanent);
+    let delays = || delayed(actor(Transient));
+    let alone = vec![delays(), member(delays()), delays(), delays()];
+    let fails = vec![member(up()), up(), delays(), up()];
+    // The children that crash before and after the second one is back.
+    let cases: [(_, &[usize], &[usize], u32); 2] =
+        [(alone, &[0, 1, 2, 3], &[], 0), (fails, &[1, 3], &[0, 1], 1)];
+    for (children, before, after, failures) in cases {
+        let case = Case {
+            name: format!("{children:?}"),
+            shape: tree(Strategy::RestForOne, 9, children),
+            budget: Budget {
+                crashes: 4,
+                failures,
+                role_requests: vec![Request::Stop],
+                ..Budget::default()
+            },
+            answers: vec![Answer::Restart],
+        };
+        let running = |world: &World, role: usize| {
+            let mut actors = world.actors.iter();
+            let found = actors.find(|(_, actor)| actor.role == ix(role));
+            found.map(|(id, _)| *id)
+        };
+        let crash = |world: &World, role: usize| {
+            let id = running(world, role).expect("the child is up");
+            take(&case, world, &|name| name == format!("actor {id} crashes"))
+        };
+        let mut world = settled(&case, World::new(&case));
+        for role in before {
+            world = crash(&world, *role);
+        }
+        if !after.is_empty() {
+            let old = running(&world, 1);
+            let back = |world: &World| {
+                let role = world.forest.role(ROOT, ix(1)).expect("it has the role");
+                role.occupant.is_some() && running(world, 1) != old
+            };
+            while !back(&world) {
+                let step = world.steps(&case).into_iter().find(|step| step.1);
+                world = step.expect("the restart goes on").2;
+            }
+        }
+        for role in after {
+            world = crash(&world, *role);
+        }
+        explore(&case, world);
+    }
 }
 
 #[test]

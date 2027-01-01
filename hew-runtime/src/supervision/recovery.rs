@@ -347,28 +347,23 @@ impl Forest {
         self.judge(id, now, now);
     }
 
-    /// A request ends the role `id` waits to bring back. Roles it stopped
-    /// with that one still return.
+    /// A request ends the role `id` waits to bring back, so no restart answers
+    /// its crash any more. Roles it stopped with that one still return.
     pub(super) fn decline_delayed(&mut self, id: RecoveryId, role: RoleIx, now: u64) {
         let node = self.recoveries[&id].node;
-        let own: Vec<_> = self
-            .faults
-            .answered_by(id)
-            .filter(|fault| self.faults[fault].role == role)
+        let failed: Vec<_> = self
+            .recoveries
+            .of(node, role)
+            .filter(|(other, recovery)| *other == id || recovery.failed.contains(&role))
+            .map(|(other, _)| other)
             .collect();
-        for fault in own {
-            self.settle(fault, Outcome::Unrecovered);
-        }
-        let below: Vec<_> = self
-            .nodes
-            .iter()
-            .filter(|(_, below)| below.heir == Some(Heir::Recovery(id)))
-            .map(|(below, _)| *below)
-            .filter(|below| self.path((*below, role)).any(|at| at == (node, role)))
-            .collect();
-        for below in below {
-            if let Some(below) = self.nodes.get_mut(&below) {
-                below.heir = Some(Heir::Settled(Outcome::Unrecovered));
+        for other in failed {
+            // One that has brought the role back has answered its crash.
+            if !self.recoveries[&other].back.contains(&role) {
+                self.pass_on(other, role, Heir::Settled(Outcome::Unrecovered));
+            }
+            if other != id {
+                self.recoveries.drop_failed(other, role);
             }
         }
         if self.recoveries[&id].delayed() != Some(role) {
@@ -390,6 +385,14 @@ impl Forest {
             })
             .collect();
         rest.extend(&failed);
+        // What another restart brings back, that one answers for.
+        for at in self.recoveries[&id].taken.clone() {
+            if at != role && !rest.contains(&at) {
+                if let Some(other) = self.other_taker(id, at) {
+                    self.pass_on(id, at, Heir::Recovery(other));
+                }
+            }
+        }
         if rest.is_empty() {
             // Whatever else it answers for is back.
             self.finish(id, Outcome::Recovered);
@@ -404,6 +407,35 @@ impl Forest {
             Recovery::new(node, failed, rest, Phase::Waiting { granted: true }),
         );
         self.resume_waiting(node, now);
+    }
+
+    /// `heir` answers instead of `id` for what failed in or below `role`.
+    fn pass_on(&mut self, id: RecoveryId, role: RoleIx, heir: Heir) {
+        let node = self.recoveries[&id].node;
+        let own: Vec<_> = self
+            .faults
+            .answered_by(id)
+            .filter(|fault| self.faults[fault].role == role)
+            .collect();
+        for fault in own {
+            match heir {
+                Heir::Recovery(other) => self.assign(fault, other),
+                Heir::Settled(outcome) => self.settle(fault, outcome),
+            }
+        }
+        let below: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|(_, below)| below.heir == Some(Heir::Recovery(id)))
+            .filter_map(|(below, state)| Some((*below, state.parent?)))
+            .filter(|(_, parent)| self.path(*parent).any(|at| at == (node, role)))
+            .map(|(below, _)| below)
+            .collect();
+        for below in below {
+            if let Some(below) = self.nodes.get_mut(&below) {
+                below.heir = Some(heir);
+            }
+        }
     }
 
     /// Another restart than `id` that has yet to bring `role` back.

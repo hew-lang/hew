@@ -120,6 +120,7 @@ impl Checker {
                         ConstEvalError::Overflow
                         | ConstEvalError::ArithmeticOverflow
                         | ConstEvalError::DivisionByZero
+                        | ConstEvalError::ShiftOutOfRange
                         | ConstEvalError::OutOfRange,
                     ) => {}
                     _ => return None,
@@ -1125,6 +1126,7 @@ impl Checker {
                         ConstEvalError::Overflow
                         | ConstEvalError::ArithmeticOverflow
                         | ConstEvalError::DivisionByZero
+                        | ConstEvalError::ShiftOutOfRange
                         | ConstEvalError::OutOfRange,
                     ) => None,
                     _ => return None,

@@ -52,6 +52,9 @@
 - A private actor method that can fail with a state field moved out is refused
   when its caller could carry on and read the empty field. See
   [BREAKING.md](BREAKING.md#source-changes).
+- A constant is computed as the running program computes the same expression.
+  A constant that mixed integer widths could have another value without an
+  error. See [BREAKING.md](BREAKING.md#behaviour-changes).
 
 ### Added
 
@@ -70,6 +73,8 @@
 
 ### Fixed
 
+- A constant can use `%` on floats, and a `<<` in a constant drops the bits
+  that leave the type, as it does elsewhere. Both were refused.
 - `link`, `monitor` and `unlink` act for the actor whose code calls them in
   `init`, in an `#[on(start)]` hook and in a task the actor forks. They acted
   for the actor that spawned it, so that actor received the notice or the

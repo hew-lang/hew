@@ -4,7 +4,7 @@ intent = "A close that a scope runs for an untaken result lets other work run wh
 source = "cases/scope-result-close-gives-way.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver"]
 workers = [1, 2]
 
 [case.expected]

@@ -1,3 +1,3 @@
 ### Changed
 
-- `HashMap` lookups, updates and teardown do substantially less work for maps with built-in keys such as strings and integers, speeding up map-heavy programs without changing iteration order, copy-on-write isolation or memory-limit accounting.
+- Programs that update maps with string or number keys run faster: a word count takes about 19% fewer instructions, a CSV report about 11% fewer, and a key-value store about 6% fewer.

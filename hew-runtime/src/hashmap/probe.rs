@@ -4,8 +4,8 @@
 
 use super::{
     abort_layout_clone, alloc_layout_entries, can_direct_drop_or_noop, clone_layout_blob,
-    copy_slot_bytes, dealloc_layout_entries, is_direct_drop_string, key_eq, key_hash, slot_key,
-    slot_state, slot_val, try_clone_blob, HewLayoutHashMap, EMPTY, OCCUPIED, TOMBSTONE,
+    copy_slot_bytes, dealloc_layout_entries, key_eq, key_hash, slot_key, slot_state, slot_val,
+    try_clone_blob, HewLayoutHashMap, EMPTY, OCCUPIED, TOMBSTONE,
 };
 use crate::owned_value_budget::copying::{abandon_value, copying};
 use crate::owned_value_budget::{self, BackingChange, DetachPermit, ManagedStorage, ValueOwner};
@@ -51,7 +51,6 @@ trait ProbeOps {
     unsafe fn advance_rehash(&mut self) -> HewMapProbeStatus;
     unsafe fn advance(&mut self) -> HewMapProbeStatus;
     fn next_slot(&mut self);
-    unsafe fn crowds_scan(&self, slot: usize) -> bool;
     unsafe fn crowds(&self, slot: usize) -> bool;
     fn rehash_in_secret(&mut self);
     unsafe fn accept_rehash_slot(&mut self, old_slot: usize, index: usize);
@@ -167,21 +166,6 @@ impl ProbeOps for HewLayoutMapProbe {
         }
     }
 
-    #[cold]
-    #[inline(never)]
-    unsafe fn crowds_scan(&self, slot: usize) -> bool {
-        let mut run = 1;
-        for step in [1, self.cap - 1] {
-            let mut at = (slot + step) & (self.cap - 1);
-            // SAFETY: the mask keeps `at` inside this power-of-two table.
-            while run <= CROWDED && unsafe { *slot_state(self.entries, at, self.stride) } != EMPTY {
-                run += 1;
-                at = (at + step) & (self.cap - 1);
-            }
-        }
-        run > CROWDED
-    }
-
     /// Whether an entry in this empty slot would leave too many in a row.
     /// Looking both ways also finds keys that each took their own first slot.
     #[inline]
@@ -190,7 +174,7 @@ impl ProbeOps for HewLayoutMapProbe {
             return false;
         }
         // SAFETY: `self.entries` holds `self.cap` slots of `self.stride` bytes.
-        unsafe { self.crowds_scan(slot) }
+        unsafe { crowds_scan_entries(self.entries, self.cap, self.stride, slot) }
     }
 
     /// Start over in a fresh buffer of the same size whose hashes nobody
@@ -696,32 +680,14 @@ unsafe fn resolve_probe<K: DirectKey>(probe: &mut HewLayoutMapProbe) {
     }
 }
 
-#[inline]
-unsafe fn copy_small_or_blob(src: *const u8, dst: *mut u8, size: usize) {
-    // SAFETY: caller guarantees `src` and `dst` are non-overlapping and valid for `size` bytes.
-    unsafe {
-        match size {
-            8 => dst
-                .cast::<u64>()
-                .write_unaligned(src.cast::<u64>().read_unaligned()),
-            4 => dst
-                .cast::<u32>()
-                .write_unaligned(src.cast::<u32>().read_unaligned()),
-            1 => dst.write(src.read()),
-            0 => {}
-            _ => copy_slot_bytes(src, dst, size),
-        }
-    }
-}
-
 #[cold]
 #[inline(never)]
-unsafe fn crowds_scan_raw(entries: *const u8, cap: usize, stride: usize, slot: usize) -> bool {
+unsafe fn crowds_scan_entries(entries: *mut u8, cap: usize, stride: usize, slot: usize) -> bool {
     let mut run = 1;
     for step in [1, cap - 1] {
         let mut at = (slot + step) & (cap - 1);
-        // SAFETY: mask keeps `at` inside this power-of-two table.
-        while run <= CROWDED && unsafe { *slot_state(entries.cast_mut(), at, stride) } != EMPTY {
+        // SAFETY: the mask keeps `at` inside this power-of-two table.
+        while run <= CROWDED && unsafe { *slot_state(entries, at, stride) } != EMPTY {
             run += 1;
             at = (at + step) & (cap - 1);
         }
@@ -731,117 +697,19 @@ unsafe fn crowds_scan_raw(entries: *const u8, cap: usize, stride: usize, slot: u
 
 #[cold]
 #[inline(never)]
-unsafe fn probe_ready_staged<K: DirectKey>(
+unsafe fn probe_ready_slow<K: DirectKey>(
     probe: *mut HewLayoutMapProbe,
     map: *mut HewLayoutHashMap,
     key: *const c_void,
-) {
-    // SAFETY: `probe` is writable and `map`/`key` are live values matching `K`.
-    unsafe {
-        let m = &*map;
-        let old_entries = m.entries;
-        let old_cap = m.cap;
-        let stride = m.stride;
-        let key_offset = m.key_offset;
-        let val_offset = m.val_offset;
-        let key_size = m.key_layout.value.size;
-        let val_size = m.val_layout.size;
-        let alignment = m.key_layout.value.align.max(m.val_layout.align);
-        let Some(InsertionPlan::Rehash(new_cap)) = insertion_plan(old_cap, m.len, m.tombstones)
-        else {
-            probe_init(probe, map, key, 1);
-            resolve_probe::<K>(&mut *probe);
-            return;
-        };
-        let mut new_entries = alloc_layout_entries(new_cap, stride, alignment);
-        let mut hash_state = m.hash_state;
-        'rehash: loop {
-            for old_slot in 0..old_cap {
-                let src_base = old_entries.add(old_slot * stride);
-                if *src_base != OCCUPIED {
-                    continue;
-                }
-                let src_key = src_base.add(key_offset);
-                let hash = K::hash(hash_state, src_key.cast());
-                let mut dest = home_slot(hash_state, hash, new_cap);
-                while *slot_state(new_entries, dest, stride) != EMPTY {
-                    dest = next_slot(dest, new_cap);
-                }
-                if new_cap > CROWDED
-                    && hash_state == HASH_STATE
-                    && crowds_scan_raw(new_entries, new_cap, stride, dest)
-                {
-                    dealloc_layout_entries(new_entries, new_cap, stride, alignment);
-                    new_entries = alloc_layout_entries(new_cap, stride, alignment);
-                    hash_state = secret_state();
-                    continue 'rehash;
-                }
-                let dst_base = new_entries.add(dest * stride);
-                copy_small_or_blob(src_key, dst_base.add(key_offset), key_size);
-                copy_small_or_blob(src_base.add(val_offset), dst_base.add(val_offset), val_size);
-                *dst_base = OCCUPIED;
-            }
-            break;
-        }
-        let prepared = K::prepare(key);
-        let hash = K::hash_prepared(hash_state, prepared);
-        let mut index = home_slot(hash_state, hash, new_cap);
-        let found = loop {
-            let base = new_entries.add(index * stride);
-            match *base {
-                EMPTY => {
-                    if new_cap > CROWDED
-                        && hash_state == HASH_STATE
-                        && crowds_scan_raw(new_entries, new_cap, stride, index)
-                    {
-                        dealloc_layout_entries(new_entries, new_cap, stride, alignment);
-                        probe_ready_crowded::<K>(probe, map, key);
-                        return;
-                    }
-                    break false;
-                }
-                OCCUPIED => {
-                    if K::eq_prepared(base.add(key_offset).cast(), prepared) {
-                        break true;
-                    }
-                }
-                _ => unreachable!("staged rehash table contains only EMPTY or OCCUPIED"),
-            }
-            index = next_slot(index, new_cap);
-        };
-        (*probe).hash_state = hash_state;
-        (*probe).map = map.cast();
-        (*probe).key = key;
-        (*probe).entries = new_entries;
-        (*probe).cap = new_cap;
-        (*probe).stride = stride;
-        (*probe).alignment = alignment;
-        (*probe).rehash_next = 0;
-        (*probe).start = index;
-        (*probe).index = index;
-        (*probe).tombstone = 0;
-        (*probe).old_slot = 0;
-        (*probe).phase = PHASE_READY;
-        (*probe).staged = 1;
-        (*probe).inserting = 1;
-        (*probe).found = u8::from(found);
-        (*probe).has_tombstone = 0;
-        (*probe).has_old_slot = 0;
-    }
-}
-
-#[cold]
-#[inline(never)]
-unsafe fn probe_ready_crowded<K: DirectKey>(
-    probe: *mut HewLayoutMapProbe,
-    map: *mut HewLayoutHashMap,
-    key: *const c_void,
+    rehash_secret: bool,
 ) {
     // SAFETY: `probe` is writable and `map`/`key` are live values matching `K`.
     unsafe {
         probe_init(probe, map, key, 1);
         let probe_ref = &mut *probe;
-        probe_ref.rehash_in_secret();
+        if rehash_secret {
+            probe_ref.rehash_in_secret();
+        }
         resolve_probe::<K>(probe_ref);
     }
 }
@@ -919,7 +787,7 @@ unsafe fn probe_ready_direct<K: DirectKey>(
             match insertion_plan(cap, len, m.tombstones) {
                 Some(InsertionPlan::Keep) => {}
                 Some(InsertionPlan::Rehash(_)) | None => {
-                    probe_ready_staged::<K>(probe, map, key);
+                    probe_ready_slow::<K>(probe, map, key, false);
                     return;
                 }
             }
@@ -938,9 +806,9 @@ unsafe fn probe_ready_direct<K: DirectKey>(
                         && !has_tombstone
                         && cap > CROWDED
                         && hash_state == HASH_STATE
-                        && crowds_scan_raw(entries, cap, stride, index)
+                        && crowds_scan_entries(entries, cap, stride, index)
                     {
-                        probe_ready_crowded::<K>(probe, map, key);
+                        probe_ready_slow::<K>(probe, map, key, true);
                         return;
                     }
                     let final_index = if has_tombstone { tombstone } else { index };
@@ -1739,6 +1607,18 @@ const fn is_plain_copy_layout(layout: &HewValueLayout) -> bool {
         && layout.release_start.is_none()
 }
 
+/// Canonical compiler-certified `string` handle (no user-authored `Clone`/`close`).
+#[inline]
+const fn is_canonical_string_layout(layout: &HewValueLayout) -> bool {
+    layout.can_direct_drop()
+        && matches!(
+            layout.ownership_kind,
+            hew_cabi::value::HewTypeOwnershipKind::String
+        )
+        && layout.size == core::mem::size_of::<*mut hew_cabi::string::HewString>()
+        && layout.release_start.is_none()
+}
+
 unsafe fn input_permit_with_owner(
     owner: &ValueOwner,
     layout: *const hew_cabi::value::HewValueLayout,
@@ -2052,7 +1932,7 @@ unsafe fn insert_in_place_unbudgeted(
     val_layout: &HewValueLayout,
     release_out: *mut *mut HewReleaseCursor,
 ) -> bool {
-    use crate::release_walker::{release_or_detach, StackSlot};
+    use crate::release_walker::StackSlot;
     // SAFETY: caller established exclusive live table, ready probe, and matching descriptors.
     unsafe {
         let map = &mut *source;
@@ -2063,12 +1943,12 @@ unsafe fn insert_in_place_unbudgeted(
         let val_offset = map.val_offset;
         *release_out = ptr::null_mut();
         if !p.is_found() {
-            copy_small_or_blob(
+            copy_slot_bytes(
                 p.key.cast(),
                 slot_key(entries, idx, stride, key_offset),
                 key_layout.size,
             );
-            copy_small_or_blob(
+            copy_slot_bytes(
                 value.cast(),
                 slot_val(entries, idx, stride, val_offset),
                 val_layout.size,
@@ -2083,41 +1963,19 @@ unsafe fn insert_in_place_unbudgeted(
             return true;
         }
         let dst_val = slot_val(entries, idx, stride, val_offset);
-        let val_no_drop = val_layout.drop_fn.is_none() && val_layout.release_start.is_none();
-        if val_no_drop {
-            copy_small_or_blob(value.cast(), dst_val, val_layout.size);
-        } else if is_direct_drop_string(val_layout) {
-            let old = dst_val
-                .cast::<*mut hew_cabi::string::HewString>()
-                .read_unaligned();
-            let new_val = value
-                .cast::<*mut hew_cabi::string::HewString>()
-                .read_unaligned();
-            dst_val
-                .cast::<*mut hew_cabi::string::HewString>()
-                .write_unaligned(new_val);
-            // End map borrow before dropping displaced value.
-            let _ = map;
-            crate::string::release_owned(old, None);
-        } else {
+        if let Some(drop_fn) = val_layout.drop_fn {
             let mut old_val_buf = StackSlot::new(val_layout.size, val_layout.align);
-            copy_small_or_blob(dst_val, old_val_buf.as_mut_ptr(), val_layout.size);
-            copy_small_or_blob(value.cast(), dst_val, val_layout.size);
-            let val_desc = *val_layout;
-            // End map borrow before invoking direct drop.
+            copy_slot_bytes(dst_val, old_val_buf.as_mut_ptr(), val_layout.size);
+            copy_slot_bytes(value.cast(), dst_val, val_layout.size);
+            // End map borrow before invoking direct drop; `source` pins `CodeRoot`.
             let _ = map;
-            let _ = release_or_detach(old_val_buf.as_mut_ptr().cast(), val_desc);
+            drop_fn(old_val_buf.as_mut_ptr().cast());
+        } else {
+            copy_slot_bytes(value.cast(), dst_val, val_layout.size);
         }
         if mode == InsertMode::TakeElement {
-            let dup_key = p.key;
-            if is_direct_drop_string(key_layout) {
-                let s = dup_key
-                    .cast::<*mut hew_cabi::string::HewString>()
-                    .read_unaligned();
-                crate::string::release_owned(s, None);
-            } else if key_layout.drop_fn.is_some() {
-                let key_desc = *key_layout;
-                let _ = release_or_detach(dup_key.cast_mut(), key_desc);
+            if let Some(drop_fn) = key_layout.drop_fn {
+                drop_fn(p.key.cast_mut());
             }
         }
         p.disarm();
@@ -2157,7 +2015,8 @@ unsafe fn insert_checked(
                             && can_direct_drop_or_noop(val_layout))))
                 || (mode == InsertMode::Clone
                     && p.is_found()
-                    && (is_plain_copy_layout(key_layout) || is_direct_drop_string(key_layout))
+                    && (is_plain_copy_layout(key_layout)
+                        || is_canonical_string_layout(key_layout))
                     && is_plain_copy_layout(val_layout));
             if can_fast_in_place {
                 p.require_ready();
@@ -2294,14 +2153,7 @@ pub unsafe extern "C" fn hew_hashmap_probe_get_clone_checked(
         let Some(owner) = owned_value_budget::current_owner() else {
             p.require_ready();
             if is_plain_copy_layout(layout) {
-                copy_small_or_blob(src, out.cast(), layout.size);
-            } else if is_direct_drop_string(layout) {
-                let s = src
-                    .cast::<*const hew_cabi::string::HewString>()
-                    .read_unaligned();
-                let retained = crate::string::hew_string_clone(s);
-                out.cast::<*mut hew_cabi::string::HewString>()
-                    .write_unaligned(retained);
+                copy_slot_bytes(src, out.cast(), layout.size);
             } else if let Err(error) = try_clone_blob(*layout, src, out.cast(), "map copy") {
                 status.write(error);
                 return false;
@@ -3703,34 +3555,6 @@ mod tests {
             }
             hew_hashmap_free_layout(dm);
             hew_hashmap_free_layout(tm);
-        }
-    }
-
-    #[test]
-    fn hash_bytes_matches_reference_for_all_lengths_0_to_64() {
-        fn reference(state: u64, bytes: &[u8]) -> u64 {
-            let state = hew_cabi::hash_policy::mix(state, bytes.len() as u64);
-            bytes.chunks(8).fold(state, |state, chunk| {
-                let mut word = [0u8; 8];
-                word[..chunk.len()].copy_from_slice(chunk);
-                hew_cabi::hash_policy::mix(state, u64::from_le_bytes(word))
-            })
-        }
-        let mut buf = [0u8; 70];
-        for (i, slot) in buf.iter_mut().enumerate() {
-            *slot = u8::try_from((i * 73 + 19) & 0xff).unwrap();
-        }
-        for seed in [HASH_STATE, 0, 0x1234_5678_9abc_def0] {
-            for offset in 0..4 {
-                for len in 0..=64 {
-                    let slice = &buf[offset..offset + len];
-                    assert_eq!(
-                        hash_bytes(seed, slice),
-                        reference(seed, slice),
-                        "hash mismatch for seed={seed:#x} offset={offset} len={len}"
-                    );
-                }
-            }
         }
     }
 

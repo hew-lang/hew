@@ -1464,16 +1464,6 @@ unsafe fn map_needs_slot_drop(m: *mut HewLayoutHashMap) -> bool {
             || map_ref.val_layout.release_start.is_some())
 }
 
-/// Whether `layout` is a compiler-certified `DIRECT_DROP` canonical `string`
-/// handle whose teardown can call `crate::string::release_owned` directly.
-#[inline]
-pub(crate) const fn is_direct_drop_string(layout: &HewValueLayout) -> bool {
-    layout.can_direct_drop()
-        && matches!(layout.ownership_kind, HewTypeOwnershipKind::String)
-        && layout.size == core::mem::size_of::<*mut hew_cabi::string::HewString>()
-        && layout.release_start.is_none()
-}
-
 /// Whether `layout` either owns nothing or is certified to drop synchronously
 /// in place without user `close` or recursive walker expansion.
 #[inline]
@@ -1521,10 +1511,6 @@ pub(crate) unsafe fn last_map(m: *mut HewLayoutHashMap) -> bool {
 /// # Safety
 /// `m` is exclusively owned (`last_map` returned `true`) and both descriptors
 /// satisfy [`can_direct_drop_or_noop`].
-#[expect(
-    clippy::cast_ptr_alignment,
-    reason = "slot_key/slot_val preserve the element descriptor's declared alignment"
-)]
 unsafe fn release_direct_drop_map_with_owner(
     m: *mut HewLayoutHashMap,
     owner: Option<&crate::owned_value_budget::ValueOwner>,
@@ -1538,42 +1524,18 @@ unsafe fn release_direct_drop_map_with_owner(
         let stride = map.stride;
         let key_offset = map.key_offset;
         let val_offset = map.val_offset;
-        let key_layout = &map.key_layout.value;
-        let val_layout = &map.val_layout;
-        let key_is_string = is_direct_drop_string(key_layout);
-        let val_is_string = is_direct_drop_string(val_layout);
-        let key_drop = if key_is_string {
-            None
-        } else {
-            key_layout.drop_fn
-        };
-        let val_drop = if val_is_string {
-            None
-        } else {
-            val_layout.drop_fn
-        };
+        let key_drop = map.key_layout.value.drop_fn;
+        let val_drop = map.val_layout.drop_fn;
         if !entries.is_null() {
             for index in 0..cap {
                 let base = entries.add(index * stride);
                 if *base != OCCUPIED {
                     continue;
                 }
-                if key_is_string {
-                    let s = base
-                        .add(key_offset)
-                        .cast::<*mut hew_cabi::string::HewString>()
-                        .read();
-                    crate::string::release_owned(s, owner);
-                } else if let Some(drop_fn) = key_drop {
+                if let Some(drop_fn) = key_drop {
                     drop_fn(base.add(key_offset).cast());
                 }
-                if val_is_string {
-                    let s = base
-                        .add(val_offset)
-                        .cast::<*mut hew_cabi::string::HewString>()
-                        .read();
-                    crate::string::release_owned(s, owner);
-                } else if let Some(drop_fn) = val_drop {
+                if let Some(drop_fn) = val_drop {
                     drop_fn(base.add(val_offset).cast());
                 }
             }
@@ -2402,75 +2364,56 @@ mod review_tests {
         }
     }
 
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "exercises custom direct-drop key/value callbacks across insert, tombstone remove, and teardown"
-    )]
-    fn release_direct_drop_map_preserves_key_then_value_order() {
-        use hew_cabi::map::HewMapKeyLayout;
-        use std::sync::Mutex;
+    static DIRECT_DROP_EVENTS: std::sync::Mutex<Vec<(&'static str, i64)>> =
+        std::sync::Mutex::new(Vec::new());
 
-        static EVENTS: Mutex<Vec<(&'static str, i64)>> = Mutex::new(Vec::new());
+    unsafe extern "C" fn test_hash_id(
+        slot: *const c_void,
+        out: *mut u64,
+        fault: *mut *mut c_void,
+    ) -> i32 {
+        // SAFETY: slot holds an initialized i64 and outputs are writable.
+        unsafe {
+            out.write(slot.cast::<i64>().read().cast_unsigned());
+            fault.write(ptr::null_mut());
+        }
+        0
+    }
 
-        unsafe extern "C" fn hash_id(
-            slot: *const c_void,
-            out: *mut u64,
-            fault: *mut *mut c_void,
-        ) -> i32 {
-            // SAFETY: slot holds an initialized i64 and outputs are writable.
-            unsafe {
-                let id = slot.cast::<i64>().read();
-                out.write(id.cast_unsigned());
-                fault.write(ptr::null_mut());
-            }
-            0
+    unsafe extern "C" fn test_eq_id(
+        a: *const c_void,
+        b: *const c_void,
+        out: *mut bool,
+        fault: *mut *mut c_void,
+    ) -> i32 {
+        // SAFETY: both slots hold i64s and outputs are writable.
+        unsafe {
+            out.write(a.cast::<i64>().read() == b.cast::<i64>().read());
+            fault.write(ptr::null_mut());
         }
-        unsafe extern "C" fn eq_id(
-            a: *const c_void,
-            b: *const c_void,
-            out: *mut bool,
-            fault: *mut *mut c_void,
-        ) -> i32 {
-            // SAFETY: both slots hold i64s and outputs are writable.
-            unsafe {
-                out.write(a.cast::<i64>().read() == b.cast::<i64>().read());
-                fault.write(ptr::null_mut());
-            }
-            0
-        }
-        unsafe extern "C" fn clone_id(src: *const c_void, dst: *mut c_void) -> i32 {
-            // SAFETY: src and dst are valid i64 slots.
-            unsafe { dst.cast::<i64>().write(src.cast::<i64>().read()) };
-            0
-        }
-        unsafe extern "C-unwind" fn drop_key(slot: *mut c_void) {
-            // SAFETY: slot holds an initialized i64.
-            let id = unsafe { slot.cast::<i64>().read() };
-            EVENTS.lock().unwrap().push(("key", id));
-        }
-        unsafe extern "C-unwind" fn drop_val(slot: *mut c_void) {
-            // SAFETY: slot holds an initialized i64.
-            let id = unsafe { slot.cast::<i64>().read() };
-            EVENTS.lock().unwrap().push(("val", id));
-        }
+        0
+    }
 
-        let key_layout = HewMapKeyLayout {
-            value: HewValueLayout {
-                code_owner: ptr::null(),
-                managed: ptr::null(),
-                release_start: None,
-                size: core::mem::size_of::<i64>(),
-                align: core::mem::align_of::<i64>(),
-                ownership_kind: HewTypeOwnershipKind::LayoutManaged,
-                release_flags: HewValueLayout::DIRECT_DROP,
-                clone_fn: Some(clone_id),
-                drop_fn: Some(drop_key),
-            },
-            hash_fn: Some(hash_id),
-            eq_fn: Some(eq_id),
-        };
-        let val_layout = HewValueLayout {
+    unsafe extern "C" fn test_clone_id(src: *const c_void, dst: *mut c_void) -> i32 {
+        // SAFETY: src and dst are valid i64 slots.
+        unsafe { dst.cast::<i64>().write(src.cast::<i64>().read()) };
+        0
+    }
+
+    unsafe extern "C-unwind" fn test_drop_key(slot: *mut c_void) {
+        // SAFETY: slot holds an initialized i64.
+        let id = unsafe { slot.cast::<i64>().read() };
+        DIRECT_DROP_EVENTS.lock().unwrap().push(("key", id));
+    }
+
+    unsafe extern "C-unwind" fn test_drop_val(slot: *mut c_void) {
+        // SAFETY: slot holds an initialized i64.
+        let id = unsafe { slot.cast::<i64>().read() };
+        DIRECT_DROP_EVENTS.lock().unwrap().push(("val", id));
+    }
+
+    fn direct_drop_i64_layout(drop_fn: unsafe extern "C-unwind" fn(*mut c_void)) -> HewValueLayout {
+        HewValueLayout {
             code_owner: ptr::null(),
             managed: ptr::null(),
             release_start: None,
@@ -2478,55 +2421,33 @@ mod review_tests {
             align: core::mem::align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
             release_flags: HewValueLayout::DIRECT_DROP,
-            clone_fn: Some(clone_id),
-            drop_fn: Some(drop_val),
-        };
+            clone_fn: Some(test_clone_id),
+            drop_fn: Some(drop_fn),
+        }
+    }
 
-        EVENTS.lock().unwrap().clear();
+    #[test]
+    fn release_direct_drop_map_preserves_key_then_value_order() {
+        use hew_cabi::map::HewMapKeyLayout;
+
+        let key_layout = HewMapKeyLayout {
+            value: direct_drop_i64_layout(test_drop_key),
+            hash_fn: Some(test_hash_id),
+            eq_fn: Some(test_eq_id),
+        };
+        let val_layout = direct_drop_i64_layout(test_drop_val);
+
+        DIRECT_DROP_EVENTS.lock().unwrap().clear();
         // SAFETY: map and descriptors are owned by this test.
         unsafe {
             let mut map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const val_layout);
+            let mut fault = ptr::null_mut();
             for (k, v) in [(1_i64, 10_i64), (2, 20), (3, 30)] {
                 let mut probe = HewLayoutMapProbe::empty();
-                assert!(hew_hashmap_probe_begin(
-                    &raw mut probe,
-                    map,
-                    (&raw const k).cast(),
-                    1,
-                ));
-                loop {
-                    match hew_hashmap_probe_step(&raw mut probe) {
-                        0 => break,
-                        1 => {
-                            let mut h = 0;
-                            let mut f = ptr::null_mut();
-                            assert_eq!(
-                                hash_id(
-                                    hew_hashmap_probe_left(&raw const probe),
-                                    &raw mut h,
-                                    &raw mut f
-                                ),
-                                0
-                            );
-                            hew_hashmap_probe_submit_hash(&raw mut probe, h);
-                        }
-                        2 => {
-                            let mut eq = false;
-                            let mut f = ptr::null_mut();
-                            assert_eq!(
-                                eq_id(
-                                    hew_hashmap_probe_left(&raw const probe),
-                                    hew_hashmap_probe_right(&raw const probe),
-                                    &raw mut eq,
-                                    &raw mut f
-                                ),
-                                0
-                            );
-                            hew_hashmap_probe_submit_eq(&raw mut probe, eq);
-                        }
-                        other => panic!("unexpected status {other}"),
-                    }
-                }
+                assert!(
+                    probe::drive(&mut probe, map, (&raw const k).cast(), true, &raw mut fault)
+                        .is_ok()
+                );
                 let (mut rel, mut status) = (ptr::null_mut(), 0);
                 assert!(hew_hashmap_probe_insert_take_checked(
                     &raw mut probe,
@@ -2540,45 +2461,14 @@ mod review_tests {
             }
             let k2 = 2_i64;
             let mut p_rem = HewLayoutMapProbe::empty();
-            assert!(hew_hashmap_probe_begin(
-                &raw mut p_rem,
+            assert!(probe::drive(
+                &mut p_rem,
                 map,
                 (&raw const k2).cast(),
-                0,
-            ));
-            loop {
-                match hew_hashmap_probe_step(&raw mut p_rem) {
-                    0 => break,
-                    1 => {
-                        let mut h = 0;
-                        let mut f = ptr::null_mut();
-                        assert_eq!(
-                            hash_id(
-                                hew_hashmap_probe_left(&raw const p_rem),
-                                &raw mut h,
-                                &raw mut f
-                            ),
-                            0
-                        );
-                        hew_hashmap_probe_submit_hash(&raw mut p_rem, h);
-                    }
-                    2 => {
-                        let mut eq = false;
-                        let mut f = ptr::null_mut();
-                        assert_eq!(
-                            eq_id(
-                                hew_hashmap_probe_left(&raw const p_rem),
-                                hew_hashmap_probe_right(&raw const p_rem),
-                                &raw mut eq,
-                                &raw mut f
-                            ),
-                            0
-                        );
-                        hew_hashmap_probe_submit_eq(&raw mut p_rem, eq);
-                    }
-                    other => panic!("unexpected status {other}"),
-                }
-            }
+                false,
+                &raw mut fault
+            )
+            .is_ok());
             let (mut removed_v, mut rel) = (0_i64, ptr::null_mut());
             assert!(hew_hashmap_probe_remove_take(
                 &raw mut p_rem,
@@ -2587,11 +2477,11 @@ mod review_tests {
                 &raw mut rel,
             ));
             release_walker::hew_release_sync(rel);
-            EVENTS.lock().unwrap().clear();
+            DIRECT_DROP_EVENTS.lock().unwrap().clear();
 
             hew_hashmap_free_layout_walk(map);
         }
-        let log = EVENTS.lock().unwrap().clone();
+        let log = DIRECT_DROP_EVENTS.lock().unwrap().clone();
         assert_eq!(
             log.len(),
             4,

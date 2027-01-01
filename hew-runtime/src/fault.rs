@@ -547,13 +547,22 @@ thread_local! {
     static CRASH_RELEASING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// The actor that owns the work running on this thread: the actor whose turn
-/// this is, or the actor that owns the task running here.
+/// The actor that owns the work running on this thread: the one the running
+/// invocation runs for, else the actor whose turn this is or the actor that
+/// owns the task running here. `init` and a start hook run on the spawner's
+/// turn, so the turn alone names the wrong actor there.
 ///
 /// A spawn site carries it into the new task's thread with
 /// [`with_owning_actor`].
 #[must_use]
 pub(crate) fn owning_actor() -> ActorIncarnation {
+    // SAFETY: a published invocation is live while its segment runs.
+    if let Some(invocation) = unsafe { crate::turn_poll::published_invocation().as_ref() } {
+        let owner = invocation.execution().actor_turn;
+        if !owner.is_none() {
+            return owner;
+        }
+    }
     let actor = crate::actor::hew_actor_self();
     if actor.is_null() {
         return crate::turn_poll::current_owning_actor();
@@ -609,16 +618,10 @@ pub(crate) fn crashing_owner() -> Option<u64> {
     if releasing != 0 {
         return Some(releasing);
     }
-    let actor = crate::actor::hew_actor_self();
-    let id = if actor.is_null() {
-        // Not an actor turn. A task forked by an actor still releases that
-        // actor's resources, and its scope is joined inside the crashing
-        // turn, so the owner is still recorded as crashed here.
-        crate::turn_poll::current_owning_actor().actor_id()
-    } else {
-        // SAFETY: the current context's actor is live for the current turn.
-        unsafe { (*actor).id }
-    };
+    // A task forked by an actor still releases that actor's resources, and its
+    // scope is joined inside the crashing turn, so the owner is still recorded
+    // as crashed here.
+    let id = owning_actor().actor_id();
     if id == 0 {
         return None;
     }

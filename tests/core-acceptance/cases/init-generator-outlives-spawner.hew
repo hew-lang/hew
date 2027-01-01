@@ -1,0 +1,65 @@
+// A generator that `init` makes and first reads belongs to the new actor. What
+// its body holds lives on after the actor that spawned it has ended.
+
+#[resource]
+type Link {
+    label: string;
+    edge: Rc<Option<Link>>;
+}
+
+impl Link {
+    fn close(consume self) {
+        println(f"close {self.label}");
+    }
+}
+
+/// Leaves a cell that only its own value keeps alive.
+fn left(label: string) -> Weak<Option<Link>> {
+    let none: Option<Link> = .None;
+    let cell = Rc.new(none);
+    let weak = cell.downgrade();
+    let linked: Option<Link> = .Some(Link { label: label, edge: cell.clone() });
+    cell.set(linked);
+    weak
+}
+
+gen fn readings() -> i64 {
+    let weak = left("reading");
+    let strong = Rc.new(40);
+    loop {
+        strong.set(strong.get() + 1);
+        yield if weak.upgrade().is_some() { strong.get() } else { -1 };
+    }
+}
+
+actor Child {
+    var values: Generator<i64, ()>;
+    init(skip: i64) {
+        values = readings();
+        for _ in 0..skip {
+            let _ = values.next();
+        }
+    }
+    receive fn read() -> i64 {
+        values.next().expect("value")
+    }
+}
+
+actor Starter {
+    receive fn start() -> Child {
+        spawn Child { skip: 1 }
+    }
+}
+
+fn main() {
+    let starter = spawn Starter;
+    let child = starter.start().expect("child");
+    println(child.read().expect("before"));
+    stop(starter);
+    stopped(starter);
+    println("starter ended");
+    println(child.read().expect("after"));
+    stop(child);
+    stopped(child);
+    println("end");
+}

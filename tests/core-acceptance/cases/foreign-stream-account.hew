@@ -1,0 +1,178 @@
+// A cluster subscription reads from a queue of the runtime, which no actor's
+// account holds. It moves into `init` and into a field, whether the actor that gives it, the one that gets it, or both have a limit. A package's
+// stream of byte images moves in the same way, through a message too. A supervisor's argument joins no
+// account at all.
+
+import std.net.cluster;
+import std.os;
+import std.stream;
+
+extern "C" {
+    fn hew_stream_channel(capacity: i64) -> stream.StreamPair;
+}
+
+actor Named {
+    receive fn ping() {}
+}
+
+fn seen(sub: cluster.Subscription) -> i64 {
+    sub.changes.recv().expect("change");
+    let now = sub.snapshot().expect("snapshot");
+    assert(now.registrations.len() >= sub.initial.registrations.len());
+    1
+}
+
+#[max_heap(20000)]
+actor SmallInit {
+    var total: i64;
+    init(sub: cluster.Subscription) {
+        total = seen(sub);
+    }
+    receive fn total() -> i64 {
+        total
+    }
+}
+
+actor PlainInit {
+    var total: i64;
+    init(sub: cluster.Subscription) {
+        total = seen(sub);
+    }
+    receive fn total() -> i64 {
+        total
+    }
+}
+
+#[max_heap(20000)]
+actor SmallField {
+    let sub: cluster.Subscription;
+    receive fn total() -> i64 {
+        seen(sub)
+    }
+}
+
+actor PlainField {
+    let sub: cluster.Subscription;
+    receive fn total() -> i64 {
+        seen(sub)
+    }
+}
+
+#[max_heap(20000)]
+actor SmallMessage {
+    receive fn total(consume changes: stream.Stream<()>) -> i64 {
+        changes.recv().expect("image");
+        1
+    }
+}
+
+actor PlainMessage {
+    receive fn total(consume changes: stream.Stream<()>) -> i64 {
+        changes.recv().expect("image");
+        1
+    }
+}
+
+fn image() -> stream.Stream<()> {
+    let pair = unsafe {
+        hew_stream_channel(4)
+    };
+    let sink: stream.Sink<()> = stream.pair_sink(pair);
+    let changes: stream.Stream<()> = stream.pair_stream(pair);
+    pair.close();
+    sink.send(()).expect("send");
+    changes
+}
+
+supervisor Tree(sub: cluster.Subscription, text: string) {
+    strategy: one_for_one;
+    intensity: 1 within 1s;
+
+    child named: Named;
+}
+
+fn give(round: string) -> i64 {
+    var total = 0;
+    for way in 0..7 {
+        let sub = cluster.watch().expect("watch");
+        let named = spawn Named;
+        let lease = Node.publish(f"{round}-{way}", named, visibility: .Cluster).expect("publish");
+        total = total + match way {
+            0 => {
+                let a = spawn SmallInit { sub: sub };
+                let n = a.total().expect("init");
+                stop(a);
+                n
+            }
+            1 => {
+                let a = spawn PlainInit { sub: sub };
+                let n = a.total().expect("init");
+                stop(a);
+                n
+            }
+            2 => {
+                let a = spawn SmallField { sub: sub };
+                let n = a.total().expect("field");
+                stop(a);
+                n
+            }
+            3 => {
+                let a = spawn PlainField { sub: sub };
+                let n = a.total().expect("field");
+                stop(a);
+                n
+            }
+            4 => {
+                let tree = spawn Tree { sub: sub, text: round.repeat(50) };
+                tree.named.ping().expect("supervisor");
+                stop(tree);
+                stopped(tree);
+                1
+            }
+            5 => {
+                let a = spawn SmallMessage;
+                let n = a.total(image()).expect("message");
+                stop(a);
+                n
+            }
+            _ => {
+                let a = spawn PlainMessage;
+                let n = a.total(image()).expect("message");
+                stop(a);
+                n
+            }
+        };
+        let _ = lease;
+        stop(named);
+    }
+    total
+}
+
+#[max_heap(100000)]
+actor SmallGiver {
+    receive fn run() -> i64 {
+        give("small")
+    }
+}
+
+actor PlainGiver {
+    receive fn run() -> i64 {
+        give("plain")
+    }
+}
+
+fn main() {
+    let key = f"{os.temp_dir()}/hew-sub-account-{os.pid()}.key";
+    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: key, cluster: "", seeds: Vec.new() }).expect("start node");
+    let small = spawn SmallGiver;
+    println(f"limited giver {small.run().expect("small")}");
+    let plain = spawn PlainGiver;
+    println(f"unlimited giver {plain.run().expect("plain")}");
+    println(f"main {give("main")}");
+    stop(small);
+    stopped(small);
+    stop(plain);
+    stopped(plain);
+    Node.shutdown();
+    println("end");
+}

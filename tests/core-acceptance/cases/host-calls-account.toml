@@ -1,0 +1,15 @@
+[[case]]
+id = "host-calls-account"
+intent = "A cancelled file read, the headers of an HTTP request and the settings of a refused node leave the account of a memory-limited actor right, round after round."
+source = "cases/host-calls-account.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads"]
+platforms = ["linux", "macos", "freebsd"]
+
+[case.expected]
+stdout = """
+late 0 hosts 20 refused 20
+end
+"""
+exit = 0

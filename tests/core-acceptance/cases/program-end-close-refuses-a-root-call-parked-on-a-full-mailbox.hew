@@ -55,14 +55,16 @@ fn main() {
     let relayed = spawn Slow { probe: relay_probe, gate: relayed_gate };
     var sent = 0;
     // Wait until the first call is running, so its slot is free again and
-    // only the next call fits: the split below does not depend on when
-    // `direct` takes its first message.
+    // only the next call fits. Both are sent before the stop is asked for, so
+    // the split below does not depend on the clock.
     if mailbox(direct).work().is_ok() {
         sent += 1;
     }
     while probe.count().expect("probe") < 1 {
         sleep(1ms);
     }
+    mailbox(direct).work().expect("sent");
+    sent += 1;
     defer {
         println(f"main sent {sent}");
     }
@@ -70,7 +72,7 @@ fn main() {
     let stopper = spawn Stopper;
     let _ = mailbox(relay).forward();
     let _ = mailbox(stopper).stop_soon();
-    for _ in 0..4 {
+    for _ in 0..3 {
         mailbox(direct).work().expect("sent");
         sent += 1;
     }

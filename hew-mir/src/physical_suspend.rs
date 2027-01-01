@@ -244,6 +244,10 @@ pub(super) fn semantic_callables(
                     operation,
                     hew_sir::ActorOperation::SelfHandle(_)
                         | hew_sir::ActorOperation::MailboxLimits
+                        | hew_sir::ActorOperation::LocalObservation {
+                            kind: hew_sir::LocalObservationKind::Unlink,
+                            ..
+                        }
                         | hew_sir::ActorOperation::Submit { .. }
                         | hew_sir::ActorOperation::TimerSchedule { .. }
                 ) {
@@ -634,6 +638,10 @@ pub(super) fn terminator_dependencies(
             operation,
             hew_sir::ActorOperation::SelfHandle(_)
                 | hew_sir::ActorOperation::MailboxLimits
+                | hew_sir::ActorOperation::LocalObservation {
+                    kind: hew_sir::LocalObservationKind::Unlink,
+                    ..
+                }
                 | hew_sir::ActorOperation::Submit { .. }
                 | hew_sir::ActorOperation::TimerSchedule { .. }
         ) {

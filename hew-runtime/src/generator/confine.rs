@@ -258,6 +258,8 @@ mod tests {
             ])
             // An unreadable record still marks the process as a generator.
             .env("HEW_GENERATE_POLICY", "{}")
+            // LeakSanitizer stops a process through the calls that are refused here.
+            .env("LSAN_OPTIONS", "detect_leaks=0")
             .output()
             .unwrap();
         assert!(

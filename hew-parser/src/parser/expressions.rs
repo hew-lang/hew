@@ -323,6 +323,13 @@ impl Parser<'_> {
         self.parse_expr()
     }
 
+    /// Parse a match guard or a `select` source, where `(ready) =>` is the end
+    /// of the expression and its arm's arrow, not a closure in the old form.
+    pub(crate) fn parse_expr_before_arrow(&mut self) -> Option<Spanned<Expr>> {
+        let _guard = self.set_struct_literal_rule(StructLiteralRule::AllowedBeforeArrow);
+        self.parse_expr()
+    }
+
     /// Run `f` with the `no_struct_literal` restriction lifted. Used when the
     /// parser descends through an unambiguous delimiter (`(...)`, `[...]`, call
     /// args, index, struct body): the enclosing `{` is no longer the condition's
@@ -1207,6 +1214,8 @@ impl Parser<'_> {
             }
             Token::LeftParen => {
                 self.advance();
+                let arrow_ends_expr =
+                    self.struct_literal_rule.get() == StructLiteralRule::AllowedBeforeArrow;
                 // Inside `(...)` the enclosing `{` is no longer the condition's
                 // block, so a struct literal here is unambiguous — lift the
                 // restriction for the parenthesised sub-expression (e.g.
@@ -1218,7 +1227,9 @@ impl Parser<'_> {
                 // so we can surface a typed diagnostic
                 // rather than a cryptic parse error when `=>` is encountered later.
                 let saved_pos = self.save_pos();
-                let is_old_paren_lambda = if self.try_parse_lambda_params().is_some() {
+                let is_old_paren_lambda = if arrow_ends_expr {
+                    false
+                } else if self.try_parse_lambda_params().is_some() {
                     if self.expect(&Token::RightParen).is_some() {
                         // Check for optional return type annotation then `=>`
                         if self.eat(&Token::Arrow) {
@@ -2339,7 +2350,7 @@ impl Parser<'_> {
         // In `match spawn s.jobs { ... } { ... }`, explicit keys cannot
         // begin an arm. Empty and single shorthand keys also need the
         // following block (or postfix dot) to disambiguate them.
-        let keys = if allow_empty && self.struct_literal_rule.get() != StructLiteralRule::Allowed {
+        let keys = if allow_empty && !self.struct_literal_rule.get().allows_every_form() {
             let after = match self.peek_at(self.pos + 1) {
                 Some(Token::RightBrace) => Some(self.pos + 2),
                 Some(token)

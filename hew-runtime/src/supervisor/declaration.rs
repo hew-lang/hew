@@ -277,14 +277,17 @@ pub(super) fn register_native_roster(
     Some(plan)
 }
 
-pub(super) unsafe fn release_unadopted_config(
+/// Release a supervisor's or a member's arguments. They left the account of the
+/// code that started it ([`crate::owned_value_budget::actor`]), so the release
+/// belongs to no account either, whichever actor's turn it runs on.
+pub(super) unsafe fn release_config(
     config: *mut c_void,
     config_drop: Option<unsafe extern "C" fn(*mut c_void)>,
 ) {
     if !config.is_null() {
         if let Some(drop_fn) = config_drop {
             // SAFETY: the caller still owns the unadopted config and its fields.
-            unsafe { drop_fn(config) };
+            crate::owned_value_budget::with_value_owner(&None, || unsafe { drop_fn(config) });
         }
         // SAFETY: generated construction allocated this buffer with buf_malloc.
         unsafe { crate::mem::buf_free(config) }; // ALLOCATOR-PAIRING: GlobalAlloc
@@ -719,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn release_unadopted_config_handle_null() {
+    fn release_config_accepts_null() {
         static DROPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         unsafe extern "C" fn drop_cfg(_p: *mut c_void) {
             DROPS.fetch_add(1, Ordering::SeqCst);
@@ -728,7 +731,7 @@ mod tests {
         // SAFETY: null config must not call drop_fn; null fault must not be written.
         unsafe {
             DROPS.store(0, Ordering::SeqCst);
-            super::release_unadopted_config(ptr::null_mut(), Some(drop_cfg));
+            super::release_config(ptr::null_mut(), Some(drop_cfg));
             assert_eq!(DROPS.load(Ordering::SeqCst), 0);
         }
     }

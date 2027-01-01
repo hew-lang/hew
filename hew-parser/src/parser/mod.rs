@@ -876,11 +876,19 @@ impl Drop for RecursionGuard {
 pub(crate) enum StructLiteralRule {
     /// Every record literal form, shorthand fields included.
     Allowed,
+    /// As `Allowed`, in an expression that the `=>` of its arm ends.
+    AllowedBeforeArrow,
     /// A record literal, except one whose body is empty (`{}`) or a single
     /// shorthand field (`{ name }`), which reads as the following block.
     ExplicitFieldsOnly,
     /// No bare record literal: the `{` opens the following block.
     Forbidden,
+}
+
+impl StructLiteralRule {
+    pub(crate) fn allows_every_form(self) -> bool {
+        matches!(self, Self::Allowed | Self::AllowedBeforeArrow)
+    }
 }
 
 /// Restores the struct-literal rule to its previous value on drop.

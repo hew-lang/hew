@@ -69,6 +69,8 @@ struct Interrupts {
 
 impl Interrupts {
     fn hold() -> Self {
+        #[cfg(windows)]
+        console::answer_first();
         Self {
             // SAFETY: only sets a signal disposition.
             #[cfg(unix)]
@@ -87,6 +89,8 @@ impl Interrupts {
         unsafe {
             libc::signal(libc::SIGINT, libc::SIG_IGN);
         }
+        #[cfg(windows)]
+        console::answer_first();
     }
 
     fn release_during<T>(&self, submission: impl FnOnce() -> T) -> T {
@@ -95,9 +99,46 @@ impl Interrupts {
         unsafe {
             libc::signal(libc::SIGINT, self.of_program);
         }
+        #[cfg(windows)]
+        console::SUBMISSION_RUNS.store(true, Ordering::SeqCst);
         let result = submission();
+        #[cfg(windows)]
+        console::SUBMISSION_RUNS.store(false, Ordering::SeqCst);
         self.hold_again();
         result
+    }
+}
+
+/// Windows asks a process's handlers about Ctrl-C, latest first, on a thread
+/// of its own.
+#[cfg(windows)]
+mod console {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT;
+    use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_C_EVENT};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+
+    pub static SUBMISSION_RUNS: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "system" fn answer(event: u32) -> i32 {
+        if event != CTRL_C_EVENT {
+            return 0;
+        }
+        if SUBMISSION_RUNS.load(Ordering::SeqCst) {
+            // SAFETY: ends this process, as an unhandled Ctrl-C does.
+            unsafe { TerminateProcess(GetCurrentProcess(), STATUS_CONTROL_C_EXIT.cast_unsigned()) };
+        }
+        1
+    }
+
+    /// Answer before any handler installed until now.
+    pub fn answer_first() {
+        // SAFETY: registers a handler with the signature the console expects.
+        unsafe {
+            SetConsoleCtrlHandler(Some(answer), 0);
+            SetConsoleCtrlHandler(Some(answer), 1);
+        }
     }
 }
 

@@ -706,6 +706,12 @@ impl ConsoleInterrupts {
         }
         Self
     }
+
+    /// Whether a Ctrl-C arrived since this was last asked.
+    #[expect(clippy::unused_self, reason = "counting them requires the handler")]
+    pub(crate) fn take(&self) -> bool {
+        CONSOLE_INTERRUPTS.swap(0, std::sync::atomic::Ordering::SeqCst) > 0
+    }
 }
 
 #[cfg(windows)]
@@ -1366,9 +1372,21 @@ impl Drop for BoundedChild {
 /// *why* it died. Capturing it lets the eval boundary synthesize a meaningful
 /// message instead of failing silently. Returns `None` on non-Unix platforms.
 #[cfg(unix)]
-fn terminating_signal(status: ExitStatus) -> Option<i32> {
+pub(crate) fn terminating_signal(status: ExitStatus) -> Option<i32> {
     use std::os::unix::process::ExitStatusExt;
     status.signal()
+}
+
+/// Whether Ctrl-C ended a process, which reports it as its platform does.
+pub(crate) fn interrupted(status: ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        terminating_signal(status) == Some(libc::SIGINT)
+    }
+    #[cfg(not(unix))]
+    {
+        status.code() == Some(STATUS_CONTROL_C_EXIT.cast_signed())
+    }
 }
 
 /// How a program a runner started ended, as the runner must end in turn.
@@ -1439,7 +1457,7 @@ pub(crate) fn die_by_signal(signal: i32) -> ! {
 }
 
 #[cfg(not(unix))]
-fn terminating_signal(_status: ExitStatus) -> Option<i32> {
+pub(crate) fn terminating_signal(_status: ExitStatus) -> Option<i32> {
     None
 }
 

@@ -11,17 +11,14 @@
 //! serves at most [`MAX_CONNECTIONS`] clients at once. The default listener
 //! leaves further clients in the backlog. Explicit limits reject excess clients.
 
-use super::headers_vec::{string_pair_elem_layout, HewStringPair};
 use super::runtime::record_failure;
+pub use super::server_entries::*;
 use crate::bind_addr::normalize_bind_addr;
 use crate::network_runtime::runtime;
 use bytes::Bytes;
 use connection::{plain_response, Body, Content, Outgoing, Wire};
 use hew_cabi::sink::{set_last_error, HewSink};
-use hew_cabi::string::{
-    string_as_bytes, string_as_str, string_from_str, string_from_utf8, string_release, HewString,
-};
-use hew_cabi::vec::HewVec;
+use hew_cabi::string::{string_as_bytes, string_as_str, string_from_utf8, HewString};
 use hew_runtime::async_io::library::{
     self, start_operation, take_library_result, LibraryOperation, OperationKind,
 };
@@ -33,7 +30,6 @@ use hyper::body::Incoming;
 use hyper::header::HeaderValue;
 use hyper::{Request, Response, StatusCode};
 use std::collections::VecDeque;
-use std::ffi::c_void;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -51,39 +47,6 @@ fn set_listen_error(errno: i64, detail: String) {
 
 fn clear_listen_error() {
     crate::http::client::clear_http_last_error();
-}
-
-/// Return the errno of this actor's most recent failed HTTP server call, or 0
-/// when it failed without one or succeeded.
-#[no_mangle]
-pub extern "C" fn hew_http_last_listen_errno() -> i64 {
-    hew_runtime::parse_error_slot::get_errno(hew_runtime::parse_error_slot::ErrorSlotKind::Http)
-}
-
-/// Report whether `srv` is backed by a bound listener.
-///
-/// A failed [`hew_http_server_new`] returns null, which is indistinguishable
-/// from a live server until it is asked.
-///
-/// # Safety
-///
-/// `srv` must be null or a pointer previously returned by
-/// [`hew_http_server_new`].
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_server_is_valid(srv: *const HewHttpServer) -> bool {
-    !srv.is_null()
-}
-
-/// Return the TCP port selected for a bound server, or -1 for an invalid
-/// handle.
-///
-/// # Safety
-///
-/// `srv` must be null or a pointer returned by [`hew_http_server_new`].
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_server_port(srv: *const HewHttpServer) -> i32 {
-    // SAFETY: non-null `srv` is valid per the caller contract.
-    unsafe { srv.as_ref() }.map_or(-1, |server| i32::from(server.address.port()))
 }
 
 const MAX_BODY_SIZE: i64 = 10 * 1024 * 1024;
@@ -114,7 +77,15 @@ impl std::fmt::Debug for HewHttpServer {
 }
 
 impl HewHttpServer {
-    fn stop_accepting(&self) {
+    pub(super) fn port(&self) -> u16 {
+        self.address.port()
+    }
+
+    pub(super) fn cancel_connections(&self) {
+        self.queue.cancelled.send_replace(());
+    }
+
+    pub(super) fn stop_accepting(&self) {
         self.queue.close();
         let listener = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = listener.recv();
@@ -142,9 +113,7 @@ impl std::fmt::Debug for HewHttpRequest {
 
 /// A request that awaits its response.
 struct Inner {
-    method: String,
-    target: String,
-    headers: Vec<(String, String)>,
+    head: Head,
     /// Held by a body read in progress.
     exchange: tokio::sync::Mutex<Option<Exchange>>,
     /// The part of the body no read has returned yet.
@@ -178,9 +147,11 @@ impl HewHttpRequest {
         };
         Self {
             inner: Some(Arc::new(Inner {
-                method: request.method().to_string(),
-                target,
-                headers,
+                head: Head {
+                    method: request.method().to_string(),
+                    target,
+                    headers,
+                },
                 exchange: tokio::sync::Mutex::new(Some(Exchange {
                     body: RequestBody {
                         incoming: Some(request.into_body()),
@@ -196,13 +167,8 @@ impl HewHttpRequest {
         }
     }
 
-    fn header(&self, name: &str) -> Option<&str> {
-        self.inner
-            .as_ref()?
-            .headers
-            .iter()
-            .find(|(field, _)| field.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+    pub(super) fn head(&self) -> Option<&Head> {
+        Some(&self.inner.as_ref()?.head)
     }
 }
 
@@ -652,14 +618,6 @@ async fn send_response(
     let _ = exchange.response.send(response);
 }
 
-fn validate_http_status(status: i32) -> Option<StatusCode> {
-    let status = u16::try_from(status).ok()?;
-    if !(100..=599).contains(&status) {
-        return None;
-    }
-    StatusCode::from_u16(status).ok()
-}
-
 /// The head of a response, or why it cannot be sent.
 ///
 /// # Safety
@@ -668,26 +626,16 @@ unsafe fn response_head(
     status: i32,
     content_type: *const HewString,
 ) -> Result<(StatusCode, Option<HeaderValue>), String> {
-    let status_code = validate_http_status(status)
-        .ok_or_else(|| format!("invalid HTTP response status {status}: expected 100..=599"))?;
     // SAFETY: the caller lends the string.
     let content_type = unsafe { string_as_str(content_type) };
-    Ok((status_code, content_type_header(content_type)?))
-}
-
-fn content_type_header(value: &str) -> Result<Option<HeaderValue>, String> {
-    if value.contains('\0') {
-        return Err("invalid Content-Type: value contains NUL".to_owned());
-    }
-    if value.is_empty() {
-        return Ok(None);
-    }
-    if !value.bytes().all(|byte| (b' '..0x7f).contains(&byte)) {
-        return Err("invalid Content-Type: value contains forbidden bytes".to_owned());
-    }
-    HeaderValue::from_str(value)
-        .map(Some)
-        .map_err(|_| "invalid Content-Type: value contains forbidden bytes".to_owned())
+    check_response_head(status, content_type)?;
+    let status = u16::try_from(status).map_err(|error| error.to_string())?;
+    let status = StatusCode::from_u16(status).map_err(|error| error.to_string())?;
+    let content_type = (!content_type.is_empty())
+        .then(|| HeaderValue::from_str(content_type))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    Ok((status, content_type))
 }
 
 // ---------------------------------------------------------------------------
@@ -923,28 +871,6 @@ pub unsafe extern "C" fn hew_async_http_take_request(
     }
 }
 
-/// Whether a request handle is live.
-#[no_mangle]
-pub extern "C" fn hew_http_request_is_valid(req: *const HewHttpRequest) -> bool {
-    !req.is_null()
-}
-
-/// Whether an incoming request contains a header, including an empty value.
-///
-/// # Safety
-/// `req` and `name` must be live borrowed handles or null.
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_request_has_header(
-    req: *const HewHttpRequest,
-    name: *const HewString,
-) -> bool {
-    // SAFETY: the caller lends both handles for this call.
-    let (Some(request), name) = (unsafe { req.as_ref() }, unsafe { string_as_str(name) }) else {
-        return false;
-    };
-    request.header(name).is_some()
-}
-
 /// Set max request body size (in bytes) for future received requests.
 ///
 /// Returns 0 on success, -1 on invalid input.
@@ -1019,36 +945,6 @@ pub unsafe extern "C" fn hew_http_server_set_request_timeout_ms(
     0
 }
 
-/// Return the HTTP method of the request as an owned managed string.
-///
-/// # Safety
-///
-/// `req` must be a valid pointer to a [`HewHttpRequest`] whose `inner` is
-/// `Some`.
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_request_method(req: *const HewHttpRequest) -> *mut HewString {
-    // SAFETY: req is null or was allocated by hew_async_http_take_request.
-    match unsafe { req.as_ref() }.and_then(|request| request.inner.as_ref()) {
-        Some(inner) => string_from_str(&inner.method),
-        None => std::ptr::null_mut(),
-    }
-}
-
-/// Return the URL path of the request as an owned managed string.
-///
-/// # Safety
-///
-/// `req` must be a valid pointer to a [`HewHttpRequest`] whose `inner` is
-/// `Some`.
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_request_path(req: *const HewHttpRequest) -> *mut HewString {
-    // SAFETY: req is null or was allocated by hew_async_http_take_request.
-    match unsafe { req.as_ref() }.and_then(|request| request.inner.as_ref()) {
-        Some(inner) => string_from_str(&inner.target),
-        None => std::ptr::null_mut(),
-    }
-}
-
 /// Read the request body to its end.
 ///
 /// # Safety
@@ -1117,60 +1013,6 @@ pub unsafe extern "C" fn hew_async_http_take_body(
             return 1;
         }
         i32::from(record_failure(operation, "http.request.body").is_some())
-    }
-}
-
-/// Return the value of the named HTTP header as an owned managed string.
-///
-/// Header name matching is case-insensitive. Returns null with no error
-/// recorded when the header is absent; records an `InvalidArgument` error
-/// (`errno == -1`) and returns null if `req` is null/already responded to or
-/// `name` is empty, contains NUL or is not a valid HTTP header name.
-///
-/// # Safety
-///
-/// * `req` must be a valid pointer to a [`HewHttpRequest`] whose `inner` is
-///   `Some`, or null.
-/// * `name` must be a live managed string handle, or null.
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_request_header(
-    req: *const HewHttpRequest,
-    name: *const HewString,
-) -> *mut HewString {
-    clear_listen_error();
-    if req.is_null() {
-        set_listen_error(-1, "http.request.header: invalid request handle".to_owned());
-        return std::ptr::null_mut();
-    }
-    // SAFETY: req was allocated by hew_async_http_take_request and is valid.
-    let request = unsafe { &*req };
-    // SAFETY: the caller borrows a live managed string (null means empty).
-    let name_str = unsafe { string_as_str(name) };
-    if name_str.contains('\0') {
-        set_listen_error(-1, "http.request.header: name contains NUL".to_owned());
-        return std::ptr::null_mut();
-    }
-    if name_str.is_empty() {
-        set_listen_error(-1, "http.request.header: header name is empty".to_owned());
-        return std::ptr::null_mut();
-    }
-    if hyper::header::HeaderName::from_bytes(name_str.as_bytes()).is_err() {
-        set_listen_error(
-            -1,
-            format!("http.request.header: invalid header name `{name_str}`"),
-        );
-        return std::ptr::null_mut();
-    }
-    if request.inner.is_none() {
-        set_listen_error(
-            -1,
-            "http.request.header: request already responded to".to_owned(),
-        );
-        return std::ptr::null_mut();
-    }
-    match request.header(name_str) {
-        Some(value) => string_from_str(value),
-        None => std::ptr::null_mut(),
     }
 }
 
@@ -1318,141 +1160,6 @@ pub unsafe extern "C" fn hew_http_respond_stream(
         outgoing,
     ));
     sink
-}
-
-/// Release the listener and finish pending accepts without aborting responses.
-///
-/// # Safety
-///
-/// `srv` is null or a live borrowed server.
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_server_stop_accepting(srv: *const HewHttpServer) {
-    // SAFETY: the caller lends a live server, or null.
-    if let Some(server) = unsafe { srv.as_ref() } {
-        server.stop_accepting();
-    }
-}
-
-/// Stop accepting and interrupt all remaining connections, including drains.
-///
-/// # Safety
-///
-/// `srv` is null or a live borrowed server.
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_server_cancel_connections(srv: *const HewHttpServer) {
-    // SAFETY: the caller lends a live server, or null.
-    if let Some(server) = unsafe { srv.as_ref() } {
-        server.stop_accepting();
-        server.queue.cancelled.send_replace(());
-    }
-}
-
-/// Close and free the HTTP server. Requests already accepted, and their
-/// responses, go on.
-///
-/// # Safety
-///
-/// `srv` must be a valid pointer previously returned by [`hew_http_server_new`],
-/// and must not have been freed already.
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_server_close(srv: *mut HewHttpServer) {
-    if srv.is_null() {
-        return;
-    }
-    // SAFETY: srv was allocated with Box::into_raw in hew_http_server_new.
-    drop(unsafe { Box::from_raw(srv) });
-}
-
-/// Free a request handle. The client of one that was not responded to gets a
-/// server error.
-///
-/// # Safety
-///
-/// `req` must be a valid pointer previously returned by
-/// [`hew_async_http_take_request`], and must not have been freed already.
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_request_free(req: *mut HewHttpRequest) {
-    if req.is_null() {
-        return;
-    }
-    // SAFETY: req was allocated with Box::into_raw by its accept.
-    drop(unsafe { Box::from_raw(req) });
-}
-
-// ---------------------------------------------------------------------------
-// Bulk header accessor
-// ---------------------------------------------------------------------------
-
-/// Return a new `Vec<(String, String)>` containing all headers from `req`.
-///
-/// Each element is a `(name, value)` pair of managed strings.  The
-/// returned `HewVec` is backed by an owned-element descriptor
-/// (`string_pair_elem_layout`) so that Hew's compiled destructor can call
-/// `hew_vec_free_owned` when the binding goes out of scope — freeing both
-/// strings in every pair via `string_pair_drop_thunk`.
-///
-/// Records an `InvalidArgument` error (`errno == -1`) and returns an empty
-/// vector if `req` is null or has already been responded to. Allocation
-/// failure records an error and returns null.
-///
-/// # Safety
-///
-/// `req` must be a valid [`HewHttpRequest`] pointer, or null.
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_request_headers(req: *const HewHttpRequest) -> *mut HewVec {
-    clear_listen_error();
-    // Build an owned-element Vec backed by the string-pair descriptor.  The
-    // Hew drop spine calls `hew_vec_free_owned` on this binding, which invokes
-    // `string_pair_drop_thunk` on every live element.
-    let layout = string_pair_elem_layout();
-    // SAFETY: `layout` is a fully-populated descriptor on the caller's stack;
-    // `hew_vec_new_with_elem_layout` copies it into the vec's inline storage.
-    let mut vec = unsafe { hew_cabi::vec::hew_vec_new_with_elem_layout(&raw const layout) };
-    if vec.is_null() {
-        set_listen_error(
-            0,
-            "http.request.headers: allocation failed while allocating header vector".to_owned(),
-        );
-        return std::ptr::null_mut();
-    }
-    if req.is_null() {
-        set_listen_error(
-            -1,
-            "http.request.headers: invalid request handle".to_owned(),
-        );
-        return vec;
-    }
-    // SAFETY: req is a valid HewHttpRequest per caller contract.
-    let request = unsafe { &*req };
-    let Some(inner) = request.inner.as_ref() else {
-        set_listen_error(
-            -1,
-            "http.request.headers: request already responded to".to_owned(),
-        );
-        return vec;
-    };
-    for (name, value) in &inner.headers {
-        let pair = HewStringPair {
-            name: string_from_str(name),
-            value: string_from_str(value),
-        };
-        // push_owned: memcpy the pair into the slot, then `string_pair_clone_thunk`
-        // bumps the refcount on both strings (rc: 1→2).
-        // SAFETY: vec is a valid owned-layout HewVec; &pair is a HewStringPair.
-        unsafe {
-            hew_cabi::vec::hew_vec_push_owned(
-                &raw mut vec,
-                std::ptr::addr_of!(pair).cast::<c_void>(),
-            );
-        }
-        // Release the source copy (rc: 2→1).  The vec slot is now the sole owner.
-        // SAFETY: pair.name and pair.value are managed strings.
-        unsafe {
-            string_release(pair.name);
-            string_release(pair.value);
-        }
-    }
-    vec
 }
 
 #[cfg(test)]

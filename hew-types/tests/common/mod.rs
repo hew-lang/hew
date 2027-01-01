@@ -78,6 +78,14 @@ pub fn typecheck_wasm(source: &str) -> TypeCheckOutput {
     checker.check_program(&program)
 }
 
+pub fn typecheck_wasm_side_module(source: &str) -> TypeCheckOutput {
+    let program = parse_program(source);
+    let mut checker = checker();
+    checker.enable_wasm_target();
+    checker.enable_wasm_module_host();
+    checker.check_program(&program)
+}
+
 pub fn warnings_of_kind<'a>(
     output: &'a TypeCheckOutput,
     kind: &TypeErrorKind,

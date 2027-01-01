@@ -17,6 +17,7 @@ use crate::{FrontendOptions, SourceSet};
 enum Mode {
     Native,
     Wasm,
+    WasmModule,
 }
 
 /// A static source table has one identity for the lifetime of the process.
@@ -166,7 +167,9 @@ impl FrontendOptions {
             roots,
             filesystem,
             width: self.target.pointer_width(),
-            mode: if self.target.is_wasm_target() {
+            mode: if self.target.wasm_module_host {
+                Mode::WasmModule
+            } else if self.target.is_wasm_target() {
                 Mode::Wasm
             } else {
                 Mode::Native

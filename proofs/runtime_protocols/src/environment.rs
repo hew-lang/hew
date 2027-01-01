@@ -149,17 +149,9 @@ pub mod pid {
     }
 }
 
-#[cfg(not(any(
-    feature = "cancellation_delivery",
-    feature = "await_race",
-    feature = "read_slot"
-)))]
+#[cfg(not(feature = "cancellation_delivery"))]
 type Token = ();
-#[cfg(any(
-    feature = "cancellation_delivery",
-    feature = "await_race",
-    feature = "read_slot"
-))]
+#[cfg(feature = "cancellation_delivery")]
 type Token = crate::cancel_token::HewCancellationToken;
 
 pub mod execution_context {
@@ -195,16 +187,6 @@ pub mod execution_context {
     }
 }
 
-pub mod resume {
-    use super::*;
-    pub static WAKES: AtomicUsize = AtomicUsize::new(0);
-    pub fn enqueue_resume_by_incarnation(actor: crate::lifetime::live_actors::ActorIncarnation) {
-        if !actor.is_none() {
-            WAKES.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-}
-
 pub mod fault {
     pub struct HewFault;
     impl HewFault {
@@ -233,9 +215,7 @@ pub mod coro_state {
 
 #[cfg(any(
     feature = "timer",
-    feature = "await_race",
     feature = "sleep_teardown",
-    feature = "read_slot",
     feature = "semaphore",
     feature = "reactor_loom"
 ))]
@@ -265,14 +245,6 @@ pub mod trap_code {
     }
     pub fn stamp_current_actor_error_code(_: i32) -> bool {
         true
-    }
-}
-
-#[cfg(feature = "read_slot")]
-pub mod bytes {
-    pub use crate::bytes_value::BytesTriple;
-    pub unsafe fn hew_bytes_drop(_: *mut u8) {
-        panic!("payload buffers are outside the readiness-slot contract");
     }
 }
 

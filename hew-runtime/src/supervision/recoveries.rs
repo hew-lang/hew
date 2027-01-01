@@ -257,6 +257,14 @@ impl Recoveries {
         }
     }
 
+    /// `id` neither answers for `role` nor takes it any more.
+    pub(super) fn drop_failed(&mut self, id: RecoveryId, role: RoleIx) {
+        if let Some(recovery) = self.all.get_mut(&id) {
+            recovery.failed.remove(&role);
+        }
+        self.let_go(id, role);
+    }
+
     /// `id` does not take `role` any more.
     pub(super) fn let_go(&mut self, id: RecoveryId, role: RoleIx) {
         if let Some(recovery) = self.all.get_mut(&id) {

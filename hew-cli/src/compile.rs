@@ -109,7 +109,7 @@ pub(crate) fn frontend_options(target: &TargetSpec, options: &CompileOptions) ->
         session_type_seed: None,
         no_typecheck: options.no_typecheck,
         warnings_as_errors: options.werror,
-        target: crate::session_target(target),
+        target: crate::build_target(target, &options.link),
         pkg_path: options.pkg_path.clone(),
         project_dir: options.project_dir.clone(),
         import_dirs: options.import_dirs.clone(),

@@ -53,6 +53,46 @@ const { status, exitCode, files } = await result;
 
 `run(options)` does the same on the calling thread.
 
+## HTTP
+
+A program that uses `std.net.http.server` or `std.net.http.client` runs on a
+network that exists only inside its page. The page is told when the program
+listens, and sends it requests:
+
+```js
+const { request } = runInWorker(
+  worker,
+  { runtime, program },
+  { onListen: (port, open) => console.log(port, open) },
+);
+const { status, headers, body } = await request({
+  port: 8080,
+  method: "POST",
+  target: "/items?page=2",
+  headers: [["content-type", "text/plain"]],
+  body: "hello",
+});
+```
+
+A second argument takes `onHead` and `onChunk`, which report a streamed
+response as it arrives, and an `AbortSignal`. Show HTML from a program in an
+`<iframe sandbox>`, so that it cannot act as your page.
+
+- `localhost`, `127.0.0.0/8`, `[::1]` and `*.localhost` are the program itself.
+- Requests to other sites fail unless you pass `outside: true`. They then go
+  through the browser's `fetch`, so the site must allow requests from your page
+  (CORS), and an `https` page cannot reach `http` sites. They carry no cookies
+  and no referrer. Private network addresses are always refused.
+- A request arrives with its whole body. The server's limits on connections and
+  slow clients are checked but have nothing to act on.
+- Once a program uses HTTP, its delays take real time, and `timeLimitMs` does
+  not count the time it spends waiting. Give people a way to stop a server.
+
+The host pauses the program while it waits, which needs WebAssembly JavaScript
+Promise Integration: Chrome or Edge 137, Firefox 153, Safari 27, or Node 24.
+`supportsHttp` says whether the engine has it. Without it, a program that uses
+HTTP is refused before it starts, and every other program runs.
+
 Runs on one thread or worker take turns, and each run's `timeLimitMs` starts
 when its turn does.
 
@@ -61,7 +101,7 @@ What a program sees:
 - **stdin**: the bytes given, then end of input.
 - **Files**: `files` becomes the working directory `.`, held in memory.
   The result returns the directory as the program left it.
-- **Time**: monotonic time is virtual — a sleep returns at once with the clock
+- **Time**: unless it uses HTTP, monotonic time is virtual — a sleep returns at once with the clock
   moved to its deadline, so timers order as they would natively without
   waiting. Wall-clock (`CLOCKID_REALTIME`) time uses a fixed deterministic epoch
   by default, or the host wall clock when `live: true`.
@@ -93,6 +133,13 @@ If the probe runs out of space, the guest fails at function entry. Cleanup
 can use part of the reserve. Each call during that unwind checks for room
 to return a fault. A successful full probe restores the ordinary interval.
 The runtime's linear stack limit still applies.
+
+In Chromium and Firefox, a program that uses HTTP runs on a stack of its own
+so that it can pause for a request. The probe can't measure that stack. The
+browser compiler therefore makes each function of such a program reserve its
+likely share of it on the linear stack as well, where the entry check counts
+it. Modules from `hew build --link=dynamic` don't, so there a deep recursion
+can still end without cleanup. Safari's engine has one stack for both.
 
 An engine can still exhaust its stack outside a check. In that case the
 guest has already unwound. The host writes `hew: failure: StackOverflow (215)`

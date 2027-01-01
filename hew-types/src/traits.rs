@@ -3,11 +3,11 @@
 //! This module handles both built-in marker traits (Send, Copy, etc.)
 //! and user-defined traits with methods.
 
+use crate::capability_walk::outgrows;
 use crate::ty::Ty;
 use crate::BuiltinType;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 
 /// Built-in marker traits that are automatically derived.
 #[derive(
@@ -185,10 +185,12 @@ struct MarkerQuery {
 struct MarkerDerivation<'a> {
     ids: HashMap<MarkerTrait, HashMap<std::rc::Rc<Ty>, QueryId>>,
     queries: Vec<MarkerQuery>,
-    pending: VecDeque<QueryId>,
+    pending: Vec<QueryId>,
     current: Option<QueryId>,
     spawn: bool,
     registry: &'a TraitRegistry,
+    /// A growing instance was refused. The rest of its graph may have no end.
+    endless: bool,
     type_param_bound: &'a dyn Fn(&Ty, MarkerTrait) -> bool,
 }
 
@@ -211,10 +213,11 @@ impl<'a> MarkerDerivation<'a> {
         Self {
             ids: HashMap::default(),
             queries: Vec::new(),
-            pending: VecDeque::new(),
+            pending: Vec::new(),
             current: None,
             spawn: false,
             registry,
+            endless: false,
             type_param_bound,
         }
     }
@@ -222,7 +225,7 @@ impl<'a> MarkerDerivation<'a> {
     fn schedule(&mut self, id: QueryId) {
         if !self.queries[id].queued {
             self.queries[id].queued = true;
-            self.pending.push_back(id);
+            self.pending.push(id);
         }
     }
 
@@ -255,6 +258,7 @@ impl<'a> MarkerDerivation<'a> {
             None
         };
         let mut growing = false;
+        let mut around = Vec::new();
         while let Some(previous) = ancestor {
             let previous_query = &self.queries[previous];
             if previous_query.marker == marker {
@@ -266,6 +270,9 @@ impl<'a> MarkerDerivation<'a> {
                     Ty::Named { head, args },
                 ) = (previous_query.ty.as_ref(), ty)
                 {
+                    if old_head == head {
+                        around.push(previous_query.ty.size());
+                    }
                     if old_head == head
                         && old.len() == args.len()
                         && old != args
@@ -282,6 +289,8 @@ impl<'a> MarkerDerivation<'a> {
             }
             ancestor = previous_query.parent;
         }
+        growing |= !around.is_empty() && outgrows(ty.size(), around.into_iter());
+        self.endless |= growing;
         self.queries[id].proven = !growing;
         if !growing {
             self.schedule(id);
@@ -493,7 +502,12 @@ impl TraitRegistry {
     ) -> bool {
         // The first question interned is the root.
         visiting.query(ty, marker);
-        while let Some(id) = visiting.pending.pop_front() {
+        // The newest question first, so that one path of ever larger instances
+        // reaches its limit before its branches multiply.
+        while let Some(id) = visiting.pending.pop() {
+            if visiting.endless && !visiting.queries[0].proven {
+                break;
+            }
             visiting.queries[id].queued = false;
             if !visiting.queries[id].proven {
                 continue;
@@ -1000,7 +1014,8 @@ impl TraitRegistry {
     /// Whether a use of `root` can reach ever larger instances: some
     /// parameter's argument is wrapped on its way back to the same parameter.
     /// A larger constant argument, or a parameter moved to another's place,
-    /// reaches finitely many. A projection can stand for any use, so it counts.
+    /// reaches finitely many. What a projection stands for can't be read off the
+    /// declarations; [`outgrows`] ends a walk that grows through one.
     fn instantiation_grows(&self, root: crate::TypeHead) -> bool {
         let mut flows: HashMap<_, HashSet<_>> = HashMap::default();
         let mut wraps = Vec::new();
@@ -1012,7 +1027,6 @@ impl TraitRegistry {
             while let Some(part) = parts.pop() {
                 part.for_each_child(&mut |child| parts.push(child));
                 let (used, args) = match part {
-                    Ty::AssocType { .. } => return true,
                     Ty::Named { head, args } => (*head, args),
                     _ => continue,
                 };

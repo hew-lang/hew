@@ -506,15 +506,9 @@ pub mod bytes;
 mod channel_common;
 mod channel_envelope;
 pub mod duration;
-pub mod machine_emit;
 /// Process-wide monotonic clock epoch shared by every subsystem that reports
 /// "duration since process start" (timers, supervisor, crash, tracing, SWIM).
 pub mod monotonic;
-pub use machine_emit::{
-    hew_machine_emit_push, hew_machine_emit_step_enter, hew_machine_emit_step_exit,
-    DrainError as MachineEmitDrainError, EmitEvent, EmitQueue, EmitQueueAppend,
-    MachineEmitReentrancyExceeded,
-};
 pub mod parse_error_slot;
 
 mod coverage;
@@ -578,8 +572,7 @@ pub mod mailbox;
 pub mod mailbox_envelope;
 /// Target-independent in-process mailbox message-header bit logic.
 pub mod mailbox_header;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod mpsc;
+mod mpsc;
 /// Key-derived distributed node identity and carried actor-location values.
 pub mod node_identity;
 mod node_protocol_generated;
@@ -634,11 +627,8 @@ pub mod actor_caller;
 pub mod actor_native;
 pub mod actor_observe;
 pub mod call_metadata;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod duplex;
 pub mod execution_context;
 pub mod io_deadline;
-pub mod read_slot;
 pub mod reply_channel;
 pub mod request_deadline;
 pub(crate) mod request_state;
@@ -648,7 +638,6 @@ pub mod semaphore;
 
 /// Owned I/O operations behind waiting calls, including WASI guest files.
 pub mod async_io;
-pub mod await_cancel;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod blocking_pool;
 /// The single-thread process driver: always on wasm32, selected natively by

@@ -1,0 +1,78 @@
+// One program that is an HTTP server and its own client.
+import std.net;
+import std.net.http.client;
+import std.net.http.server as http;
+
+fn show(label: string, result: Result<client.Response, client.HttpError>) {
+    match result {
+        .Ok(response) => {
+            let kind = match response.content_type() {
+                .Ok(.Some(k)) => k,
+                _ => "none",
+            };
+            let text = match response.body() {
+                .Ok(text) => text,
+                .Err(error) => f"{error}",
+            };
+            println(f"{label}: {response.status()} [{kind}] {text}");
+        }
+        .Err(error) => println(f"{label}: {error}"),
+    }
+}
+
+fn status_of(path: string) -> i64 {
+    if path == "/bad" { 999 } else { 200 }
+}
+
+fn serve(consume server: http.Server) fails net.NetError {
+    for _ in 0..6 {
+        let req = server.accept()?;
+        let path = req.path();
+        if path == "/slow" {
+            sleep(300ms);
+            let _ = req.respond(200, "late");
+        } else if path == "/bad" {
+            match req.respond(status_of(req.path()), "x") {
+                .Ok(_) => println("bad status accepted"),
+                .Err(error) => println(f"server: {error}"),
+            }
+        } else if path == "/moved" {
+            req.respond(200, "here", .Json)?;
+        } else {
+            let method = req.method();
+            let text = req.body()?;
+            req.respond(201, f"{method} {path} <{text}>", .Json)?;
+        }
+    }
+    println("server done");
+}
+
+fn main() fails net.NetError {
+    let server = http.listen("127.0.0.1:0")?;
+    let port = server.port();
+    match http.listen(f"127.0.0.1:{port}") {
+        .Ok(_) => println("second listener bound"),
+        .Err(error) => println(f"second listener: {f"{error}".contains("in use")}"),
+    }
+    match http.listen("nonsense") {
+        .Ok(_) => println("nonsense bound"),
+        .Err(_) => println("nonsense refused"),
+    }
+    let base = f"http://127.0.0.1:{port}";
+    scope {
+        let served = fork serve(server);
+        show("get", client.get(f"{base}/a?b=1"));
+        show("post", client.post(f"{base}/p", "héllo", .Text));
+        show("put", client.request("PUT", f"{base}/q", body: "x", headers: [("X-Test", "1")]));
+        show("moved", client.get(f"{base}/moved"));
+        show("bad", client.get(f"{base}/bad"));
+        show("slow", client.get(f"{base}/slow", timeout: 50ms));
+        let _ = await served;
+    };
+    show("method", client.request("BREW", f"{base}/"));
+    match client.get(f"{base}/gone") {
+        .Ok(_) => println("answered after close"),
+        .Err(.Connect(_)) => println("connection refused after close"),
+        .Err(error) => println(f"after close: {error}"),
+    }
+}

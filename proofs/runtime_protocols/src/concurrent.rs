@@ -210,118 +210,6 @@ fn cancellation_move() {
     });
 }
 
-struct Cleanup {
-    registration: *mut crate::await_cancel::HewAwaitCancel,
-    trace: Arc<Trace>,
-}
-unsafe extern "C" fn cleanup(data: *mut c_void, status: i32) {
-    let source = &*data.cast::<Cleanup>();
-    source.trace.cleanups.fetch_add(1, Ordering::SeqCst);
-    source.trace.seen_status.store(
-        crate::await_cancel::hew_await_cancel_status(source.registration) as usize,
-        Ordering::SeqCst,
-    );
-    source.trace.reentrant_won.fetch_add(
-        crate::await_cancel::hew_await_cancel_complete(source.registration) as usize,
-        Ordering::SeqCst,
-    );
-    let _ = status;
-}
-
-fn await_race(prefix: u8) {
-    let model = crate::loom_model(Some(2));
-    model.check(move || unsafe {
-        use crate::await_cancel::*;
-        use crate::cancel_token::*;
-        use crate::timer_wheel::*;
-        crate::resume::WAKES.store(0, Ordering::Relaxed);
-        let token = hew_cancel_token_new_child(std::ptr::null_mut());
-        let mut context = crate::execution_context::Context {
-            cancel_token: token,
-            request_deadline: crate::request_deadline::RequestDeadline::default(),
-        };
-        crate::execution_context::CURRENT.store(&mut context, Ordering::Relaxed);
-        let trace = Trace::new(false);
-        let mut source = Cleanup {
-            registration: std::ptr::null_mut(),
-            trace: trace.clone(),
-        };
-        let mut actor = crate::actor::HewActor { id: 1 };
-        let reg = hew_await_cancel_new(
-            &mut actor,
-            Some(cleanup),
-            std::ptr::from_mut(&mut source).cast(),
-        );
-        source.registration = reg;
-        crate::execution_context::CURRENT.store(std::ptr::null_mut(), Ordering::Relaxed);
-        let wheel = hew_timer_wheel_new();
-        assert_eq!(hew_await_cancel_schedule_deadline_ms(reg, wheel, 1), 0);
-        if prefix != 0 {
-            if prefix == 1 {
-                assert_eq!(hew_await_cancel_complete(reg), 1);
-            } else {
-                assert_eq!(hew_await_cancel_cancel(reg, 2, 0), 1);
-            }
-            assert!(
-                hew_timer_wheel_next_deadline_ms(wheel) == -1,
-                "protocol: settled await retained its timer registration"
-            );
-        }
-        let address = reg as usize;
-        let finish = thread::spawn(move || hew_await_cancel_complete(address as *mut _));
-        let token_address = token as usize;
-        let cancel = thread::spawn(move || {
-            hew_cancel_token_cancel(token_address as *mut _, 17);
-            hew_await_cancel_observe_token(address as *mut _)
-        });
-        let wheel_address = wheel as usize;
-        let tick = thread::spawn(move || timer_wheel_tick_to(wheel_address as *mut _, 1));
-        let finished = finish.join().unwrap();
-        let cancelled = cancel.join().unwrap();
-        tick.join().unwrap();
-        let status = hew_await_cancel_status(reg);
-        assert!(
-            (1..=3).contains(&status),
-            "protocol: racing await stayed pending"
-        );
-        assert_eq!(
-            finished + cancelled + i32::from(status == 3) + i32::from(prefix != 0),
-            1,
-            "protocol: competing await outcomes admitted multiple owners"
-        );
-        let cleaned = trace.cleanups.load(Ordering::SeqCst);
-        assert_eq!(
-            cleaned,
-            usize::from(status != 1),
-            "protocol: competing outcomes duplicated or omitted cleanup"
-        );
-        if cleaned != 0 {
-            assert_eq!(
-                trace.seen_status.load(Ordering::SeqCst),
-                status as usize,
-                "protocol: cleanup ran before publishing its outcome"
-            );
-        }
-        assert_eq!(
-            trace.reentrant_won.load(Ordering::SeqCst),
-            0,
-            "protocol: reentrant cleanup settled the await twice"
-        );
-        assert_eq!(
-            crate::resume::WAKES.load(Ordering::Relaxed),
-            usize::from(status != 1 && prefix != 2),
-            "protocol: competing outcomes duplicated or omitted the wake"
-        );
-        assert!(
-            hew_timer_wheel_next_deadline_ms(wheel) == -1,
-            "protocol: racing await kept an armed timer"
-        );
-        hew_await_cancel_free(reg);
-        hew_cancel_token_release(token);
-        hew_timer_wheel_free(wheel);
-    });
-}
-
 struct CollectedDrop {
     sleep: *mut crate::coro_sleep::HewCoroSleep,
     trace: *const Arc<Trace>,
@@ -370,6 +258,23 @@ fn collected_sleep_teardown() {
             Arc::strong_count(&trace),
             1,
             "protocol: collected callback leaked its retained target"
+        );
+        hew_timer_wheel_free(wheel);
+    });
+}
+
+fn freed_sleep() {
+    crate::loom_model(None).check(|| unsafe {
+        use crate::coro_sleep::*;
+        use crate::timer_wheel::*;
+        let wheel = hew_timer_wheel_new();
+        crate::timer_periodic::WHEEL.store(wheel, Ordering::Relaxed);
+        let trace = Trace::new(false);
+        hew_coro_sleep_free(hew_coro_sleep_until_new(1_000_001, &descriptor(&trace)));
+        assert_eq!(
+            hew_timer_wheel_next_deadline_ms(wheel),
+            -1,
+            "protocol: a freed sleep left its timer armed"
         );
         hew_timer_wheel_free(wheel);
     });
@@ -428,9 +333,7 @@ pub(crate) fn models() -> Vec<Model<'static>> {
         models::model("cancellation_delivery", || cancellation_delivery(true)),
         models::model("cancellation_delivery", cancellation_inheritance),
         models::model("cancellation_delivery", cancellation_move),
-        models::model("await_race", || await_race(0)),
-        models::model("await_race", || await_race(1)),
-        models::model("await_race", || await_race(2)),
+        models::model("sleep_teardown", freed_sleep),
         models::model("sleep_teardown", sleep_teardown),
         models::model("sleep_teardown", collected_sleep_teardown),
     ]

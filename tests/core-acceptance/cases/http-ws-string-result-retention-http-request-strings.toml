@@ -4,6 +4,7 @@ intent = "Darwin leak slopes for shipped HTTP/WebSocket string wrappers. Shape `
 source = "cases/http-ws-string-result-retention-http-request-strings.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "module"]
 
 [case.expected]
 stdout = "13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n13\n"

@@ -1843,11 +1843,18 @@ impl Checker {
         } else {
             return crate::unify::unify_exact(&mut self.subst, &expected, &actual).is_ok();
         };
-        if active_aliases.iter().any(|(expected_side, ancestor)| {
-            *expected_side == expected_alias
-                && (ancestor == alias
-                    || super::admissibility::StructuralTypeWalk::grows_from(ancestor, alias))
-        }) {
+        let ancestors = || {
+            active_aliases
+                .iter()
+                .filter(|(expected_side, _)| *expected_side == expected_alias)
+                .map(|(_, ancestor)| ancestor)
+        };
+        if super::admissibility::StructuralTypeWalk::outgrows(ancestors(), alias)
+            || ancestors().any(|ancestor| {
+                ancestor == alias
+                    || super::admissibility::StructuralTypeWalk::grows_from(ancestor, alias)
+            })
+        {
             return false;
         }
         active_aliases.push((expected_alias, alias.clone()));

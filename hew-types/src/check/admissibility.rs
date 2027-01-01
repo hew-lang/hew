@@ -4,6 +4,7 @@ use super::types::VecIterationMode;
     reason = "submodules mirror the legacy check namespace during the split"
 )]
 use super::*;
+use crate::capability_walk::outgrows;
 use crate::type_facts::CloneKind;
 use crate::value_class::{ClassError, ValueClass};
 use crate::BuiltinType;
@@ -13,6 +14,9 @@ use crate::BuiltinType;
 pub(in crate::check) struct StructuralTypeWalk {
     pub(in crate::check) explored: HashSet<Ty>,
     pub(in crate::check) active: Vec<Ty>,
+    /// A path outgrew its limit. Every declaration below it may branch into as
+    /// many again, and the class rule refuses the type, so the walk ends.
+    endless: bool,
     demands: HashMap<StructuralDemand, HashMap<crate::NominalId, HashSet<usize>>>,
 }
 
@@ -38,10 +42,28 @@ pub(in crate::check) fn builtin_carries_handle_contents(builtin: BuiltinType) ->
 }
 
 impl StructuralTypeWalk {
-    pub(in crate::check) fn growing(&self, ty: &Ty) -> bool {
-        self.active
-            .iter()
-            .any(|ancestor| Self::grows_from(ancestor, ty))
+    pub(in crate::check) fn growing(&mut self, ty: &Ty) -> bool {
+        self.endless = self.endless || Self::outgrows(self.active.iter(), ty);
+        self.endless
+            || self
+                .active
+                .iter()
+                .any(|ancestor| Self::grows_from(ancestor, ty))
+    }
+
+    /// Whether `ty` passes the shared limit on ever larger instances of one
+    /// declaration below `active`.
+    pub(in crate::check) fn outgrows<'a>(active: impl Iterator<Item = &'a Ty>, ty: &Ty) -> bool {
+        let Ty::Named { head, args } = ty else {
+            return false;
+        };
+        let mut around = active
+            .filter(
+                |ancestor| matches!(ancestor, Ty::Named { head: previous, .. } if previous == head),
+            )
+            .map(Ty::size)
+            .peekable();
+        !args.is_empty() && around.peek().is_some() && outgrows(ty.size(), around)
     }
 
     pub(in crate::check) fn grows_from(ancestor: &Ty, ty: &Ty) -> bool {

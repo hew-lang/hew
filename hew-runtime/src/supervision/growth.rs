@@ -26,6 +26,16 @@ struct Program {
 impl Program {
     /// A supervisor with one child of its own, and a set of `members`.
     fn new(strategy: Strategy, returns: Returns, delays: bool, members: usize) -> Self {
+        Self::with_budget(u64::MAX, strategy, returns, delays, members)
+    }
+
+    fn with_budget(
+        intensity: u64,
+        strategy: Strategy,
+        returns: Returns,
+        delays: bool,
+        members: usize,
+    ) -> Self {
         let mut program = Self {
             forest: Forest::default(),
             events: 0,
@@ -38,7 +48,7 @@ impl Program {
             node: ROOT,
             parent: None,
             strategy,
-            intensity: u64::MAX,
+            intensity,
             window: 60,
         });
         for at in 0..=members {
@@ -217,6 +227,18 @@ const SCENARIOS: &[Scenario] = &[
             program.settle();
             for (node, arming) in std::mem::take(&mut program.armed) {
                 program.event(Event::DelayElapsed { node, arming });
+            }
+            program.settle();
+        },
+    ),
+    (
+        "every member crashes and none has a restart left",
+        |members| Program::with_budget(1, Strategy::OneForAll, ALWAYS, true, members),
+        |program, members| {
+            program.crash(LEADER);
+            program.settle();
+            for at in 0..members {
+                program.crash(member(at));
             }
             program.settle();
         },

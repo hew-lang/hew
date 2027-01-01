@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-crash-returns-with-a-delayed-sibling"
+intent = "A child that crashes with the restart budget spent still reads as restarting while a sibling's restart delay will bring it back."
+source = "cases/supervisor-crash-returns-with-a-delayed-sibling.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "b starts\nb starts\nOk(2)\nErr(Restarting: the supervised destination role is restarting)\nb starts\nOk(2)\nStopped\n"
+exit = 0

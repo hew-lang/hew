@@ -307,34 +307,62 @@ impl StreamAsyncIo {
     }
 }
 
-pub(crate) enum StreamImmediate {}
+/// A write the host took, or refused, during the call.
+pub(crate) struct StreamImmediate {
+    status: i32,
+    fault: *mut crate::fault::HewFault,
+}
+
+// SAFETY: only accessed under `HewNativeStream`'s exclusive poll/cleanup/drop contract.
+unsafe impl Send for StreamImmediate {}
+// SAFETY: concurrent observers only access `HewNativeStream`'s immutable wake header.
+unsafe impl Sync for StreamImmediate {}
 
 impl StreamImmediate {
+    /// Write `item` to a sink with no queue. The host takes it or refuses it
+    /// during the call, so the write never waits.
+    pub(crate) fn write(sink: &mut crate::stream::HewSink, item: &[u8]) -> Self {
+        Self::after(sink.try_write_item(item), 2)
+    }
+
+    fn after(sent: hew_cabi::sink::TrySendResult, closed: i32) -> Self {
+        use hew_cabi::sink::TrySendResult;
+        let (status, fault) = match sent {
+            TrySendResult::Accepted => (1, std::ptr::null_mut()),
+            TrySendResult::Full => (2, std::ptr::null_mut()),
+            TrySendResult::Closed => (closed, std::ptr::null_mut()),
+            TrySendResult::Failed => (3, crate::stream::hew_stream_take_error_fault()),
+        };
+        Self { status, fault }
+    }
+
     #[inline]
     pub(crate) fn status(&self) -> i32 {
-        match *self {}
+        self.status
     }
 
     #[inline]
     pub(crate) fn take_fault(&mut self) -> *mut crate::fault::HewFault {
-        match *self {}
+        std::mem::replace(&mut self.fault, std::ptr::null_mut())
     }
 
     /// # Safety
-    /// Uninhabited on `wasm32`.
+    /// The write holds no storage once it returned.
     #[inline]
     pub(crate) unsafe fn visit_release(
         &self,
         _visitor: *const hew_cabi::managed::HewManagedStorageVisitor,
     ) -> i32 {
-        match *self {}
+        0
     }
 
     /// # Safety
-    /// Uninhabited on `wasm32`.
+    /// Operation must already be quiescent.
     #[inline]
     pub(crate) unsafe fn release_begin(&mut self) -> *mut crate::release_walker::HewReleaseCursor {
-        match *self {}
+        // SAFETY: an unobserved terminal fault remains owned by this operation.
+        unsafe { crate::fault::hew_fault_drop(self.take_fault()) };
+        std::ptr::null_mut()
     }
 }
 
@@ -361,12 +389,32 @@ pub(crate) unsafe fn start_stream_read(
 
 #[inline]
 pub(crate) unsafe fn try_nonblocking_stream_write(
-    _sink: *mut crate::stream::HewSink,
-    _data: *mut c_void,
-    _layout: HewValueLayout,
+    sink: *mut crate::stream::HewSink,
+    data: *mut c_void,
+    layout: HewValueLayout,
     _parent: *const crate::coro_state::HewCoroState,
 ) -> Result<(StreamImmediate, StreamIoFields), i32> {
-    Err(hew_cabi::managed::UNDESCRIBED)
+    content_layout(&layout);
+    // SAFETY: data holds an initialized value of the checked content layout,
+    // which this call consumes; the sender gate retains the sink and its pipe.
+    let sent = unsafe {
+        let item =
+            crate::channel_common::encode_elem_envelope(data, &layout, "native content try write");
+        layout.drop_fn.expect("validated content destructor")(data);
+        if sink.is_null() {
+            hew_cabi::sink::TrySendResult::Closed
+        } else {
+            match (*sink)
+                .channel_core_ptr()
+                .cast::<crate::channel_core::ChannelCore>()
+                .as_ref()
+            {
+                Some(core) => core.try_send(item),
+                None => (*sink).try_write_item(&item),
+            }
+        }
+    };
+    Ok((StreamImmediate::after(sent, 4), StreamIoFields::EMPTY))
 }
 
 #[inline]

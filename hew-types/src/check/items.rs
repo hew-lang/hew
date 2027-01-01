@@ -214,7 +214,24 @@ impl Checker {
                     self.check_trait_defaults(td);
                 }
             }
-            Item::TypeDecl(record) if record.repr_c => self.check_c_record(record, span),
+            Item::TypeDecl(decl) => {
+                if decl.repr_c {
+                    self.check_c_record(decl, span);
+                }
+                self.check_member_bounds(decl);
+            }
+            Item::Record(decl) => self.check_record_member_bounds(decl),
+            Item::TypeAlias(decl) => {
+                let target = self
+                    .named_item_declaration(decl.name)
+                    .and_then(|id| self.type_aliases.get(&id))
+                    .map(|alias| alias.target.clone());
+                if let Some(target) = target {
+                    let scope = self.enter_primary_sig_scope(&[(decl.type_params.as_ref(), None)]);
+                    self.enforce_type_def_bounds_recursive(&target, &decl.ty.1);
+                    self.exit_primary_sig_scope(scope);
+                }
+            }
             Item::ExternBlock(block) => {
                 for (ordinal, function) in block.functions.iter().enumerate() {
                     // The job validator checks every parameter, including malformed
@@ -238,19 +255,80 @@ impl Checker {
                     );
                 }
             }
-            // All of these are fully handled during earlier registration passes
-            // and require no second-pass body checking.  Record declarations
-            // specifically are registered by `register_record_decl`; they have
-            // no method bodies, variants, or wire attributes in v0.5.
-            // Machines are normalized into ordinary declarations before this
-            // pass runs, so no machine declaration reaches item checking.
-            Item::Record(_)
-            | Item::Import(_)
-            | Item::TypeDecl(_)
-            | Item::TypeAlias(_)
-            | Item::Machine(_) => {}
+            // Registration handles these. Machines are normalized into ordinary
+            // declarations first, so none reaches item checking.
+            Item::Import(_) | Item::Machine(_) => {}
             Item::Supervisor(sd) => self.check_supervisor(sd, span),
         }
+    }
+
+    /// A field or variant payload names its type under the bounds of its own
+    /// declaration, as a parameter does under those of its function. The
+    /// types it names can be declared later, so this waits for all of them.
+    fn check_member_bounds(&mut self, decl: &hew_parser::ast::TypeDecl) {
+        let Some(definition) = self
+            .type_declaration_identity(decl)
+            .and_then(|id| self.type_defs.get(&crate::NominalId::of_declaration(id)))
+            .cloned()
+        else {
+            return;
+        };
+        self.current_type_param_bounds
+            .push(definition.bounds.clone());
+        for item in &decl.body {
+            match item {
+                TypeBodyItem::Field { name, ty, .. } => {
+                    if let Some(member) = definition.fields.get(name.name.as_str()) {
+                        self.enforce_type_def_bounds_recursive(member, &ty.1);
+                    }
+                }
+                TypeBodyItem::Variant(variant) => {
+                    match (
+                        &variant.kind,
+                        definition.variants.get(variant.name.name.as_str()),
+                    ) {
+                        (VariantKind::Tuple(written), Some(VariantDef::Tuple(members))) => {
+                            for (member, (_, span)) in members.iter().zip(written) {
+                                self.enforce_type_def_bounds_recursive(member, span);
+                            }
+                        }
+                        (VariantKind::Struct(written), Some(VariantDef::Struct(members))) => {
+                            for (name, (_, span)) in written {
+                                let member = members
+                                    .iter()
+                                    .find(|(member, _)| member == name.name.as_str());
+                                if let Some((_, member)) = member {
+                                    self.enforce_type_def_bounds_recursive(member, span);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.current_type_param_bounds.pop();
+    }
+
+    /// [`Self::check_member_bounds`] for a type with unnamed fields.
+    fn check_record_member_bounds(&mut self, decl: &hew_parser::ast::RecordDecl) {
+        let Some(definition) = self
+            .named_item_declaration(decl.name)
+            .and_then(|id| self.type_defs.get(&crate::NominalId::of_declaration(id)))
+            .cloned()
+        else {
+            return;
+        };
+        let spans: Vec<&Span> = match &decl.kind {
+            RecordKind::Named(fields) => fields.iter().map(|field| &field.ty.1).collect(),
+            RecordKind::Tuple(fields) => fields.iter().map(|(_, span)| span).collect(),
+        };
+        self.current_type_param_bounds
+            .push(definition.bounds.clone());
+        for (name, span) in definition.field_order.iter().zip(spans) {
+            self.enforce_type_def_bounds_recursive(&definition.fields[name], span);
+        }
+        self.current_type_param_bounds.pop();
     }
 
     /// A `#[resource]`/`#[linear]` value passed by value across a boundary

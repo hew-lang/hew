@@ -8,6 +8,8 @@ a supervisor can restart a crashed actor.
 The original comparison covered 3,901 acceptance programs. Of these, 3,769
 matched native execution in Chromium, 17 exhausted the engine stack and
 115 required unavailable services or had other documented differences.
+Programs could not use HTTP in a page then. The nightly comparison now runs
+them too.
 We repeated the 17 cases with the new check. Ten matched in every browser
 we tested. The [other seven](../hew-wasm-host/test/browser-stack-limited.txt)
 make finite calls that can still exceed the space a worker provides.

@@ -157,66 +157,6 @@ fn core_cancellation_preserves_the_first_nonzero_reason() {
     );
 }
 
-#[cfg(feature = "await")]
-#[kani::proof]
-fn core_await_settlement_authorizes_cleanup_once() {
-    use crate::await_state::{cancellation_status, settle, AwaitCancelStatus};
-    use crate::runtime_sync::AtomicI32;
-    use std::sync::atomic::Ordering;
-    let previous: i32 = kani::any();
-    let raw_cancel: i32 = kani::any();
-    let complete: bool = kani::any();
-    let wake_actor: bool = kani::any();
-    let pending = AwaitCancelStatus::Pending as i32;
-    let state = AtomicI32::new(previous);
-    let status = if complete {
-        AwaitCancelStatus::Completed
-    } else {
-        cancellation_status(raw_cancel)
-    };
-    // A cancellation input names a timeout by the timed-out status itself.
-    let expected = if complete {
-        AwaitCancelStatus::Completed
-    } else if raw_cancel == AwaitCancelStatus::TimedOut as i32 {
-        AwaitCancelStatus::TimedOut
-    } else {
-        AwaitCancelStatus::Cancelled
-    } as i32;
-    assert_eq!(
-        status as i32, expected,
-        "protocol: cancellation input selected an invalid terminal outcome"
-    );
-    let result = settle(&state, status, wake_actor);
-    assert_eq!(
-        result.is_some(),
-        previous == pending,
-        "protocol: await admitted a second terminal owner"
-    );
-    if let Some(effects) = result {
-        assert_eq!(
-            effects.cleanup, !complete,
-            "protocol: await selected the wrong cleanup policy"
-        );
-        assert_eq!(
-            effects.wake,
-            !complete && wake_actor,
-            "protocol: await selected the wrong wake policy"
-        );
-    }
-    assert_eq!(
-        state.load(Ordering::Acquire),
-        if previous == pending {
-            expected
-        } else {
-            previous
-        },
-        "protocol: losing settlement changed the terminal outcome"
-    );
-    assert!(
-        settle(&state, cancellation_status(kani::any()), true).is_none(),
-        "protocol: await authorized cleanup twice"
-    );
-}
 #[cfg(feature = "timer")]
 unsafe extern "C" fn timer_count(data: *mut c_void) {
     let count = &*data.cast::<Cell<usize>>();
@@ -656,57 +596,6 @@ fn supervisor_pin_count_cannot_wrap_or_reopen_closed_admission() {
         expected,
         "lifecycle: pin overflow or closed admission"
     );
-}
-
-#[cfg(feature = "read_slot")]
-#[kani::proof]
-#[kani::unwind(3)]
-#[kani::stub(core::panicking::panic_fmt, unexpected_panic)]
-fn read_slot_teardown_preserves_terminal_status_and_retained_lifetime() {
-    use crate::read_slot::*;
-    let cancel_first: bool = kani::any();
-    let raw_reason: i32 = kani::any();
-    // A deposit publishes any status but the one that means no deposit.
-    let status: ReadStatus = kani::any();
-    kani::assume(status != ReadStatus::Pending);
-    // A cancellation reason names a timeout by the await timed-out code.
-    let cancelled = if raw_reason == crate::await_state::AwaitCancelStatus::TimedOut as i32 {
-        ReadStatus::TimedOut
-    } else {
-        ReadStatus::Cancelled
-    } as i32;
-    unsafe {
-        let slot = hew_read_slot_new();
-        read_slot_retain(slot); // queued registration's independent lifetime
-        if cancel_first {
-            hew_read_slot_cancel_cleanup(slot.cast(), raw_reason);
-        }
-        let notified = read_slot_deposit_status(slot, status);
-        assert_eq!(
-            notified, !cancel_first,
-            "lifecycle: slot woke cancelled work or lost readiness"
-        );
-        hew_read_slot_cancel_cleanup(slot.cast(), raw_reason);
-        hew_read_slot_free(slot); // creator gone; registration still owns slot
-        assert_eq!(
-            hew_read_slot_status(slot),
-            if cancel_first {
-                cancelled
-            } else {
-                status as i32
-            },
-            "lifecycle: read-slot terminal outcome was replaced"
-        );
-        assert!(
-            !read_slot_deposit_status(slot, ReadStatus::Eof),
-            "lifecycle: read-slot readiness published twice"
-        );
-        assert!(
-            hew_read_slot_take(slot).ptr.is_null(),
-            "lifecycle: readiness slot fabricated a payload"
-        );
-        hew_read_slot_free(slot);
-    }
 }
 
 #[cfg(feature = "managed_budget")]

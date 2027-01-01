@@ -4609,6 +4609,23 @@ list the type arguments come first and the `Name = Type` bindings after them:
 `Convert<Text, Output = i64>` is accepted and `Convert<Output = i64, Text>` is
 an error.
 
+**Bounds on types.** Every place that names a generic type owes its bounds: a
+signature, a field, a variant payload, a type alias and an associated type. The
+bound is proven from the arguments or from the enclosing declaration's own
+bounds, and is otherwise `E_TRAIT_BOUND` where the type is written:
+
+```hew
+type Table<K: Hash + Eq> { rows: HashMap<K, i64>; }
+type Names<K: Hash + Eq> { by_name: Table<K>; }
+
+fn main() {
+    let names: Names<string> = Names { by_name: Table { rows: {} } };
+    println(names.by_name.rows.len());
+}
+```
+
+`Names<K>` without its bound is refused.
+
 #### 3.8.4 Associated Types in Traits
 
 Traits can declare associated types that implementors must specify:
@@ -9491,7 +9508,9 @@ Five rules make every answer independent of scheduling:
    - `Returning` with no delay to wait out (a crash not yet ruled on, a crash
      hook yet to answer, a group restart): the request is held and applied to
      the incarnation the return installs, which runs its `#[on(start)]` and
-     then its stop. A later `terminate` escalates a held stop.
+     then its stop. A later `terminate` escalates a held stop. If the return
+     turns into one through a restart delay instead, because a replacement
+     faults in `init`, the held request settles then as the next case says.
    - `Returning` through a restart delay (a backoff):
      the request settles at once. A transient or temporary role becomes
      `Gone`, its armed restart is cancelled and the crash that armed it is
@@ -10160,12 +10179,15 @@ specification tracks two target tiers:
   WebAssembly execution.
 - **Tier 2** (`wasm32-wasip1`): WASI execution runtime with a
   single-threaded cooperative actor scheduler. Actor failures use §5.7.
-  Programs that a web page compiles use this tier.
+  `--link=dynamic` and a web page's compiler build a side module instead, which
+  runs beside the shared runtime in a module host such as `@hew-lang/wasm-host`.
 
 The Tier 2 checker admits supported operations and rejects those requiring
 native services. An admitted operation may require a host grant. For
 example, opening a file outside the guest's preopened directories returns an
-I/O error. The [capability matrix](../wasm-capability-matrix.md) lists the
+I/O error. A few operations, such as HTTP, need a module host: the checker
+admits them in a side module and rejects them in a standalone WASI program.
+The [capability matrix](../wasm-capability-matrix.md) lists the
 checker decision and runtime conditions for each feature.
 
 ### 8.3 Linking

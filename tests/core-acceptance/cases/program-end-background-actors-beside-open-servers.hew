@@ -1,0 +1,73 @@
+// Nothing requests the end of this program. An open server and an accepted
+// connection are not waits for the shutdown, so they don't announce it before
+// the `#[background]` actors have ended, and neither does one that was spawned
+// in the last moment.
+import std.net.http.server;
+import std.net.websocket;
+import std.os;
+
+#[background]
+actor Watch {
+    receive fn run() {
+        os.wait_for_shutdown();
+        println("watch ran on");
+        exit(130);
+    }
+}
+
+#[background]
+actor Spawner {
+    receive fn run() {
+        loop {
+            let watch = spawn Watch;
+            let _ = mailbox(watch).run();
+            sleep(1ms);
+        }
+    }
+}
+
+#[background]
+actor Sessions {
+    receive fn serve(client: Client) {
+        let listener = websocket.listen("127.0.0.1:0").expect("websocket");
+        let _ = mailbox(client).talk(listener.port());
+        let session = listener.accept().expect("session");
+        sleep(1h);
+        session.close();
+        listener.close();
+    }
+}
+
+actor Client {
+    receive fn talk(port: i64) {
+        let session = websocket.connect(f"ws://127.0.0.1:{port}", websocket.options()).expect("connect");
+        sleep(30ms);
+        session.close();
+        println("work done");
+    }
+
+    #[on(stop)]
+    fn bye() {
+        println("client stopped");
+    }
+}
+
+actor Holder {
+    let web: server.Server;
+
+    init(listening: server.Server) {
+        web = listening;
+    }
+}
+
+fn main() {
+    let client = spawn Client;
+    let holder = spawn Holder { listening: server.listen("127.0.0.1:0").expect("http") };
+    let watch = spawn Watch;
+    let spawner = spawn Spawner;
+    let sessions = spawn Sessions;
+    let _ = mailbox(watch).run();
+    let _ = mailbox(spawner).run();
+    let _ = mailbox(sessions).serve(client);
+    sleep(100ms);
+}

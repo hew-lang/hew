@@ -1,0 +1,56 @@
+// Nothing requests the end of this program. Its `#[background]` actors wait for
+// the shutdown and are terminated where they wait: none runs on, sets the exit
+// status or skips the other actors' stop hooks.
+import std.os;
+
+#[background]
+actor ShutdownWatch {
+    receive fn run() {
+        os.wait_for_shutdown();
+        println("shutdown watch ran on");
+        exit(131);
+    }
+}
+
+fn watch_in_a_task() {
+    os.wait_for_shutdown();
+    println("task watch ran on");
+    exit(132);
+}
+
+#[background]
+actor TaskWatch {
+    receive fn run() {
+        scope {
+            fork watch_in_a_task();
+        }
+    }
+}
+
+supervisor Watches {
+    child shutdown: ShutdownWatch;
+}
+
+actor Work {
+    receive fn go() {
+        sleep(20ms);
+        println("work done");
+    }
+
+    #[on(stop)]
+    fn bye() {
+        println("work stopped");
+    }
+}
+
+fn main() {
+    let shutdown = spawn ShutdownWatch;
+    let task = spawn TaskWatch;
+    let watches = spawn Watches;
+    let work = spawn Work;
+    let _ = mailbox(shutdown).run();
+    let _ = mailbox(task).run();
+    let _ = mailbox(watches.shutdown).run();
+    let _ = mailbox(work).go();
+    sleep(5ms);
+}

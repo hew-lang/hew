@@ -480,6 +480,8 @@ impl Forest {
         let Some(node) = self.nodes.get_mut(&node) else {
             return false;
         };
+        // With the last restart spent, other roles may not return.
+        self.all_changed |= restarts + 1 >= node.intensity;
         if !room && node.refused.is_none() {
             node.refused = role.map(|role| (role, restarts));
         }

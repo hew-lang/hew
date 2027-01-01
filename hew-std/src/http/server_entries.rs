@@ -12,20 +12,77 @@ use super::client::{
 use super::headers_vec::{string_pair_elem_layout, HewStringPair};
 use super::server::{HewHttpRequest, HewHttpServer};
 
-/// The head of a request, as text.
+/// The head of a request, kept as native `http` parts when available and
+/// projected to text on demand.
 #[derive(Debug)]
-pub(super) struct Head {
-    pub method: String,
-    pub target: String,
-    pub headers: Vec<(String, String)>,
+pub(super) enum Head {
+    #[cfg(not(target_arch = "wasm32"))]
+    Parts(http::request::Parts),
+    #[cfg(target_arch = "wasm32")]
+    Text {
+        method: String,
+        target: String,
+        headers: Vec<(String, String)>,
+    },
 }
 
 impl Head {
+    pub fn method(&self) -> &str {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Parts(parts) => parts.method.as_str(),
+            #[cfg(target_arch = "wasm32")]
+            Self::Text { method, .. } => method.as_str(),
+        }
+    }
+
+    pub fn target(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Parts(parts) => {
+                let uri = &parts.uri;
+                match (uri.scheme(), uri.path_and_query()) {
+                    (None, Some(target)) => std::borrow::Cow::Borrowed(target.as_str()),
+                    _ => std::borrow::Cow::Owned(uri.to_string()),
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            Self::Text { target, .. } => std::borrow::Cow::Borrowed(target.as_str()),
+        }
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(field, _)| field.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Parts(parts) => parts
+                .headers
+                .get(name)
+                .and_then(|value| std::str::from_utf8(value.as_bytes()).ok()),
+            #[cfg(target_arch = "wasm32")]
+            Self::Text { headers, .. } => headers
+                .iter()
+                .find(|(field, _)| field.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str()),
+        }
+    }
+
+    pub fn for_each_header(&self, mut visit: impl FnMut(&str, &str)) {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Parts(parts) => {
+                for (name, value) in &parts.headers {
+                    if let Ok(text) = std::str::from_utf8(value.as_bytes()) {
+                        visit(name.as_str(), text);
+                    }
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            Self::Text { headers, .. } => {
+                for (name, value) in headers {
+                    visit(name.as_str(), value.as_str());
+                }
+            }
+        }
     }
 }
 
@@ -116,7 +173,7 @@ pub unsafe extern "C" fn hew_http_request_method(req: *const HewHttpRequest) -> 
     // SAFETY: req is null or was allocated by hew_async_http_take_request.
     unsafe { req.as_ref() }
         .and_then(HewHttpRequest::head)
-        .map_or(std::ptr::null_mut(), |head| string_from_str(&head.method))
+        .map_or(std::ptr::null_mut(), |head| string_from_str(head.method()))
 }
 
 /// Return the URL path of the request as an owned managed string.
@@ -130,7 +187,7 @@ pub unsafe extern "C" fn hew_http_request_path(req: *const HewHttpRequest) -> *m
     // SAFETY: req is null or was allocated by hew_async_http_take_request.
     unsafe { req.as_ref() }
         .and_then(HewHttpRequest::head)
-        .map_or(std::ptr::null_mut(), |head| string_from_str(&head.target))
+        .map_or(std::ptr::null_mut(), |head| string_from_str(&head.target()))
 }
 
 /// Return the value of the named HTTP header as an owned managed string.
@@ -233,7 +290,7 @@ pub unsafe extern "C" fn hew_http_request_headers(req: *const HewHttpRequest) ->
         );
         return vec;
     };
-    for (name, value) in &head.headers {
+    head.for_each_header(|name, value| {
         let pair = HewStringPair {
             name: string_from_str(name),
             value: string_from_str(value),
@@ -253,7 +310,7 @@ pub unsafe extern "C" fn hew_http_request_headers(req: *const HewHttpRequest) ->
             string_release(pair.name);
             string_release(pair.value);
         }
-    }
+    });
     vec
 }
 

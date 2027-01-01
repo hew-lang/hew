@@ -946,7 +946,7 @@ impl Checker {
             deferred_collection_value_copy, deferred_hashset_admission, deferred_vec_admission,
             deferred_builtin_clone_admission, generic_requirements, generic_fn_instantiation_sites,
             method_call_rewrites, resolved_calls, width_casts, try_width_casts, actor_method_dispatch,
-            actor_delivery_calls, machine_method_dispatch, tail_ok_coercions, yield_ok_coercions,
+            actor_delivery_calls, called_actor_members, function_values, machine_method_dispatch, tail_ok_coercions, yield_ok_coercions,
             failing_generators, result_return_coercions, field_shorthand_values, assign_target_kinds,
             assign_target_shapes, indexed_place_operations, stack_hints,
             recovery_kinds, chain_values, call_result_expectations, call_argument_slots,

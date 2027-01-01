@@ -575,6 +575,7 @@ pub struct TypeFactContext {
     registry: TraitRegistry,
     type_defs: crate::LayeredMap<crate::NominalId, TypeDef>,
     method_binders: crate::LayeredMap<crate::DefId, ImplMethodBinders>,
+    implicitly_called_methods: Vec<crate::DefId>,
     /// The checker proof state for concrete trait slots demanded by lowering.
     pub(crate) trait_selection: Option<TraitSelection>,
     /// The declaration table every `DefId` above indexes.
@@ -878,6 +879,33 @@ impl TypeFactContext {
         ))
     }
 
+    /// Every method the compiler can call where the source has no call, in
+    /// declaration order.
+    #[must_use]
+    pub fn implicitly_called_methods(&self) -> &[crate::DefId] {
+        &self.implicitly_called_methods
+    }
+
+    /// Bind `method` to `receiver`, or `None` when it belongs to another type.
+    /// A binder that the receiver alone leaves open makes the list empty, as
+    /// for a method whose instance is unknown.
+    #[must_use]
+    pub fn method_arguments_for(
+        &self,
+        method: crate::DefId,
+        receiver: &ResolvedTy,
+    ) -> Option<Vec<ResolvedTy>> {
+        match self
+            .method_binders
+            .get(&method)?
+            .receiver_arguments(&self.defs, method, receiver)
+        {
+            Ok(arguments) => Some(arguments),
+            Err(ClassError::TypeParam { .. }) => Some(Vec::new()),
+            Err(_) => None,
+        }
+    }
+
     pub(crate) fn impl_method_arguments(
         &self,
         method: crate::DefId,
@@ -906,6 +934,7 @@ impl TypeFactContext {
             registry,
             type_defs,
             method_binders: crate::LayeredMap::new(),
+            implicitly_called_methods: Vec::new(),
             trait_selection: None,
             defs: std::sync::Arc::default(),
             display_method: None,
@@ -958,6 +987,11 @@ impl TypeFactContext {
                 .get(&id)
                 .is_some_and(|declaration| declaration.is_opaque)
         })
+    }
+
+    pub(crate) fn with_implicitly_called_methods(mut self, methods: Vec<crate::DefId>) -> Self {
+        self.implicitly_called_methods = methods;
+        self
     }
 
     pub(crate) fn with_impl_method_binders(

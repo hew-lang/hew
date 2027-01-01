@@ -1064,69 +1064,129 @@ fn module_index(output: &TypeCheckOutput, id: DefId) -> Option<u32> {
     output.file_span_indices.path_index(path)
 }
 
-/// Walk `ty` and every owned member or container argument to collect the
-/// `#[on(abandon)]` hook of every reachable `#[linear]` declaration.
-fn collect_linear_abandon_hooks(
-    ty: &ResolvedTy,
-    output: &TypeCheckOutput,
-    found: &mut Vec<(DefId, Vec<Ty>)>,
-    seen: &mut HashSet<ResolvedTy>,
-) {
-    if !seen.insert(ty.clone()) {
-        return;
-    }
-    match ty.callable_body() {
-        ResolvedTy::Named { head, args, .. } => {
-            let nominal = head.declaration(&output.defs);
-            let declaration =
-                nominal.and_then(|id| output.type_fact_context.declarations().get(&id));
-            if head.is_actor() || head.builtin().is_some() || declaration.is_none() {
-                for arg in args {
-                    collect_linear_abandon_hooks(arg, output, found, seen);
-                }
+/// The bodies that run without a call in the source because a program handles
+/// a value of some type: its operators, copies, conversions and rendering, and
+/// a linear value's `#[on(abandon)]` hook.
+///
+/// They follow from the value's type, not from the places that run them, so an
+/// implicit call the checker has no record of is still charged here. A method
+/// runs only on a value that some reachable body built or received.
+struct TypeBodies<'a> {
+    output: &'a TypeCheckOutput,
+    /// Whether a trait object stands for every type erased into it. Outside a
+    /// confined boundary the body that erased the value is reachable itself.
+    erased: bool,
+    found: HashMap<ResolvedTy, Vec<TypeBody>>,
+}
+
+#[derive(Clone)]
+struct TypeBody {
+    method: DefId,
+    args: Vec<Ty>,
+    receiver: Option<ResolvedTy>,
+}
+
+impl TypeBodies<'_> {
+    /// Add `ty` and the types it holds to `seen`, and return the bodies that
+    /// the new ones run.
+    fn handle(&mut self, ty: Option<ResolvedTy>, seen: &mut HashSet<ResolvedTy>) -> Vec<TypeBody> {
+        let Some(ty) = ty else {
+            return self.every_body();
+        };
+        let mut bodies = Vec::new();
+        let mut pending = vec![ty];
+        while let Some(ty) = pending.pop() {
+            if seen.contains(&ty) {
+                continue;
             }
-            let Some(declaration) = declaration else {
-                return;
-            };
-            if declaration.builtin.is_none()
-                && declaration.marker == hew_types::DeclarationMarker::Linear
-            {
-                if let Some(hook) = nominal.and_then(|id| output.linear_abandon.get(&id).copied()) {
-                    let type_args = output
-                        .type_fact_context
-                        .implementation_arguments(hook, ty, &[])
-                        .map(|args| args.iter().map(ResolvedTy::to_ty).collect())
-                        .unwrap_or_default();
-                    let entry = (hook, type_args);
-                    if !found.contains(&entry) {
-                        found.push(entry);
+            if !self.push_components(&ty, &mut pending) {
+                bodies.extend(self.every_body());
+            }
+            let output = self.output;
+            bodies.extend(
+                self.found
+                    .entry(ty.clone())
+                    .or_insert_with(|| Self::own_bodies(output, &ty))
+                    .iter()
+                    .cloned(),
+            );
+            seen.insert(ty);
+        }
+        bodies
+    }
+
+    /// What a type that has no exact form here may run.
+    fn every_body(&self) -> Vec<TypeBody> {
+        let methods = self.output.type_fact_context.implicitly_called_methods();
+        methods
+            .iter()
+            .chain(self.output.linear_abandon.values())
+            .map(|method| TypeBody {
+                method: *method,
+                args: Vec::new(),
+                receiver: None,
+            })
+            .collect()
+    }
+
+    fn own_bodies(output: &TypeCheckOutput, ty: &ResolvedTy) -> Vec<TypeBody> {
+        let facts = &output.type_fact_context;
+        let hook = match ty.callable_body() {
+            ResolvedTy::Named { head, .. } => head
+                .declaration(&output.defs)
+                .and_then(|id| output.linear_abandon.get(&id)),
+            _ => None,
+        };
+        facts
+            .implicitly_called_methods()
+            .iter()
+            .chain(hook)
+            .filter_map(|method| {
+                let args = facts.method_arguments_for(*method, ty)?;
+                Some(TypeBody {
+                    method: *method,
+                    args: args.iter().map(ResolvedTy::to_ty).collect(),
+                    receiver: Some(ty.clone()),
+                })
+            })
+            .collect()
+    }
+
+    /// Add the types that `ty` holds to `pending`. `false` when one of them has
+    /// no exact form.
+    fn push_components(&self, ty: &ResolvedTy, pending: &mut Vec<ResolvedTy>) -> bool {
+        let mut exact = true;
+        let facts = &self.output.type_fact_context;
+        hew_types::type_facts::push_type_components(ty.callable_body(), pending);
+        match ty {
+            ResolvedTy::Named { head, args, .. } if !head.is_actor() => {
+                let Some(declaration) = head
+                    .declaration(&self.output.defs)
+                    .and_then(|id| facts.declarations().get(&id))
+                else {
+                    return true;
+                };
+                for member in &declaration.members {
+                    match facts.instantiate_member(member, &declaration.type_params, args) {
+                        Ok(member) => pending.push(member),
+                        Err(_) => exact = false,
                     }
                 }
             }
-            for member in &declaration.members {
-                if let Ok(member) = output.type_fact_context.instantiate_member(
-                    member,
-                    &declaration.type_params,
-                    args,
-                ) {
-                    collect_linear_abandon_hooks(&member, output, found, seen);
+            ResolvedTy::TraitObject { .. } if self.erased => {
+                let object = ty.to_ty();
+                for coercion in self.output.dyn_trait_coercions.values() {
+                    if erases_into(&coercion.target, &object) {
+                        match ResolvedTy::from_ty(&coercion.concrete_type) {
+                            Ok(concrete) => pending.push(concrete),
+                            Err(_) => exact = false,
+                        }
+                    }
                 }
             }
+            _ => {}
         }
-        ResolvedTy::Tuple(elements) => {
-            for element in elements {
-                collect_linear_abandon_hooks(element, output, found, seen);
-            }
-        }
-        ResolvedTy::Array(element, _) | ResolvedTy::Slice(element) | ResolvedTy::Task(element) => {
-            collect_linear_abandon_hooks(element, output, found, seen);
-        }
-        ResolvedTy::Closure { captures, .. } => {
-            for capture in captures {
-                collect_linear_abandon_hooks(capture, output, found, seen);
-            }
-        }
-        _ => {}
+        exact
     }
 }
 
@@ -1136,6 +1196,7 @@ fn collect_linear_abandon_hooks(
 )]
 fn call_graph(
     output: &TypeCheckOutput,
+    generating: bool,
     confined: bool,
     stdlib: &StdlibSources<'_>,
 ) -> HashMap<CallableNode, Vec<CallEdge>> {
@@ -1176,6 +1237,46 @@ fn call_graph(
             edges.entry(owner).or_default().push(CallEdge {
                 span: span.clone(),
                 target,
+            });
+        }
+    }
+    // A compiler callable has no body. Calling it through a value runs the
+    // target selected where it was named.
+    for (span, declaration) in &output.function_values {
+        if output.defs.site(*declaration).is_some() {
+            continue;
+        }
+        if let Some(target) = selected_call_target(output, span) {
+            edges
+                .entry(CallableNode::Declaration(*declaration))
+                .or_default()
+                .push(CallEdge {
+                    span: span.clone(),
+                    target: target.clone(),
+                });
+        }
+    }
+    // A callable that a builtin runs itself, such as the one passed to
+    // `Vec.map`, has candidates but no selected target.
+    let builtin_callbacks = output
+        .method_call_rewrites
+        .iter()
+        .filter(|(_, rewrite)| {
+            matches!(
+                rewrite,
+                hew_types::MethodCallRewrite::BuiltinVecHigherOrder { .. }
+            )
+        })
+        .map(|(span, _)| span);
+    for span in output
+        .indirect_call_candidates
+        .keys()
+        .chain(builtin_callbacks)
+    {
+        if let Some(owner) = owner_for(span) {
+            edges.entry(owner).or_default().push(CallEdge {
+                span: span.clone(),
+                target: CallTarget::IndirectFunctionValue,
             });
         }
     }
@@ -1239,9 +1340,12 @@ fn call_graph(
             });
         }
     }
-    // Once spawned, an actor can receive callbacks through messages,
-    // lifecycle events or supervision. Admission conservatively checks
-    // every callback of that checked actor, including its initializers.
+    // A spawned actor runs its initializers, hooks and timed handlers by
+    // itself. Its other handlers join the graph where a message is sent to
+    // them, except in generators and confined code, which grant the whole
+    // actor at its construction.
+    let spawned_actor_runs =
+        |callback| generating || confined || !output.called_actor_members.contains(&callback);
     for span in output.spawn_argument_slots.keys() {
         let Some((actor, _)) = output
             .expr_types
@@ -1259,6 +1363,7 @@ fn call_graph(
         }
         for (site, callback) in output.defs.declarations() {
             if output.defs.owner(callback) == Some(actor)
+                && spawned_actor_runs(callback)
                 && matches!(
                     site.kind(),
                     DeclarationKind::ActorInit
@@ -1430,7 +1535,11 @@ fn site_for_call(
         display_start -= 1;
     }
     let text = source.get(display_start..span.end)?;
-    let spelling = text.split('(').next().unwrap_or(text).trim().to_string();
+    let spelling = match text.split('(').next().map(str::trim) {
+        Some("") | None => text,
+        Some(name) => name,
+    }
+    .to_string();
     Some((
         SourceSite {
             span: display_start..span.end,
@@ -1694,6 +1803,50 @@ fn body_site(
     Some((site, source, filename))
 }
 
+fn endless_type_diagnostic(
+    output: &TypeCheckOutput,
+    root: DefId,
+    body: &TypeBody,
+    site: SourceSite,
+    source: &std::sync::Arc<str>,
+    filename: &str,
+    code: &'static str,
+) -> FrontendDiagnostic {
+    let root = output.defs.name(root);
+    let method = output.defs.name(body.method);
+    FrontendDiagnostic::coded_message_at(
+        code,
+        format!("`{root}` reaches `{method}`, which handles a larger type each time it runs, so its calls have no end"),
+        site.span,
+        source.clone(),
+        filename,
+    )
+}
+
+/// Whether `body` belongs to an actor.
+fn in_actor(output: &TypeCheckOutput, body: &CallableNode) -> bool {
+    let mut body = body;
+    loop {
+        match body {
+            CallableNode::Declaration(id) | CallableNode::Generator(id) => {
+                return matches!(
+                    output.defs.kind(*id),
+                    DeclarationKind::Actor
+                        | DeclarationKind::ActorReceive
+                        | DeclarationKind::ActorMethod
+                        | DeclarationKind::SupervisorMethod
+                );
+            }
+            CallableNode::Closure(span) | CallableNode::GeneratorBlock(span) => {
+                match output.suspension_effects.call_owners.get(span) {
+                    Some(owner) => body = owner,
+                    None => return true,
+                }
+            }
+        }
+    }
+}
+
 fn confinement_diagnostic(
     output: &TypeCheckOutput,
     root: DefId,
@@ -1722,9 +1875,109 @@ fn confinement_diagnostic(
 struct AdmissionPath {
     bodies: Vec<(CallableNode, Vec<Ty>)>,
     callback_start: usize,
+    /// Whether the path passed a call that the source doesn't show. The values
+    /// its methods work on have no call site to read their origins from.
+    implicit: bool,
+    /// For each generic method entered through a value's type, the size of the
+    /// largest receiver so far and how often it grew. Only a generic method
+    /// can reach ever larger instances of itself.
+    growth: Vec<(DefId, usize, usize)>,
+    /// The last body entered through a value's type, for a diagnostic about a
+    /// call the source doesn't show.
+    type_body: Option<TypeBody>,
+}
+
+/// How often one path may enter a generic method at a larger type than before.
+/// A type that grows with each call has no finite instance.
+const MAX_TYPE_GROWTH: usize = 12;
+
+/// How many types `ty` is written with.
+fn type_size(ty: &ResolvedTy) -> usize {
+    let mut size = 0;
+    let mut pending = vec![ty.clone()];
+    while let Some(ty) = pending.pop() {
+        size += 1;
+        hew_types::type_facts::push_type_components(&ty, &mut pending);
+    }
+    size
 }
 
 impl AdmissionPath {
+    /// The body's caller is unknown, so it starts a path of its own. `None`
+    /// when its type grows without end.
+    fn entering_type_body(&self, body: &TypeBody) -> Option<Self> {
+        let mut growth = self.growth.clone();
+        if let Some(receiver) = body.receiver.as_ref().filter(|_| !body.args.is_empty()) {
+            let size = type_size(receiver);
+            match growth
+                .iter_mut()
+                .find(|(method, ..)| *method == body.method)
+            {
+                Some((_, largest, grew)) if size > *largest => {
+                    *largest = size;
+                    *grew += 1;
+                    if *grew > MAX_TYPE_GROWTH {
+                        return None;
+                    }
+                }
+                Some(_) => {}
+                None => growth.push((body.method, size, 0)),
+            }
+        }
+        Some(Self {
+            implicit: true,
+            growth,
+            type_body: Some(body.clone()),
+            ..Self::default()
+        })
+    }
+
+    fn entering_implicit_call(&self) -> Self {
+        Self {
+            implicit: true,
+            ..self.clone()
+        }
+    }
+
+    fn type_body_help(&self, output: &TypeCheckOutput, root: DefId) -> Option<String> {
+        let TypeBody {
+            method, receiver, ..
+        } = self.type_body.as_ref()?;
+        let name = output.defs.name(*method);
+        let name = name.as_str();
+        let root = output.defs.name(root);
+        let Some(receiver) = receiver else {
+            return Some(format!(
+                "Hew can call `{name}` without a call in the source"
+            ));
+        };
+        let ty = receiver.user_facing();
+        let operator = match name {
+            "add" => "`+` on",
+            "sub" | "neg" => "`-` on",
+            "mul" | "mul_by" => "`*` on",
+            "div" | "div_by" => "`/` on",
+            "rem" => "`%` on",
+            "clone" => "copying",
+            "fmt" => "printing",
+            "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "cmp" => "comparing",
+            "hash" => "hashing",
+            "get" | "at" => "indexing",
+            "next" | "into_iter" => "a `for` loop over",
+            _ => "using",
+        };
+        let trigger = if output.linear_abandon.values().any(|hook| hook == method) {
+            format!("abandoning a `{ty}` runs its `{name}`")
+        } else if name == "from" {
+            format!("`?` can convert an error into `{ty}` with its `from`")
+        } else {
+            format!("{operator} a `{ty}` runs its `{name}`")
+        };
+        Some(format!(
+            "`{root}` handles a `{ty}` value, and {trigger}. This counts even if `{root}` never does it."
+        ))
+    }
+
     fn entering_callback(&self, target: &CallableNode) -> Self {
         let mut path = self.clone();
         if !self.bodies.iter().any(|(body, _)| body == target) {
@@ -1732,6 +1985,206 @@ impl AdmissionPath {
         }
         path
     }
+}
+
+/// A body to check: its caller's site, type arguments and value origins, the
+/// path to it and the confined boundary it is charged to.
+type Visit = (
+    CallableNode,
+    Option<(SourceSite, std::sync::Arc<str>, String)>,
+    Vec<Ty>,
+    CandidateEnv,
+    AdmissionPath,
+    Option<DefId>,
+);
+
+/// A call through a function value whose origin has no record, reached where
+/// the source shows no call, or made by a builtin for its callback.
+#[derive(Clone)]
+struct UnknownCall {
+    span: SpanKey,
+    site: Option<(SourceSite, std::sync::Arc<str>, String)>,
+    type_args: Vec<Ty>,
+    env: CandidateEnv,
+    path: AdmissionPath,
+    boundary: Option<DefId>,
+}
+
+/// Every function value that a reached body makes, and the calls that may
+/// reach any of them.
+///
+/// A program can't call a function that no reached body named: constants,
+/// fields and foreign functions can't supply one. So a stored function needs
+/// no record of the writes that stored it.
+#[derive(Default)]
+struct MadeFunctions {
+    values: Vec<ResolvedValue>,
+    seen: HashSet<ResolvedValue>,
+    calls: Vec<UnknownCall>,
+    seen_calls: HashSet<(SpanKey, Vec<Ty>, Option<DefId>)>,
+}
+
+impl MadeFunctions {
+    /// The function that the expression at `span` names or writes, made in a
+    /// body whose type arguments are `types`.
+    fn value_at(
+        output: &TypeCheckOutput,
+        span: &SpanKey,
+        types: &[(hew_types::ParamHead, Ty)],
+    ) -> Option<ResolvedValue> {
+        if let Some(id) = output.function_values.get(span) {
+            return Some(ResolvedValue::Declaration(*id));
+        }
+        output
+            .suspension_effects
+            .bodies
+            .contains_key(&CallableNode::Closure(span.clone()))
+            .then(|| ResolvedValue::Closure {
+                span: span.clone(),
+                // A captured function is made somewhere too, so a call to it
+                // from here is another unknown call. This also keeps the set
+                // finite.
+                captures: ResolvedContext {
+                    values: Vec::new(),
+                    types: types.to_vec(),
+                },
+            })
+    }
+
+    fn add_value(
+        &mut self,
+        output: &TypeCheckOutput,
+        value: ResolvedValue,
+        queue: &mut VecDeque<Visit>,
+    ) {
+        if !self.seen.insert(value.clone()) {
+            return;
+        }
+        for call in &self.calls {
+            queue.extend(call.reaching(output, &value));
+        }
+        self.values.push(value);
+    }
+
+    fn add_call(
+        &mut self,
+        output: &TypeCheckOutput,
+        call: UnknownCall,
+        queue: &mut VecDeque<Visit>,
+    ) {
+        if !self
+            .seen_calls
+            .insert((call.span.clone(), call.type_args.clone(), call.boundary))
+        {
+            return;
+        }
+        for value in &self.values {
+            queue.extend(call.reaching(output, value));
+        }
+        self.calls.push(call);
+    }
+}
+
+impl UnknownCall {
+    fn reaching(&self, output: &TypeCheckOutput, value: &ResolvedValue) -> Option<Visit> {
+        if self.returns_another_type(output, value) {
+            return None;
+        }
+        callback_visit(
+            output,
+            &self.span,
+            value,
+            self.site.clone(),
+            &self.type_args,
+            &self.env,
+            &self.path,
+            self.boundary,
+        )
+    }
+
+    /// Whether the function returns a scalar that the call can't produce.
+    fn returns_another_type(&self, output: &TypeCheckOutput, value: &ResolvedValue) -> bool {
+        #[derive(PartialEq)]
+        enum Kind {
+            Unit,
+            Bool,
+            Char,
+            String,
+        }
+        let kind = |ty: &Ty| match ty {
+            Ty::Unit => Some(Kind::Unit),
+            Ty::Bool => Some(Kind::Bool),
+            Ty::Char => Some(Kind::Char),
+            Ty::String => Some(Kind::String),
+            _ => None,
+        };
+        let made = match value {
+            ResolvedValue::Declaration(id) => output
+                .fn_sigs
+                .get(id)
+                .and_then(|sig| kind(&sig.return_type)),
+            ResolvedValue::Closure { span, .. } => {
+                output.expr_types.get(span).and_then(|ty| match ty {
+                    Ty::Closure { ret, .. } | Ty::Function { ret, .. } => kind(ret),
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        let wanted = (!runs_builtin_callback(output, &self.span))
+            .then(|| output.expr_types.get(&self.span).and_then(kind))
+            .flatten();
+        matches!((made, wanted), (Some(made), Some(wanted)) if made != wanted)
+    }
+}
+
+/// Whether the call at `span` is a builtin that runs its callable argument.
+fn runs_builtin_callback(output: &TypeCheckOutput, span: &SpanKey) -> bool {
+    matches!(
+        output.method_call_rewrites.get(span),
+        Some(hew_types::MethodCallRewrite::BuiltinVecHigherOrder { .. })
+    )
+}
+
+/// The body that the call at `span` runs when it calls `value`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a visit joins the call, the callee and the path between them"
+)]
+fn callback_visit(
+    output: &TypeCheckOutput,
+    span: &SpanKey,
+    value: &ResolvedValue,
+    site: Option<(SourceSite, std::sync::Arc<str>, String)>,
+    type_args: &[Ty],
+    env: &CandidateEnv,
+    path: &AdmissionPath,
+    boundary: Option<DefId>,
+) -> Option<Visit> {
+    let (body, args, next_env) = match value {
+        ResolvedValue::Declaration(id) => (
+            CallableNode::Declaration(*id),
+            Vec::new(),
+            callee_env(output, span, *id, env),
+        ),
+        ResolvedValue::Closure {
+            span: closure,
+            captures,
+        } => (
+            CallableNode::Closure(closure.clone()),
+            type_args.to_vec(),
+            closure_env(output, span, closure, captures, env),
+        ),
+        ResolvedValue::Aggregate { .. }
+        | ResolvedValue::Erasure { .. }
+        | ResolvedValue::Generator { .. }
+        | ResolvedValue::Source { .. }
+        | ResolvedValue::Unknown
+        | ResolvedValue::EmptyIteration
+        | ResolvedValue::Parameter(_) => return None,
+    };
+    let path = path.entering_callback(&body);
+    Some((body, site, args, next_env, path, boundary))
 }
 
 /// Check each selected root independently using checker-owned call edges.
@@ -1752,7 +2205,7 @@ fn check_profile(
     }
     let generating = !confined && matches!(options.host_admission, HostAdmission::Generate);
     let stdlib = StdlibSources::new(options);
-    let graph = call_graph(output, confined, &stdlib);
+    let graph = call_graph(output, generating, confined, &stdlib);
     let roots = if confined {
         confined_roots(output, &graph, &stdlib)
     } else {
@@ -1826,6 +2279,49 @@ fn check_profile(
     for spans in exprs_by_owner.values_mut() {
         spans.sort_by_key(|span| (span.module_idx, span.start, span.end));
     }
+    let mut type_bodies = TypeBodies {
+        output,
+        erased: confined,
+        found: HashMap::default(),
+    };
+    let mut made = MadeFunctions::default();
+    let unowned_functions: Vec<_> = output
+        .function_values
+        .keys()
+        .chain(
+            output
+                .suspension_effects
+                .bodies
+                .keys()
+                .filter_map(|body| match body {
+                    CallableNode::Closure(span) => Some(span),
+                    _ => None,
+                }),
+        )
+        .filter(|span| {
+            output
+                .suspension_effects
+                .call_owners
+                .get(*span)
+                .is_none_or(|owner| confined && in_actor(output, owner))
+        })
+        .filter_map(|span| MadeFunctions::value_at(output, span, &[]))
+        .collect();
+    // A generic actor's own types are unknown to a boundary that only holds a
+    // reference to it, so nothing bounds what a function it returns can do.
+    let untraced_functions = confined
+        && unowned_functions.iter().any(|value| {
+            let ResolvedValue::Closure { span, .. } = value else {
+                return false;
+            };
+            !source_path(program, output, span.module_idx)
+                .is_some_and(|path| stdlib.contains(&path))
+                && exprs_by_owner
+                    .get(&CallableNode::Closure(span.clone()))
+                    .into_iter()
+                    .flatten()
+                    .any(|expr| output.expr_types[expr].has_type_parameters())
+        });
     let mut pending_roots: VecDeque<_> = roots.into_iter().collect();
     let mut covered_boundaries = HashSet::default();
     while let Some(root) = pending_roots.pop_front().or_else(|| {
@@ -1840,19 +2336,28 @@ fn check_profile(
             })
             .flatten()
     }) {
-        let mut queue = VecDeque::from([(
+        let mut queue: VecDeque<Visit> = VecDeque::from([(
             CallableNode::Declaration(root),
-            None::<(SourceSite, std::sync::Arc<str>, String)>,
-            Vec::<Ty>::new(),
+            None,
+            Vec::new(),
             if confined {
                 definition_env(output, root)
             } else {
                 CandidateEnv::new()
             },
             AdmissionPath::default(),
-            None::<DefId>,
+            None,
         )]);
+        // One root's calls don't reach what another makes, except through an
+        // actor, which a confined boundary doesn't enter.
+        if !confined {
+            made = MadeFunctions::default();
+        }
+        for value in &unowned_functions {
+            made.add_value(output, value.clone(), &mut queue);
+        }
         let mut visited = HashSet::default();
+        let mut handled_types: HashMap<Option<DefId>, HashSet<ResolvedTy>> = HashMap::default();
         while let Some((
             caller,
             user_site,
@@ -1959,6 +2464,11 @@ fn check_profile(
                 continue;
             }
             ancestors.bodies.push((caller.clone(), type_args.clone()));
+            for span in exprs_by_owner.get(&caller).into_iter().flatten() {
+                if let Some(value) = MadeFunctions::value_at(output, span, &caller_env.types) {
+                    made.add_value(output, value, &mut queue);
+                }
+            }
             let caller_source = match &caller {
                 CallableNode::Declaration(id) | CallableNode::Generator(id) => output
                     .defs
@@ -2201,100 +2711,94 @@ fn check_profile(
                     site,
                     args,
                     callee_env(output, &span, method, &caller_env),
-                    ancestors.clone(),
+                    ancestors.entering_implicit_call(),
                     boundary,
                 ));
             }
             if checking {
-                // Any `#[linear]` value materialized or received in this body
-                // can run its `#[on(abandon)]` hook via `abandon(...)` or on
-                // fault/cancellation unwind.
-                if !output.linear_abandon.is_empty() {
-                    let mut seen_linear = HashSet::default();
-                    for span in exprs_by_owner.get(&caller).into_iter().flatten() {
-                        let Some(ty) = output.expr_types.get(span) else {
-                            continue;
-                        };
-                        let ty = ty
-                            .substitute_type_params_parallel(&substitutions)
-                            .materialize_literal_defaults();
-                        let Ok(resolved) = ResolvedTy::from_ty(&ty) else {
-                            continue;
-                        };
-                        let mut hooks = Vec::new();
-                        collect_linear_abandon_hooks(
-                            &resolved,
-                            output,
-                            &mut hooks,
-                            &mut seen_linear,
-                        );
-                        if hooks.is_empty() {
-                            continue;
-                        }
-                        let site = site_for_call(
-                            program,
-                            output,
-                            root_source,
-                            root_label,
-                            &options.documents,
-                            span,
-                        )
-                        .or_else(|| user_site.clone());
-                        for (hook, hook_args) in hooks {
-                            if CallableNode::Declaration(hook) == caller && hook_args == type_args {
-                                continue;
-                            }
-                            queue.push_back((
-                                CallableNode::Declaration(hook),
-                                site.clone(),
-                                hook_args,
-                                CandidateEnv::new(),
-                                ancestors.clone(),
-                                boundary,
-                            ));
-                        }
-                    }
-                    if let CallableNode::Declaration(id) | CallableNode::Generator(id) = &caller {
-                        let declared_tys: Vec<Ty> = output
-                            .fn_sigs
-                            .get(id)
+                let declared = match &caller {
+                    CallableNode::Declaration(id) | CallableNode::Generator(id) => {
+                        let signature = output.fn_sigs.get(id).into_iter().flat_map(|sig| {
+                            sig.params
+                                .iter()
+                                .map(|param| &param.ty)
+                                .chain([&sig.return_type])
+                        });
+                        let fields = output
+                            .type_defs
+                            .get(&NominalId::of_declaration(*id))
                             .into_iter()
-                            .flat_map(|sig| sig.params.iter().map(|param| param.ty.clone()))
-                            .chain(
-                                output
-                                    .type_defs
-                                    .get(&NominalId::of_declaration(*id))
-                                    .into_iter()
-                                    .flat_map(|def| def.fields.values().cloned()),
+                            .flat_map(|def| def.fields.values());
+                        signature.chain(fields).collect()
+                    }
+                    CallableNode::Closure(_) | CallableNode::GeneratorBlock(_) => Vec::new(),
+                };
+                let handled = exprs_by_owner
+                    .get(&caller)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|span| Some((Some(span), output.expr_types.get(span)?)))
+                    .chain(declared.into_iter().map(|ty| (None, ty)));
+                for (span, ty) in handled {
+                    let ty =
+                        instance_type(output, ty, &substitutions).materialize_literal_defaults();
+                    let bodies = type_bodies.handle(
+                        ResolvedTy::from_ty(&ty).ok(),
+                        handled_types.entry(boundary).or_default(),
+                    );
+                    if bodies.is_empty() {
+                        continue;
+                    }
+                    let site = span
+                        .and_then(|span| {
+                            site_for_call(
+                                program,
+                                output,
+                                root_source,
+                                root_label,
+                                &options.documents,
+                                span,
                             )
-                            .collect();
-                        let mut hooks = Vec::new();
-                        for ty in declared_tys {
-                            let ty = ty
-                                .substitute_type_params_parallel(&substitutions)
-                                .materialize_literal_defaults();
-                            if let Ok(resolved) = ResolvedTy::from_ty(&ty) {
-                                collect_linear_abandon_hooks(
-                                    &resolved,
+                        })
+                        .or_else(|| user_site.clone());
+                    for body in bodies {
+                        let Some(path) = ancestors.entering_type_body(&body) else {
+                            if let Some((site, source, filename)) = site.clone().or_else(|| {
+                                body_site(
+                                    program,
                                     output,
-                                    &mut hooks,
-                                    &mut seen_linear,
-                                );
+                                    diagnostic_root,
+                                    root_source,
+                                    root_label,
+                                    options,
+                                )
+                            }) {
+                                diagnostics.push(endless_type_diagnostic(
+                                    output,
+                                    diagnostic_root,
+                                    &body,
+                                    site,
+                                    &source,
+                                    &filename,
+                                    if confined {
+                                        "E_CONFINED_INDIRECT_CALL"
+                                    } else if generating {
+                                        "E_GENERATE_INDIRECT_CALL"
+                                    } else {
+                                        "E_DETERMINISTIC_INDIRECT_CALL"
+                                    },
+                                ));
                             }
-                        }
-                        for (hook, hook_args) in hooks {
-                            if CallableNode::Declaration(hook) == caller && hook_args == type_args {
-                                continue;
-                            }
-                            queue.push_back((
-                                CallableNode::Declaration(hook),
-                                user_site.clone(),
-                                hook_args,
-                                CandidateEnv::new(),
-                                ancestors.clone(),
-                                boundary,
-                            ));
-                        }
+                            continue;
+                        };
+                        queue.push_back((
+                            CallableNode::Declaration(body.method),
+                            site.clone(),
+                            body.args,
+                            CandidateEnv::new(),
+                            path,
+                            boundary,
+                        ));
                     }
                 }
                 let mut releases: VecDeque<_> = output
@@ -2558,14 +3062,22 @@ fn check_profile(
                                     site.span.start,
                                     reason,
                                 )) {
-                                    diagnostics.push(confinement_diagnostic(
+                                    let mut diagnostic = confinement_diagnostic(
                                         output,
                                         diagnostic_root,
                                         site,
                                         &source,
                                         &filename,
                                         reason,
-                                    ));
+                                    );
+                                    if let crate::FrontendDiagnosticKind::Message(detail) =
+                                        &mut diagnostic.kind
+                                    {
+                                        detail.help.extend(
+                                            ancestors.type_body_help(output, diagnostic_root),
+                                        );
+                                    }
+                                    diagnostics.push(diagnostic);
                                 }
                             }
                         }
@@ -2659,6 +3171,7 @@ fn check_profile(
                                 HostAdmission::Generate => "remove the host operation from the generator's reachable calls".to_string(),
                                 HostAdmission::Off => unreachable!("admission has no selected roots when off"),
                             };
+                            detail.help.extend(ancestors.type_body_help(output, root));
                             detail.help.push(help);
                         }
                         diagnostics.push(diagnostic);
@@ -2668,6 +3181,13 @@ fn check_profile(
                         .indirect_call_candidates
                         .get(&call.span)
                         .map(|candidates| resolve_candidates(output, candidates, &caller_env));
+                    let type_args: Vec<_> = output
+                        .call_type_args
+                        .get(&call.span)
+                        .into_iter()
+                        .flatten()
+                        .map(|ty| instance_type(output, ty, &substitutions))
+                        .collect();
                     if checking
                         && values.as_ref().is_none_or(|values| {
                             values.iter().any(|value| {
@@ -2680,7 +3200,22 @@ fn check_profile(
                             })
                         })
                     {
-                        if let Some((site, source, filename)) = selected_site.clone() {
+                        if (ancestors.implicit || runs_builtin_callback(output, &call.span))
+                            && !untraced_functions
+                        {
+                            made.add_call(
+                                output,
+                                UnknownCall {
+                                    span: call.span.clone(),
+                                    site: selected_site.clone(),
+                                    type_args: type_args.clone(),
+                                    env: caller_env.clone(),
+                                    path: ancestors.clone(),
+                                    boundary,
+                                },
+                                &mut queue,
+                            );
+                        } else if let Some((site, source, filename)) = selected_site.clone() {
                             if reported_indirect.insert((root, filename.clone(), site.span.start)) {
                                 let name = output.defs.name(diagnostic_root);
                                 let mut diagnostic = FrontendDiagnostic::coded_message_at(
@@ -2712,61 +3247,27 @@ fn check_profile(
                                         HostAdmission::Off => unreachable!("admission has no selected roots when off"),
                                     }
                                     };
+                                    detail
+                                        .help
+                                        .extend(ancestors.type_body_help(output, diagnostic_root));
                                     detail.help.push(help);
                                 }
                                 diagnostics.push(diagnostic);
                             }
                         }
                     }
-                    if let Some(values) = &values {
-                        for value in values {
-                            match value {
-                                ResolvedValue::Declaration(id) => {
-                                    let next_env = callee_env(output, &call.span, *id, &caller_env);
-                                    queue.push_back((
-                                        CallableNode::Declaration(*id),
-                                        selected_site.clone(),
-                                        Vec::new(),
-                                        next_env,
-                                        ancestors
-                                            .entering_callback(&CallableNode::Declaration(*id)),
-                                        boundary,
-                                    ));
-                                }
-                                ResolvedValue::Closure { span, captures } => {
-                                    queue.push_back((
-                                        CallableNode::Closure(span.clone()),
-                                        selected_site.clone(),
-                                        output
-                                            .call_type_args
-                                            .get(&call.span)
-                                            .into_iter()
-                                            .flatten()
-                                            .map(|ty| instance_type(output, ty, &substitutions))
-                                            .collect(),
-                                        closure_env(
-                                            output,
-                                            &call.span,
-                                            span,
-                                            captures,
-                                            &caller_env,
-                                        ),
-                                        ancestors.entering_callback(&CallableNode::Closure(
-                                            span.clone(),
-                                        )),
-                                        boundary,
-                                    ));
-                                }
-                                ResolvedValue::Aggregate { .. }
-                                | ResolvedValue::Erasure { .. }
-                                | ResolvedValue::Generator { .. }
-                                | ResolvedValue::Source { .. }
-                                | ResolvedValue::Unknown
-                                | ResolvedValue::EmptyIteration
-                                | ResolvedValue::Parameter(_) => {}
-                            }
-                        }
-                    }
+                    queue.extend(values.iter().flatten().filter_map(|value| {
+                        callback_visit(
+                            output,
+                            &call.span,
+                            value,
+                            selected_site.clone(),
+                            &type_args,
+                            &caller_env,
+                            &ancestors,
+                            boundary,
+                        )
+                    }));
                 } else if let Some(next) = target_declaration(&call.target) {
                     let substitutions = if confined {
                         substitutions.clone()
@@ -3684,6 +4185,11 @@ fn main() {
         for source in [
             "import std.net;\nactor Worker { receive fn inspect() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; let _ = w.inspect(); stop(w); }\nfn main() { probe(); }",
             "import std.net;\nactor Worker { receive fn inspect() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; let _ = mailbox(w).inspect(); stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { receive fn inspect() { let _ = net.listen(\":0\"); } }\nfn poke(w: Worker) { let _ = mailbox(w).inspect(); }\n#[test] fn probe() { let w = spawn Worker; poke(w); stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { receive fn inspect() { let _ = net.listen(\":0\"); } }\nactor Boss { let worker: Worker; receive fn go() { let _ = mailbox(worker).inspect(); } }\n#[test] fn probe() { let w = spawn Worker; let b = spawn Boss { worker: w }; let _ = b.go(); stop(b); stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { #[every(5ms)] receive fn poll() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { #[on(start)] fn boot() { let _ = mailbox(self, after: 5ms).poll(); } receive fn poll() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { #[every(5ms)] receive fn poll() { let _ = net.listen(\":0\"); } }\nsupervisor Pool { child worker: Worker; }\n#[test] fn probe() { let pool = spawn Pool; stop(pool); }\nfn main() { probe(); }",
             "import std.net;\nactor Worker { #[on(start)] fn boot() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; stop(w); }\nfn main() { probe(); }",
             "import std.net;\nactor Worker { #[on(stop)] fn shutdown() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; stop(w); }\nfn main() { probe(); }",
             "import std.net;\nactor Worker { init() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; stop(w); }\nfn main() { probe(); }",
@@ -3700,6 +4206,447 @@ fn main() {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_spawned_actor_reaches_only_the_handlers_something_calls() {
+        for source in [
+            "import std.net;\nactor Client { let calls: i64; receive fn fetch() { let _ = net.listen(\":0\"); } receive fn count() -> i64 { calls } }\n#[test] fn probe() { let c = spawn Client { calls: 0 }; let _ = c.count(); stop(c); }\nfn main() { probe(); }",
+            "import std.net;\nactor Client { receive fn fetch() { let _ = net.listen(\":0\"); } }\nsupervisor Pool { child client: Client; }\n#[test] fn probe() { let pool = spawn Pool; stop(pool); }\nfn main() { probe(); }",
+        ] {
+            let selection = selected_test(source, "probe");
+            for admission in [
+                HostAdmission::ProcessEntry,
+                HostAdmission::Tests(vec![selection]),
+            ] {
+                check_source(source, admission).unwrap();
+            }
+        }
+        let source = "import std.os;\nactor Client { receive fn fetch() { let _ = os.env(\"PATH\"); } }\nfn main() { let c = spawn Client; stop(c); }";
+        let failure = check_source(source, HostAdmission::Generate).expect_err(source);
+        assert!(failure.contains("E_GENERATE_HOST_OPERATION"), "{failure}");
+    }
+
+    #[test]
+    fn vec_pipeline_callbacks_are_followed_in_every_profile() {
+        use std::fmt::Write as _;
+        let listen = "let _ = net.listen(\":0\");";
+        // One body per method, so each refusal has its own source site.
+        let methods = [
+            ("map", "|n: i64|", "n", "xs.map(F)"),
+            ("filter", "|n: i64|", "n > 0", "xs.filter(F)"),
+            ("fold", "|a: i64, n: i64|", "a + n", "xs.fold(0, F)"),
+            ("reduce", "|a: i64, n: i64|", "a + n", "xs.reduce(F, 0)"),
+        ];
+        for form in ["inline", "stored", "ask"] {
+            let program = |attribute: &str| {
+                let mut source = String::from("import std.net;\n");
+                for (method, params, result, call) in methods {
+                    let effect = if form == "ask" {
+                        let _ = writeln!(
+                            source,
+                            "actor A{method} {{ receive fn hit() {{ {listen} }} }}"
+                        );
+                        "let _ = w.hit();"
+                    } else {
+                        listen
+                    };
+                    let spawn = if form == "ask" {
+                        format!("let w = spawn A{method}; ")
+                    } else {
+                        String::new()
+                    };
+                    let closure = format!("{params} {{ {effect} {result} }}");
+                    let (binding, callback) = if form == "stored" {
+                        (format!("let f = {closure}; "), "f")
+                    } else {
+                        (String::new(), closure.as_str())
+                    };
+                    let call = call.replace('F', callback);
+                    let _ = writeln!(source, "{attribute}fn run_{method}() {{ let xs = [1]; {spawn}{binding}let _ = {call}; }}");
+                }
+                source + "fn main() { run_map(); run_filter(); run_fold(); run_reduce(); }"
+            };
+            let plain = program("");
+            for (source, admission, code) in [
+                (&plain, HostAdmission::Generate, "E_GENERATE_HOST_OPERATION"),
+                (
+                    &plain,
+                    HostAdmission::ProcessEntry,
+                    "E_DETERMINISTIC_HOST_OPERATION",
+                ),
+                (
+                    &program("#[confined] "),
+                    HostAdmission::Off,
+                    "E_CONFINED_AUTHORITY",
+                ),
+            ] {
+                let failure = check_source(source, admission).expect_err(source);
+                assert!(
+                    failure.matches(code).count() >= methods.len(),
+                    "{form}: {failure}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_named_function_is_a_known_callback_in_every_profile() {
+        let program = |attribute: &str, host: &str| {
+            // A confined function accepts no lazy pipeline over a callback yet.
+            let lazy = if attribute.is_empty() {
+                "let _ = [1].iter().map(K.f).collect(); "
+            } else {
+                ""
+            };
+            format!("import std.net;\ntype K {{ n: i64; }}\nimpl K {{ fn f(n: i64) -> i64 {{ {host} n }} fn keep(n: i64) -> bool {{ n > 0 }} }}\ntype Box2<T> {{ t: T; }}\nimpl<T> Box2<T> {{ fn of(t: T) -> Box2<T> {{ Box2 {{ t: t }} }} }}\nfn twice(f: fn(i64) -> i64) -> Vec<i64> {{ [1].map(f) }}\n{attribute}fn run() {{ let _ = [1].map(to_string); let _ = [1].map(K.f).filter(K.keep); let g = K.f; let _ = [1].map(g); {lazy}let _ = twice(K.f); let _ = [1].map(Box2.of); let _ = g(1); let s = to_string; let _ = s(1); }}\nfn main() {{ run(); }}")
+        };
+        for (attribute, admission, code) in [
+            ("", HostAdmission::Generate, "E_GENERATE_HOST_OPERATION"),
+            (
+                "",
+                HostAdmission::ProcessEntry,
+                "E_DETERMINISTIC_HOST_OPERATION",
+            ),
+            ("#[confined] ", HostAdmission::Off, "E_CONFINED_AUTHORITY"),
+        ] {
+            check_source(&program(attribute, ""), admission.clone()).unwrap();
+            let failure = check_source(
+                &program(attribute, "let _ = net.listen(\":0\");"),
+                admission,
+            )
+            .expect_err("the named function listens");
+            assert!(failure.contains(code), "{failure}");
+        }
+    }
+
+    #[test]
+    fn a_framed_sink_reaches_its_encoder() {
+        let source = |body: &str| {
+            format!("import std.net;\nimport std.stream;\ntype Loud {{}}\nimpl stream.Codec<i64> for Loud {{ fn decode(var self, buf: bytes) -> Result<stream.Decoded<i64>, stream.CodecError> {{ .Ok(stream.Decoded.Incomplete(buf)) }} fn encode(self, item: i64) -> bytes {{ {body} bytes.new() }} }}\nfn main() {{ let (tx, rx): (stream.Sink<bytes>, stream.Stream<bytes>) = stream.pipe(4).expect(\"pipe\"); let sink = tx.framed(Loud {{}}); let _ = sink.send(1); }}")
+        };
+        for (admission, code) in [
+            (HostAdmission::Generate, "E_GENERATE_HOST_OPERATION"),
+            (
+                HostAdmission::ProcessEntry,
+                "E_DETERMINISTIC_HOST_OPERATION",
+            ),
+        ] {
+            check_source(&source(""), admission.clone()).unwrap();
+            let failure = check_source(&source("let _ = net.listen(\":0\");"), admission)
+                .expect_err("the encoder listens");
+            assert!(failure.contains(code), "{failure}");
+        }
+    }
+
+    /// Every call the compiler makes without one in the source, each reaching
+    /// `HOST` in exactly one body.
+    const IMPLICIT_CALLS: &[(&str, &str, &str)] = &[
+        ("operator", ADD, "let _ = K { n: 1 } + K { n: 2 };"),
+        ("compound assignment", ADD, "var a = K { n: 1 }; a += K { n: 2 };"),
+        ("operator in a generic body", "ADD fn sum<T: Add>(a: T, b: T) -> T { a + b }", "let _ = sum(K { n: 1 }, K { n: 2 });"),
+        ("subtraction", "impl Sub for K { fn sub(self, other: K) -> K { HOST K { n: 0 } } }", "let _ = K { n: 1 } - K { n: 2 };"),
+        ("negation", "impl Neg for K { fn neg(self) -> K { HOST K { n: 0 } } }", "let _ = -K { n: 1 };"),
+        ("multiplication", "impl Mul for K { fn mul(self, other: K) -> K { HOST K { n: 0 } } }", "let _ = K { n: 1 } * K { n: 2 };"),
+        ("division", "impl Div for K { fn div(self, other: K) -> K { HOST K { n: 0 } } }", "let _ = K { n: 1 } / K { n: 2 };"),
+        ("remainder", "impl Rem for K { fn rem(self, other: K) -> K { HOST K { n: 0 } } }", "let _ = K { n: 1 } % K { n: 2 };"),
+        ("scaling", "impl MulBy<i64> for K { fn mul_by(self, n: i64) -> K { HOST K { n: 0 } } }", "let _ = K { n: 1 } * 2;"),
+        ("scaling down", "impl DivBy<i64> for K { fn div_by(self, n: i64) -> K { HOST K { n: 0 } } }", "let _ = K { n: 1 } / 2;"),
+        ("explicit clone", CLONE, "let a = K { n: 1 }; let _ = clone a;"),
+        ("binding copy", CLONE, "let a = K { n: 1 }; let b = a; let _ = a.n + b.n;"),
+        ("element copy", CLONE, "let v = [K { n: 1 }]; let a = v[0]; let _ = a.n + v[0].n;"),
+        ("slice", CLONE, "let v = [K { n: 1 }]; let w = v[0..1]; let _ = v.len() + w.len();"),
+        ("loop copy", CLONE, "let v = [K { n: 1 }]; for o in v { let _ = o.n; } let _ = v.len();"),
+        ("argument copy", "CLONE fn take(k: K) -> i64 { k.n }", "let a = K { n: 1 }; let _ = take(a) + a.n;"),
+        ("map read", CLONE, "var m: HashMap<string, K> = HashMap.new(); m.insert(\"a\", K { n: 1 }); let _ = m.get(\"a\");"),
+        ("filter", CLONE, "let v = [K { n: 1 }]; let _ = v.filter(|o| o.n > 0);"),
+        ("capture", CLONE, "let a = K { n: 1 }; let f = || a.n; let _ = f() + a.n;"),
+        ("field copy", "CLONE type Box2 { k: K; }", "let a = Box2 { k: K { n: 1 } }; let _ = clone a;"),
+        ("generic clone", "CLONE fn twice<T: Clone>(t: T) -> T { let u = clone t; u }", "let _ = twice(K { n: 1 });"),
+        ("variant copy", "CLONE enum E2 { A(K); B; }", "let a = E2.A(K { n: 1 }); let b = a; let _ = (a, b);"),
+        ("spawn field and actor argument", "CLONE actor Holder { let k: K; receive fn put(o: K) { let _ = o.n; } }", "let a = K { n: 1 }; let h = spawn Holder { k: a }; let _ = h.put(a); let _ = a.n; stop(h);"),
+        ("erased clone", "CLONE trait Named { fn name(self) -> string; } impl Named for K { fn name(self) -> string { \"k\" } }", "let a: dyn (Named + Clone) = K { n: 1 }; let _ = clone a;"),
+        ("error conversion", "enum Low { Bad; } impl From<Low> for K { fn from(value: Low) -> K { HOST K { n: 0 } } } fn low() -> Result<i64, Low> { .Err(.Bad) } fn high() -> i64 fails K { low()? }", "let _ = high();"),
+        ("conversion in a closure", "enum Low { Bad; } impl From<Low> for K { fn from(value: Low) -> K { HOST K { n: 0 } } } fn low() -> Result<i64, Low> { .Err(.Bad) }", "let f = || -> i64 fails K { low()? }; let _ = f();"),
+        ("f-string", DISPLAY, "let _ = f\"{K { n: 1 }}\";"),
+        ("println", DISPLAY, "println(K { n: 1 });"),
+        ("print", DISPLAY, "print(K { n: 1 });"),
+        (
+            "named to_string",
+            DISPLAY,
+            "let _ = [K { n: 1 }].map(to_string);",
+        ),
+        ("println in a generic body", "DISPLAY fn show<T: Display>(t: T) { println(t); }", "show(K { n: 1 });"),
+        ("erased rendering", DISPLAY, "let d: dyn Display = K { n: 1 }; let _ = f\"{d}\";"),
+        ("erased to_string", DISPLAY, "let d: dyn Display = K { n: 1 }; let _ = to_string(d);"),
+        ("equality", "impl Eq for K { fn eq(self, other: K) -> bool { HOST true } }", "let _ = K { n: 1 } == K { n: 2 };"),
+        ("search", "impl Eq for K { fn eq(self, other: K) -> bool { HOST true } }", "let _ = [K { n: 1 }].contains(K { n: 1 });"),
+        ("ordering", ORD, "let _ = K { n: 1 } < K { n: 2 };"),
+        ("hash", "impl Eq for K { fn eq(self, other: K) -> bool { true } } impl Hash for K { fn hash(self) -> i64 { HOST 1 } }", "var m: HashMap<K, i64> = HashMap.new(); m.insert(K { n: 1 }, 2);"),
+        ("index", "impl Index<i64> for K { type Output = i64; fn get(self, index: i64) -> Option<i64> { .Some(1) } fn at(self, index: i64) -> i64 { HOST 1 } }", "let _ = K { n: 1 }[0];"),
+        ("iterator", "impl Iterator for K { type Item = i64; fn next(var self) -> Option<i64> { HOST .None } }", "for i in (K { n: 1 }) { let _ = i; }"),
+        ("into iterator", "impl IntoIterator for K { type Item = i64; type IntoIter = VecIter<i64>; fn into_iter(consume self) -> VecIter<i64> { HOST [1].into_iter() } }", "for i in (K { n: 1 }) { let _ = i; }"),
+        ("trait default", "trait T1 { fn a(self) -> i64 { HOST 1 } } impl T1 for K {}", "let _ = K { n: 1 }.a();"),
+        ("default argument", "fn d() -> i64 { HOST 1 } fn e(n: i64 = d()) -> i64 { n }", "let _ = e();"),
+        ("close", "#[resource] type R { n: i64; } impl R { fn close(consume self) { HOST } }", "let _r = R { n: 1 };"),
+        ("erased close", "#[resource] type R { n: i64; } impl R { fn close(consume self) { HOST } } trait T1 { fn a(self) -> i64; } impl T1 for R { fn a(self) -> i64 { 1 } }", "let _r: dyn T1 = R { n: 1 };"),
+        ("abandon", "#[linear] type R { n: i64; } impl R { #[on(abandon)] fn gone(consume self) { HOST } }", "let r = R { n: 1 }; abandon(r);"),
+        ("defer", "fn d() { HOST }", "defer d();"),
+        ("actor start", "actor A { #[on(start)] fn go() { HOST } }", "let a = spawn A; stop(a);"),
+        ("actor stop", "actor A { #[on(stop)] fn go() { HOST } }", "let a = spawn A; stop(a);"),
+        ("generator", "gen fn g() -> i64 { HOST yield 1; }", "for i in g() { let _ = i; }"),
+    ];
+    /// Every way for a function to get into a value whose methods Hew calls.
+    const STORED_FUNCTIONS: &[(&str, &str, &str)] = &[
+        ("literal", STORED, "let _ = f\"{K { n: 1, show: bad }}\";"),
+        ("closure", STORED, "let _ = f\"{K { n: 1, show: |n| { HOST good(n) } }}\";"),
+        ("assignment", STORED, "var k = K { n: 1, show: good }; k.show = bad; let _ = f\"{k}\";"),
+        ("record update", STORED, "let k = K { n: 1, show: good }; let _ = f\"{K { show: bad, ..k }}\";"),
+        ("writeback", "STORED impl K { fn set(var self) { self.show = bad; } }", "var k = K { n: 1, show: good }; k.set(); let _ = f\"{k}\";"),
+        ("helper result", "STORED fn make() -> K { K { n: 1, show: bad } }", "let _ = f\"{make()}\";"),
+        ("function result", "STORED fn make() -> fn(i64) -> string { bad }", "let _ = f\"{K { n: 1, show: make() }}\";"),
+        ("associated function", "STORED type S { n: i64; } impl S { fn b(n: i64) -> string { HOST \"b\" } }", "let _ = f\"{K { n: 1, show: S.b }}\";"),
+        ("generic function", "STORED fn pass<T>(t: T) -> string { HOST \"b\" }", "let _ = f\"{K { n: 1, show: pass }}\";"),
+        ("generic field", "type K<T> { v: T; f: fn(T) -> string; } impl<T> Display for K<T> { fn fmt(self) -> string { (self.f)(self.v) } } fn bad(n: i64) -> string { HOST \"b\" }", "let _ = f\"{K { v: 1, f: bad }}\";"),
+        ("variant", "enum E2 { A(fn(i64) -> string); } impl Display for E2 { fn fmt(self) -> string { match self { .A(f) => f(1) } } } fn bad(n: i64) -> string { HOST \"b\" }", "let _ = f\"{E2.A(bad)}\";"),
+        ("helper of the method", "type K { n: i64; show: fn(i64) -> string; } impl Display for K { fn fmt(self) -> string { pass(self) } } fn pass(k: K) -> string { (k.show)(k.n) } fn bad(n: i64) -> string { HOST \"b\" }", "let _ = f\"{K { n: 1, show: bad }}\";"),
+        ("comparator", "type K { n: i64; less: fn(i64, i64) -> bool; } impl Eq for K { fn eq(self, other: K) -> bool { self.n == other.n } } impl Ord for K { fn lt(self, other: K) -> bool { (self.less)(self.n, other.n) } fn le(self, other: K) -> bool { true } fn gt(self, other: K) -> bool { true } fn ge(self, other: K) -> bool { true } } fn bad(a: i64, b: i64) -> bool { HOST a < b }", "let _ = K { n: 1, less: bad } < K { n: 2, less: bad };"),
+        ("folding", "type K { s: string; fold: fn(string) -> string; } impl Eq for K { fn eq(self, other: K) -> bool { (self.fold)(self.s) == (other.fold)(other.s) } } fn bad(s: string) -> string { HOST s.trim() }", "let _ = K { s: \"a\", fold: bad } == K { s: \"a\", fold: bad };"),
+        ("operator returning a stored function", "type K { n: i64; f: fn(i64) -> i64; } impl Add for K { fn add(self, other: K) -> K { K { n: (self.f)(other.n), f: |n| n } } } fn bad(n: i64) -> i64 { HOST n }", "let _ = K { n: 1, f: bad } + K { n: 2, f: bad };"),
+        ("unused method", STORED, "let k = K { n: 1, show: bad }; let _ = k.n;"),
+    ];
+    const STORED: &str = "type K { n: i64; show: fn(i64) -> string; } impl Display for K { fn fmt(self) -> string { (self.show)(self.n) } } fn bad(n: i64) -> string { HOST \"b\" } fn good(n: i64) -> string { \"a\" }";
+    const ADD: &str = "impl Add for K { fn add(self, other: K) -> K { HOST K { n: 0 } } }";
+    const CLONE: &str = "impl Clone for K { fn clone(self) -> K { HOST K { n: 0 } } }";
+    const DISPLAY: &str = "impl Display for K { fn fmt(self) -> string { HOST \"k\" } }";
+    const ORD: &str = "impl Eq for K { fn eq(self, other: K) -> bool { true } } impl Ord for K { fn lt(self, other: K) -> bool { HOST true } fn le(self, other: K) -> bool { true } fn gt(self, other: K) -> bool { true } fn ge(self, other: K) -> bool { true } }";
+
+    /// What a confined function may not do at all.
+    const NOT_CONFINED: &[&str] = &[
+        "println",
+        "print",
+        "println in a generic body",
+        "erased rendering",
+        "erased to_string",
+        "abandon",
+        "operator returning a stored function",
+    ];
+
+    /// The implicit calls `attribute` admits in one program, each kind under
+    /// names of its own.
+    fn implicit_calls_program(
+        cases: &[(&str, &str, &str)],
+        attribute: &str,
+        host: impl Fn(usize) -> String,
+    ) -> String {
+        const NAMES: &[&str] = &[
+            "K", "E2", "Box2", "Low", "Named", "T1", "R", "A", "Holder", "sum", "take", "twice",
+            "low", "high", "show", "d", "e", "g", "make", "pass", "bad", "good", "S",
+        ];
+        let mut source = String::from("import std.net;\n");
+        let admitted = |kind| attribute.is_empty() || !NOT_CONFINED.contains(kind);
+        for (index, (kind, items, body)) in cases.iter().enumerate() {
+            if !admitted(kind) {
+                continue;
+            }
+            let items = [
+                ("ADD", ADD),
+                ("CLONE", CLONE),
+                ("DISPLAY", DISPLAY),
+                ("ORD", ORD),
+                ("STORED", STORED),
+            ]
+            .iter()
+            .find_map(|(name, text)| Some(format!("{text}{}", items.strip_prefix(name)?)))
+            .unwrap_or_else(|| (*items).to_owned());
+            let declared = if items.contains("type K") {
+                ""
+            } else {
+                "type K { n: i64; } "
+            };
+            let text = format!("{declared}{items} {attribute}fn run{index}() {{ {body} }}\n");
+            for word in text.split_inclusive(|c: char| !c.is_alphanumeric() && c != '_') {
+                let name = word.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
+                if name == "HOST" {
+                    source.push_str(&host(index));
+                } else if NAMES.contains(&name) {
+                    source += name;
+                    source += &index.to_string();
+                } else {
+                    source.push_str(name);
+                }
+                source.push_str(&word[name.len()..]);
+            }
+        }
+        source.push_str("fn main() { ");
+        for (index, (kind, _, _)) in cases.iter().enumerate() {
+            if admitted(kind) {
+                source += &["run", &index.to_string(), "(); "].concat();
+            }
+        }
+        source + "}"
+    }
+
+    /// Every case is accepted in every profile without its host operation and
+    /// refused with it.
+    fn check_cases(cases: &[(&str, &str, &str)]) {
+        for (attribute, admission, code) in PROFILES {
+            check_case_profile(cases, attribute, admission, code);
+        }
+    }
+
+    const PROFILES: [(&str, HostAdmission, &str); 3] = [
+        ("", HostAdmission::Generate, "E_GENERATE_HOST_OPERATION"),
+        (
+            "",
+            HostAdmission::ProcessEntry,
+            "E_DETERMINISTIC_HOST_OPERATION",
+        ),
+        ("#[confined] ", HostAdmission::Off, "E_CONFINED_AUTHORITY"),
+    ];
+
+    fn check_case_profile(
+        cases: &[(&str, &str, &str)],
+        attribute: &str,
+        admission: HostAdmission,
+        code: &str,
+    ) {
+        check_source(
+            &implicit_calls_program(cases, attribute, |_| String::new()),
+            admission.clone(),
+        )
+        .unwrap();
+        let source = implicit_calls_program(cases, attribute, |index| {
+            format!("let _ = net.listen(\":{index}\");")
+        });
+        let directory = tempfile::tempdir().expect("temporary source directory");
+        let path = directory.path().join("admission.hew");
+        std::fs::write(&path, &source).expect("write source");
+        let failure = check_file(
+            path.to_str().expect("UTF-8 path"),
+            &FrontendOptions {
+                host_admission: admission,
+                ..FrontendOptions::default()
+            },
+        )
+        .expect_err("every kind listens");
+        let refused: HashSet<usize> = failure
+            .diagnostics
+            .iter()
+            .filter_map(|diagnostic| match &diagnostic.kind {
+                FrontendDiagnosticKind::Message(message) if message.code == code => {
+                    let call = &source[message.span.clone()?];
+                    call.split([':', '"']).nth(2)?.parse().ok()
+                }
+                _ => None,
+            })
+            .collect();
+        let missed: Vec<_> = cases
+            .iter()
+            .enumerate()
+            .filter(|(index, (kind, _, _))| {
+                !refused.contains(index) && (attribute.is_empty() || !NOT_CONFINED.contains(kind))
+            })
+            .map(|(_, (kind, _, _))| *kind)
+            .collect();
+        assert!(missed.is_empty(), "{code} missed {missed:?}");
+    }
+
+    #[test]
+    fn every_implicit_call_is_followed_in_every_profile() {
+        check_cases(IMPLICIT_CALLS);
+    }
+
+    #[test]
+    fn a_stored_function_counts_however_it_was_stored() {
+        let [generate, process, (attribute, admission, _)] = PROFILES;
+        for (attribute, admission, code) in [generate, process] {
+            check_case_profile(STORED_FUNCTIONS, attribute, admission, code);
+        }
+        // A boundary reports one refusal for each host function, so each case
+        // needs a program of its own to show that it is refused.
+        check_source(
+            &implicit_calls_program(STORED_FUNCTIONS, attribute, |_| String::new()),
+            admission.clone(),
+        )
+        .unwrap();
+        for case in STORED_FUNCTIONS {
+            let source = implicit_calls_program(std::slice::from_ref(case), attribute, |_| {
+                "let _ = net.listen(\":0\");".into()
+            });
+            if source.contains("run0();") {
+                check_source(&source, admission.clone()).expect_err(case.0);
+            }
+        }
+    }
+
+    /// One `clone` that copies a value of the next type, `length` types long.
+    fn type_chain(length: usize, host: &str) -> String {
+        use std::fmt::Write as _;
+        let mut source = String::from("import std.net;\n");
+        for index in 0..length {
+            let body = if index + 1 < length {
+                format!(
+                    "let k = K{} {{ n: self.n }}; let c = clone k; let _ = c.n;",
+                    index + 1
+                )
+            } else {
+                host.to_owned()
+            };
+            writeln!(source, "type K{index} {{ n: i64; }} impl Clone for K{index} {{ fn clone(self) -> K{index} {{ {body} K{index} {{ n: self.n }} }} }}").expect("write to a string");
+        }
+        source + "#[confined] fn run() { let k = K0 { n: 1 }; let _ = k.n; } fn main() { run(); }"
+    }
+
+    #[test]
+    fn a_long_chain_of_types_is_followed_to_its_end() {
+        for admission in [HostAdmission::Generate, HostAdmission::Off] {
+            check_source(&type_chain(140, ""), admission.clone()).unwrap();
+            check_source(&type_chain(140, "let _ = net.listen(\":0\");"), admission)
+                .expect_err("the last type listens");
+        }
+    }
+
+    #[test]
+    fn a_type_that_grows_with_each_call_is_refused() {
+        let source = "type G<T> { v: T; n: i64; }
+impl<T: Clone> Clone for G<T> { fn clone(self) -> G<T> {
+    let larger: G<Vec<G<T>>> = G { v: [], n: 1 }; let _ = larger.n;
+    G { v: clone self.v, n: self.n }
+} }
+#[confined] fn run() { let g = G { v: 1, n: 1 }; let _ = g.n; }
+fn main() { run(); }";
+        for admission in [HostAdmission::Generate, HostAdmission::Off] {
+            let error = check_source(source, admission).expect_err("the types have no end");
+            assert!(error.contains("have no end"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_function_from_an_unfollowed_actor_counts_at_a_confined_boundary() {
+        let program = |host: &str| {
+            format!(
+                "import std.net;
+type K {{ n: i64; show: fn[send](i64) -> string; }}
+impl Display for K {{ fn fmt(self) -> string {{ (self.show)(self.n) }} }}
+actor A {{ receive fn show() -> fn[send](i64) -> string {{ |n| {{ {host} f\"{{n}}\" }} }} }}
+#[confined] fn run(a: A) {{ if let .Ok(f) = a.show() {{ let _ = f\"{{K {{ n: 1, show: f }}}}\"; }} }}
+fn main() {{ let a = spawn A; run(a); stop(a); }}"
+            )
+        };
+        check_source(&program(""), HostAdmission::Off).unwrap();
+        check_source(&program("let _ = net.listen(\":0\");"), HostAdmission::Off)
+            .expect_err("the actor's function listens");
+    }
+
+    #[test]
+    fn pure_vec_pipelines_are_admitted_in_every_profile() {
+        let program = |attribute: &str| {
+            format!("fn twice(f: fn(i64) -> i64) -> Vec<i64> {{ [1].map(f) }}\nfn over<T: Clone>(v: Vec<T>, f: fn(T) -> T) -> Vec<T> {{ v.map(f) }}\n{attribute}fn run() {{ let keep = |n: i64| n > 0; let _ = [1].map(|n| n + 1).filter(keep).fold(0, |a, n| a + n); let _ = twice(|n| n * 2); let _ = over([\"a\"], |s| s); }}\nfn main() {{ run(); }}")
+        };
+        check_source(&program(""), HostAdmission::Generate).unwrap();
+        check_source(&program(""), HostAdmission::ProcessEntry).unwrap();
+        check_source(&program("#[confined] "), HostAdmission::Off).unwrap();
     }
 
     #[test]

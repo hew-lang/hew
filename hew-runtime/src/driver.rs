@@ -58,12 +58,15 @@ struct Config {
     virtual_clock: bool,
     /// Virtual milliseconds the clock may run ahead of ready work, in all.
     lag_ms: u64,
+    /// End the program when it reaches for the host.
+    refuse_host: bool,
 }
 
 /// Default step budget for a deterministic run (§5.9 rule 9).
 const DEFAULT_STEP_BUDGET: u64 = 10_000_000;
 
-/// Exit status of a run the driver stopped: a deadlock or a spent step budget.
+/// Exit status of a run the driver stopped: a deadlock, a spent step budget or
+/// an operation on the host.
 pub const DRIVER_FAILURE_EXIT: i32 = 3;
 
 fn parse_number(text: &str) -> Option<u64> {
@@ -75,9 +78,9 @@ fn parse_number(text: &str) -> Option<u64> {
         )
 }
 
-/// Parse `HEW_DETERMINISTIC=schedule=random,seed=0x..,budget=N,lag=MS`. Every
-/// field is optional; an empty value selects `fifo`, seed 0, the default budget
-/// and no lag.
+/// Parse `HEW_DETERMINISTIC=schedule=random,seed=0x..,budget=N,lag=MS,host=refuse`.
+/// Every field is optional; an empty value selects `fifo`, seed 0, the default
+/// budget and no lag, and lets the program reach the host.
 fn parse_config(text: &str) -> Result<Config, String> {
     let mut config = Config {
         schedule: Schedule::Fifo,
@@ -85,6 +88,7 @@ fn parse_config(text: &str) -> Result<Config, String> {
         step_budget: DEFAULT_STEP_BUDGET,
         virtual_clock: true,
         lag_ms: 0,
+        refuse_host: false,
     };
     for field in text.split(',').map(str::trim).filter(|f| !f.is_empty()) {
         let (key, value) = field
@@ -107,6 +111,13 @@ fn parse_config(text: &str) -> Result<Config, String> {
             }
             "lag" => {
                 config.lag_ms = parse_number(value).ok_or_else(|| format!("bad lag `{value}`"))?;
+            }
+            "host" => {
+                config.refuse_host = match value {
+                    "refuse" => true,
+                    "allow" => false,
+                    _ => return Err(format!("unknown host access `{value}`")),
+                }
             }
             _ => return Err(format!("unknown field `{key}`")),
         }
@@ -134,6 +145,7 @@ fn config() -> Option<&'static Config> {
                     step_budget: u64::MAX,
                     virtual_clock: false,
                     lag_ms: 0,
+                    refuse_host: false,
                 }),
                 None => None,
             };
@@ -779,6 +791,21 @@ fn await_host(max_wait: Duration) -> bool {
         return true;
     }
     has_queued_work()
+}
+
+/// End a run under `host=refuse` that reaches for the host: its peers, clock
+/// and signals follow no schedule. `hew test` and `hew run --deterministic` ask
+/// for this, and refuse such a program before it runs.
+pub(crate) fn refuse_host(operation: &str) {
+    if config().is_some_and(|config| config.refuse_host) {
+        // In turn with what the program printed before.
+        crate::output::report(&format!(
+            "error[E_DETERMINISTIC_HOST_OPERATION]: a deterministic run cannot {operation}; \
+             mark the test `#[real_time]`, or run the program without `--deterministic`\n"
+        ));
+        crate::output::flush();
+        std::process::exit(DRIVER_FAILURE_EXIT);
+    }
 }
 
 /// Report a run the driver cannot continue and end the process.

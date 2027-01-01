@@ -1175,6 +1175,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_supervisor_child_get", Some(Abi::RecordResult("pi", "", &c_records::child_lookup_result::RECORD)), Some(Abi::RecordResult("pi", "", &c_records::child_lookup_result::RECORD))),
     ("hew_supervisor_children_len", Some(Abi::Scalar("wil", "")), Some(Abi::Scalar("wil", ""))),
     ("hew_supervisor_direct_id", Some(Abi::Scalar("pw", "")), Some(Abi::Scalar("pw", ""))),
+    ("hew_supervisor_handoff_poll", Some(Abi::Scalar("ppwpi", "")), Some(Abi::Scalar("ppwpi", ""))),
     ("hew_supervisor_member_free", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_supervisor_member_new", Some(Abi::Scalar("wipppppp", "")), Some(Abi::Scalar("wipppppp", ""))),
     ("hew_supervisor_member_poll", Some(Abi::Scalar("pii", "")), Some(Abi::Scalar("pii", ""))),

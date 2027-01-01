@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1395u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1396u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 22u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1395] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1396] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -6861,6 +6861,14 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1395] = {
      "HewSupervisor, ) -> HewLocalPidId\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_supervisor_handoff_poll",
+     "{\"native\": \"fn hew_supervisor_handoff_poll( *const HewCoroState, "
+     "*const HewManagedFrameOperation, usize, *mut *mut HewSupervisorHandoff, "
+     ") -> i32\", \"wasm32-wasip1\": \"fn hew_supervisor_handoff_poll( *const "
+     "HewCoroState, *const HewManagedFrameOperation, usize, *mut *mut "
+     "HewSupervisorHandoff, ) -> i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_supervisor_member_free",
      "{\"native\": \"fn hew_supervisor_member_free( *mut HewMemberStart)\", "
      "\"wasm32-wasip1\": \"fn hew_supervisor_member_free( *mut "

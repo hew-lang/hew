@@ -95,6 +95,10 @@
   field or as an argument for `init`. The program ended without a message, or
   the new actor was refused with `HeapExceeded`. Its queue is foreign state,
   which the limit doesn't count.
+- A supervisor's arguments, and the keys of its members, no longer count
+  against the `#[max_heap]` limit of the actor that started it. Starting
+  several supervisors could end that actor with `HeapExceeded`, or stop the
+  program when a child changed an argument.
 - A generator passed to `init` keeps working after the actor that spawned the
   new one has ended. The `Rc` values of its running task were released with
   that actor.

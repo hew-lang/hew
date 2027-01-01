@@ -55,7 +55,7 @@ impl InternalChildSpec {
 impl Drop for MemberConfig {
     fn drop(&mut self) {
         // SAFETY: ownership moved from the operation to at most one role.
-        unsafe { declaration::release_unadopted_config(self.data, self.release) };
+        unsafe { declaration::release_config(self.data, self.release) };
     }
 }
 

@@ -9,6 +9,7 @@
 //! class and no "assume `BitCopy`". A type this module cannot class is an
 //! [`Err`] the caller fails closed on.
 
+use crate::capability_walk::{outgrows, type_size};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
@@ -334,13 +335,6 @@ pub fn classify_ty(
     Walk::default().query(ty, decls)
 }
 
-/// Whether a declaration reaches itself at a growing instantiation, so no
-/// instance of it has a finite member walk.
-#[must_use]
-pub fn declaration_grows(id: crate::NominalId, decls: &ClassContext<'_>) -> bool {
-    Walk::default().is_polymorphic(id, decls)
-}
-
 type ClassFacts = Result<(ValueClass, CloneKind), ClassError>;
 
 /// The type parameters a type mentions anywhere inside it.
@@ -368,6 +362,8 @@ pub(crate) struct Walk {
     identities: HashMap<ResolvedTy, usize>,
     nodes: Vec<ClassNode>,
     current: Option<usize>,
+    /// The generic instances the walk is inside of, each with its size.
+    around: Vec<(crate::NominalId, usize)>,
     cyclic: bool,
     polymorphic: BTreeMap<crate::NominalId, bool>,
     growing_bodies: HashMap<crate::ty::EffectBody, bool>,
@@ -1194,7 +1190,25 @@ fn classify_declaration(
         });
     }
     let members = decls.declarations.instantiate_members(&declared, args)?;
-    let (class, clone) = aggregate_facts(&classify_all(&members, decls, walk)?);
+    let facts = if args.is_empty() {
+        classify_all(&members, decls, walk)
+    } else {
+        let size = args.iter().map(type_size).sum();
+        let around = walk.around.iter().filter(|(around, _)| *around == id);
+        if outgrows(size, around.map(|(_, size)| *size)) {
+            // The refusal holds for the declaration: a later, shorter path to
+            // this instance must not walk on from here.
+            walk.polymorphic.insert(id, true);
+            return Err(ClassError::RecursiveInstantiation {
+                name: name.to_string(),
+            });
+        }
+        walk.around.push((id, size));
+        let facts = classify_all(&members, decls, walk);
+        walk.around.pop();
+        facts
+    };
+    let (class, clone) = aggregate_facts(&facts?);
     if declared.is_indirect {
         // Copying a box allocates independent storage and copies its payload.
         // Resource and linear payloads retain their stronger obligations.

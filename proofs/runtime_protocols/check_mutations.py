@@ -669,22 +669,6 @@ MUTATIONS = [
         None,
     ),
     (
-        "await_later_phase",
-        "await",
-        "await_state.rs",
-        "        .is_err()\n",
-        "        .is_err()\n        && state.load(Ordering::Acquire) <= AwaitCancelStatus::TimedOut as i32\n",
-        None,
-    ),
-    (
-        "read_slot_lost_deposit",
-        "read_slot",
-        "read_slot.rs",
-        "    if s.cancelled.load(Ordering::Acquire) != 0 {\n        return false;",
-        "    if s.cancelled.load(Ordering::Acquire) != 0 || status == ReadStatus::Error {\n        return false;",
-        "read_slot_teardown",
-    ),
-    (
         "deadline_rounding",
         "failure_properties",
         "timer_deadline.rs",
@@ -717,14 +701,6 @@ MUTATIONS = [
         "backpressure",
     ),
     (
-        "channel_cancel_release",
-        "channel_loom",
-        "channel_core.rs",
-        "if let Some(item) = w.item.take() {\n                Self::drop_envelope(layout.as_ref(), item);\n            }\n        }\n    }\n\n    // ── Close edges",
-        "if let Some(item) = w.item.take() {\n                drop(item);\n            }\n        }\n    }\n\n    // ── Close edges",
-        "detach_promotion",
-    ),
-    (
         "channel_fault_eof",
         "channel_loom",
         "channel_core.rs",
@@ -736,8 +712,8 @@ MUTATIONS = [
         "channel_close_wake",
         "channel_loom",
         "channel_core.rs",
-        "Self::wake_native(native_producers);\n        for w in wakes",
-        "drop(native_producers);\n        for w in wakes",
+        "Self::wake_native(native_producers);\n        if notify_foreign {\n            self.cv.notify_all();\n        }\n        (layout, discarded)",
+        "drop(native_producers);\n        if notify_foreign {\n            self.cv.notify_all();\n        }\n        (layout, discarded)",
         "close_send",
     ),
     (
@@ -773,14 +749,6 @@ MUTATIONS = [
         "order",
     ),
     (
-        "channel_order_await_send",
-        "channel_loom",
-        "channel_core.rs",
-        "{\n                inner.queue.push_back(item.into());",
-        "{\n                inner.queue.push_front(item.into());",
-        "order",
-    ),
-    (
         "channel_order_blocking_send",
         "channel_loom",
         "channel_core.rs",
@@ -813,43 +781,11 @@ MUTATIONS = [
         "order",
     ),
     (
-        "channel_order_promoted_message",
-        "channel_loom",
-        "channel_core.rs",
-        "w.item.take() {\n            inner.queue.push_back(",
-        "w.item.take() {\n            inner.queue.push_front(",
-        "promotion",
-    ),
-    (
-        "channel_order_promoted_sender",
-        "channel_loom",
-        "channel_core.rs",
-        "inner.producers.pop_front()?",
-        "inner.producers.pop_back()?",
-        "promotion",
-    ),
-    (
-        "channel_order_parked_sender",
-        "channel_loom",
-        "channel_core.rs",
-        "inner.producers.push_back(",
-        "inner.producers.push_front(",
-        "promotion",
-    ),
-    (
         "channel_capacity_try_send",
         "channel_loom",
         "channel_core.rs",
         "inner.queue.len() >= inner.capacity {\n                return (TrySendResult::Full",
         "inner.queue.len() > inner.capacity {\n                return (TrySendResult::Full",
-        "order",
-    ),
-    (
-        "channel_capacity_await_send",
-        "channel_loom",
-        "channel_core.rs",
-        "inner.queue.len() < inner.capacity {\n                inner",
-        "inner.queue.len() <= inner.capacity {\n                inner",
         "order",
     ),
     (
@@ -877,28 +813,12 @@ MUTATIONS = [
         "order",
     ),
     (
-        "channel_delivery_parked_receiver",
-        "channel_loom",
-        "channel_core.rs",
-        "inner.queue.push_back(envelope.into());\n            consumer_wake = inner.consumer.take();",
-        "inner.queue.push_back(envelope.into());\n            consumer_wake = None;",
-        "delivery",
-    ),
-    (
         "channel_delivery_blocked_receiver",
         "channel_loom",
         "channel_core.rs",
         "item = None;\n                    break;\n                }\n                inner.foreign_waiters += 1;",
         "item = None;\n                    break;\n                }\n                inner.foreign_waiters += 0;",
         "delivery",
-    ),
-    (
-        "channel_close_parked_receiver",
-        "channel_loom",
-        "channel_core.rs",
-        "inner.sink_closed = true;\n            consumer_wake = inner.consumer.take();",
-        "inner.sink_closed = true;\n            consumer_wake = None;",
-        "closed_reader",
     ),
     (
         "channel_close_polling_receiver",
@@ -912,32 +832,24 @@ MUTATIONS = [
         "channel_close_blocked_receiver",
         "channel_loom",
         "channel_core.rs",
-        "inner.sink_closed = true;\n            consumer_wake = inner.consumer.take();\n            native_consumer = inner\n                .native_consumer\n                .take()\n                .and_then(NativeRegistration::into_waker);\n            notify_foreign = inner.foreign_waiters != 0;",
-        "inner.sink_closed = true;\n            consumer_wake = inner.consumer.take();\n            native_consumer = inner\n                .native_consumer\n                .take()\n                .and_then(NativeRegistration::into_waker);\n            notify_foreign = false;",
+        "inner.sink_closed = true;\n            native_consumer = inner\n                .native_consumer\n                .take()\n                .and_then(NativeRegistration::into_waker);\n            notify_foreign = inner.foreign_waiters != 0;",
+        "inner.sink_closed = true;\n            native_consumer = inner\n                .native_consumer\n                .take()\n                .and_then(NativeRegistration::into_waker);\n            notify_foreign = false;",
         "closed_reader",
-    ),
-    (
-        "channel_close_parked_sender",
-        "channel_loom",
-        "channel_core.rs",
-        "wakes.push(w);",
-        "let _ = w;",
-        "closed_writer",
     ),
     (
         "channel_close_blocked_sender",
         "channel_loom",
         "channel_core.rs",
-        "wakes.push(w);\n            }\n            notify_foreign = inner.foreign_waiters != 0;",
-        "wakes.push(w);\n            }\n            notify_foreign = false;",
+        "actor_stream_cancellation = inner.actor_stream_cancellation.take();\n            notify_foreign = inner.foreign_waiters != 0;",
+        "actor_stream_cancellation = inner.actor_stream_cancellation.take();\n            notify_foreign = false;",
         "closed_writer",
     ),
     (
         "channel_close_discards_accepted",
         "channel_loom",
         "channel_core.rs",
-        "            inner.sink_closed = true;\n            consumer_wake",
-        "            inner.sink_closed = true;\n            inner.queue.clear();\n            consumer_wake",
+        "            inner.sink_closed = true;\n            native_consumer",
+        "            inner.sink_closed = true;\n            inner.queue.clear();\n            native_consumer",
         "ended_drain",
     ),
     (
@@ -973,14 +885,6 @@ MUTATIONS = [
         "ended_drain",
     ),
     (
-        "channel_end_parks_receiver",
-        "channel_loom",
-        "channel_core.rs",
-        "        if !inner.queue.is_empty() || inner.sink_closed || inner.sink_fault {\n            // A faulted",
-        "        if (inner.queue.is_empty() && inner.sink_closed)\n            || (!inner.queue.is_empty() && !inner.sink_closed)\n            || inner.sink_fault\n        {\n            // A faulted",
-        "ended_drain",
-    ),
-    (
         "channel_fault_before_message",
         "channel_loom",
         "channel_core.rs",
@@ -997,27 +901,19 @@ MUTATIONS = [
         "delivery",
     ),
     (
-        "channel_close_first_parked_sender",
-        "channel_loom",
-        "channel_core.rs",
-        "            while let Some(mut w) = inner.producers.pop_front() {\n                if let Some(item) = w.item.take() {\n                    discarded",
-        "            if let Some(mut w) = inner.producers.pop_front() {\n                if let Some(item) = w.item.take() {\n                    discarded",
-        "closed_writer",
-    ),
-    (
         "channel_close_first_polling_sender",
         "channel_loom",
         "channel_core.rs",
-        "Self::wake_native(native_producers);\n        for w in wakes",
-        "Self::wake_native(native_producers.into_iter().take(1).collect());\n        for w in wakes",
+        "Self::wake_native(native_producers);\n        if notify_foreign {\n            self.cv.notify_all();\n        }\n        (layout, discarded)",
+        "Self::wake_native(native_producers.into_iter().take(1).collect());\n        if notify_foreign {\n            self.cv.notify_all();\n        }\n        (layout, discarded)",
         "closed_writer",
     ),
     (
         "channel_close_first_blocked_sender",
         "channel_loom",
         "channel_core.rs",
-        "            unsafe { Self::wake(w) };\n        }\n        if notify_foreign {\n            self.cv.notify_all();\n        }\n        (layout, discarded)",
-        "            unsafe { Self::wake(w) };\n        }\n        if notify_foreign {\n            self.cv.notify_one();\n        }\n        (layout, discarded)",
+        "        if notify_foreign {\n            self.cv.notify_all();\n        }\n        (layout, discarded)",
+        "        if notify_foreign {\n            self.cv.notify_one();\n        }\n        (layout, discarded)",
         "closed_writer",
     ),
     (
@@ -1037,28 +933,12 @@ MUTATIONS = [
         "closed_writer",
     ),
     (
-        "channel_fault_parked_receiver",
-        "channel_loom",
-        "channel_core.rs",
-        "            consumer_wake = inner.consumer.take();\n            layout = inner.elem_layout;",
-        "            consumer_wake = None;\n            layout = inner.elem_layout;",
-        "closed_reader",
-    ),
-    (
         "channel_fault_polling_receiver",
         "channel_loom",
         "channel_core.rs",
         "            native_wakes = inner\n                .native_consumer\n                .take()",
         "            native_wakes = None::<NativeRegistration>",
         "closed_reader",
-    ),
-    (
-        "channel_fault_first_parked_sender",
-        "channel_loom",
-        "channel_core.rs",
-        "while let Some(mut producer) = inner.producers.pop_front()",
-        "if let Some(mut producer) = inner.producers.pop_front()",
-        "closed_writer",
     ),
     (
         "channel_fault_polling_sender",
@@ -1077,35 +957,11 @@ MUTATIONS = [
         "closed_writer",
     ),
     (
-        "channel_detach_first_sender",
-        "channel_loom",
-        "channel_core.rs",
-        "inner.producers.remove(pos)",
-        "inner.producers.pop_front()",
-        "detached_sender",
-    ),
-    (
-        "channel_detach_other_receiver",
-        "channel_loom",
-        "channel_core.rs",
-        "Some(w) if w.slot == slot => inner.consumer.take(),",
-        "Some(_) => inner.consumer.take(),",
-        "detached_receiver",
-    ),
-    (
-        "channel_cancelled_slot_woken",
-        "channel_loom",
-        "channel_core.rs",
-        "        if do_wake {",
-        "        if do_wake || true {",
-        "detached_receiver",
-    ),
-    (
         "channel_room_polling_sender_pop",
         "channel_loom",
         "channel_core.rs",
-        "                std::mem::take(&mut inner.native_producers)\n            } else {\n                SmallVec::new()\n            };\n            notify_foreign = inner.foreign_waiters != 0;\n        }\n        if let Some(w) = producer_wake {\n            // SAFETY: the waiter",
-        "                SmallVec::new()\n            } else {\n                SmallVec::new()\n            };\n            notify_foreign = inner.foreign_waiters != 0;\n        }\n        if let Some(w) = producer_wake {\n            // SAFETY: the waiter",
+        "                std::mem::take(&mut inner.native_producers)\n            } else {\n                SmallVec::new()\n            };\n            notify_foreign = inner.foreign_waiters != 0;\n        }\n        Self::wake_native(native_producers);\n        if item.is_some() && notify_foreign {\n            self.cv.notify_all();\n        }\n        if let Some(actor_id) = fault_actor_id {\n            Self::panic_faulted(actor_id);\n        }\n        item\n    }\n\n    /// Blocking",
+        "                SmallVec::new()\n            } else {\n                SmallVec::new()\n            };\n            notify_foreign = inner.foreign_waiters != 0;\n        }\n        Self::wake_native(native_producers);\n        if item.is_some() && notify_foreign {\n            self.cv.notify_all();\n        }\n        if let Some(actor_id) = fault_actor_id {\n            Self::panic_faulted(actor_id);\n        }\n        item\n    }\n\n    /// Blocking",
         "room",
     ),
     (
@@ -1117,27 +973,11 @@ MUTATIONS = [
         "least_capacity",
     ),
     (
-        "channel_slot_reference",
-        "channel_loom",
-        "channel_core.rs",
-        "        unsafe { hew_read_slot_free(w.slot) };\n    }\n\n    // ── Checked native peers",
-        "        let _ = w.slot;\n    }\n\n    // ── Checked native peers",
-        "promotion",
-    ),
-    (
-        "channel_teardown_slot_reference",
-        "channel_loom",
-        "channel_core.rs",
-        "                Self::drop_envelope(layout.as_ref(), item);\n            }\n            // SAFETY: as above — the core owned this in-flight ref.\n            unsafe { hew_read_slot_free(w.slot) };",
-        "                Self::drop_envelope(layout.as_ref(), item);\n            }",
-        "abandoned",
-    ),
-    (
         "channel_release_lock",
         "channel_loom",
         "channel_core.rs",
-        "                drop(inner);\n                Self::drop_envelope(layout.as_ref(), item);\n                return STREAM_AWAIT_READY;",
-        "                Self::drop_envelope(layout.as_ref(), item);\n                return STREAM_AWAIT_READY;",
+        "                    drop(inner);\n                    Self::drop_envelope(layout.as_ref(), item);\n                    return;",
+        "                    Self::drop_envelope(layout.as_ref(), item);\n                    return;",
         "refused_send",
     ),
     (
@@ -1160,8 +1000,8 @@ MUTATIONS = [
         "channel_callback_lock",
         "channel_loom",
         "channel_core.rs",
-        "            inner.queue.push_back(envelope.into());\n            consumer_wake = inner.consumer.take();\n            native_consumer = inner\n                .native_consumer\n                .take()\n                .and_then(NativeRegistration::into_waker);\n",
-        "            inner.queue.push_back(envelope.into());\n            consumer_wake = inner.consumer.take();\n            native_consumer = inner\n                .native_consumer\n                .take()\n                .and_then(NativeRegistration::into_waker);\n            if let Some(wake) = native_consumer.as_ref() { wake.wake(); }\n",
+        "            inner.queue.push_back(envelope.into());\n            native_consumer = inner\n                .native_consumer\n                .take()\n                .and_then(NativeRegistration::into_waker);\n",
+        "            inner.queue.push_back(envelope.into());\n            native_consumer = inner\n                .native_consumer\n                .take()\n                .and_then(NativeRegistration::into_waker);\n            if let Some(wake) = native_consumer.as_ref() { wake.wake(); }\n",
         "reentrant",
     ),
     (
@@ -1252,7 +1092,6 @@ MUTATIONS = [
         ".swap(requested_reason, Ordering::AcqRel)",
         None,
     ),
-    ("await", "await", "await_state.rs", ".is_err()", ".is_ok()", None),
     (
         "timer",
         "timer",
@@ -1344,7 +1183,7 @@ MUTATIONS = [
     ),
     (
         "wheel_removal",
-        "await_race",
+        "sleep_teardown",
         "timer_wheel.rs",
         "let removed = remove_entry(&mut w, entry, generation);",
         "let removed: *mut c_void = ptr::null_mut();",
@@ -1388,14 +1227,6 @@ MUTATIONS = [
         "cancel_token.rs",
         "sweep.pending.push(token);\n        sweep.descend();",
         "hew_cancel_token_release_impl(token);",
-        None,
-    ),
-    (
-        "await_race",
-        "await_race",
-        "await_cancel.rs",
-        "unsafe { cancel_timer(reg) };",
-        "// Deliberately leave the deadline attached.",
         None,
     ),
     (
@@ -1565,22 +1396,6 @@ MUTATIONS = [
         "    if new_ptr.is_null() {",
         "    if false && new_ptr.is_null() {",
         "general_heap_realloc_asks",
-    ),
-    (
-        "read_slot_publication",
-        "read_slot",
-        "read_slot.rs",
-        "if s.status\n        .compare_exchange(\n            ReadStatus::Pending as i32,",
-        "if s.status\n        .compare_exchange(\n            s.status.load(Ordering::Acquire),",
-        None,
-    ),
-    (
-        "read_slot_lifetime",
-        "read_slot",
-        "read_slot.rs",
-        "if prev != 1 {",
-        "if prev != 2 {",
-        "read_slot_teardown",
     ),
     (
         "root_readiness",
@@ -1975,7 +1790,6 @@ MUTATIONS += [
 # Each send's refusal at an ended channel: the text after its check.
 REFUSALS = {
     "poll": "return (2, Some(envelope));",
-    "slot": "// Consumer gone",
     "blocking": "// The channel reached",
     "try": "return (TrySendResult::Closed, Some(item));",
 }
@@ -2001,12 +1815,10 @@ MUTATIONS += [
 ]
 CONCURRENT = {
     "cancellation_delivery",
-    "await_race",
     "sleep_teardown",
     "semaphore",
     "supervisor",
     "managed_budget",
-    "read_slot",
 }
 # Loom binaries: feature -> (binary, assertion prefix its models name).
 BINARIES = {
@@ -2125,7 +1937,7 @@ def check(proof, name, feature, harness):
     # No concrete playback: the trace it asks the solver for costs several times
     # the proof, in time and memory, and the failed check is the finding.
     args = command(proof, feature)
-    if harness and feature != "read_slot":
+    if harness:
         if "--harness" in args:
             args[args.index("--harness") + 1] = harness
         else:
@@ -2138,7 +1950,6 @@ def check(proof, name, feature, harness):
         # These witnesses free a retained object. Their expected violation is
         # Kani's built-in memory check, not a user assertion after UB.
         freed = name in (
-            "read_slot_lifetime",
             "vector_interior",
             "timer_index_double_free",
         ) and (

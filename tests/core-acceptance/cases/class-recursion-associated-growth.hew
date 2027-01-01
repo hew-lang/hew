@@ -1,0 +1,30 @@
+trait Step {
+    type Next;
+    fn id(self) -> i64;
+}
+
+type Grow<T: Step> {
+    value: T;
+    rest: Vec<T.Next>;
+}
+
+impl<T: Step> Step for Vec<T> {
+    type Next = Grow<Vec<Vec<T>>>;
+    fn id(self) -> i64 {
+        1
+    }
+}
+
+impl Step for i64 {
+    type Next = i64;
+    fn id(self) -> i64 {
+        1
+    }
+}
+
+fn crosses<T: Send>(value: T) {}
+
+fn main() {
+    let value: Grow<Vec<i64>> = Grow { value: [1], rest: [] };
+    println(value.value.len());
+}

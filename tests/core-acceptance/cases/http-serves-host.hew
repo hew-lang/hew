@@ -1,0 +1,66 @@
+// An HTTP server that answers itself, or with an argument the program's host.
+import std.net;
+import std.net.http.client;
+import std.net.http.server as http;
+import std.os;
+
+actor Counter {
+    var hits: i64 = 0;
+    receive fn hit() -> i64 {
+        hits = hits + 1;
+        hits
+    }
+}
+
+fn answer(counter: Counter, consume req: http.Request) fails net.NetError {
+    match req.path() {
+        "/" => {
+            let visit = counter.hit().expect("counter");
+            req.respond(200, f"<h1>Visit {visit}</h1>", .Html)?;
+        }
+        "/echo" => {
+            let method = req.method();
+            let kind = req.header("content-type")? ?? "none";
+            let text = req.body()?;
+            req.respond(201, f"{method} {kind} {text}")?;
+        }
+        "/stream" => {
+            let body = req.respond_stream(200)?;
+            for i in 0..3 {
+                body.send(f"chunk {i};").expect("send");
+                sleep(5ms);
+            }
+            body.close();
+        }
+        "/drop" => println("dropped"),
+        _ => {
+            req.respond(404, "not found")?;
+        }
+    }
+}
+
+fn visit(base: string) {
+    for path in ["/", "/", "/stream", "/drop", "/missing", "/stop"] {
+        let reply = client.get(base + path).expect("reply");
+        println(f"{path} {reply.status()} {reply.body().expect("body")}");
+    }
+}
+
+fn main() fails net.NetError {
+    let counter = spawn Counter;
+    let server = http.listen("127.0.0.1:0")?;
+    let base = f"http://127.0.0.1:{server.port()}";
+    scope {
+        if os.args_tail().is_empty() {
+            fork visit(base);
+        }
+        for req in server.incoming() {
+            if req.path() == "/stop" {
+                req.respond(200, "bye")?;
+                break;
+            }
+            answer(counter, req)?;
+        }
+    };
+    println("stopped");
+}

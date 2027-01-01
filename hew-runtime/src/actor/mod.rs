@@ -591,7 +591,7 @@ fn current_fast_thread_id() -> u64 {
 
 /// Inline per-actor state lock with a lock-free uncontended fast path.
 ///
-/// Stored at the tail of [`HewActor`] (after all codegen-mirrored offsets) so
+/// Stored at the tail of [`HewActor`] so
 /// dispatch takes zero global table lookups, zero `Arc` clones, and zero
 /// mutex/condvar syscalls in the common uncontended case.
 #[derive(Debug, Default)]
@@ -604,8 +604,7 @@ pub(crate) struct ActorStateLock {
     /// Wait-graph state of this actor incarnation's strict turn.
     /// Embedded at the tail of `ActorStateLock` (which itself sits at the tail
     /// of `HewActor`) so every `HewActor` constructor initializes it via
-    /// `ActorStateLock::new()` without touching external struct literals or
-    /// shifting codegen-mirrored offsets (`id`, `state`).
+    /// `ActorStateLock::new()` without touching external struct literals.
     pub(crate) turn: crate::actor_native::wait_graph::ActorTurn,
 }
 
@@ -767,8 +766,7 @@ pub(crate) fn actor_state_lock_is_held_for_test(actor: *mut HewActor) -> Option<
 /// Acquire the compiler-owned actor-state lock for `actor`.
 ///
 /// Generated dispatch wrappers call this before entering a receive handler
-/// body. The lock is stored inline at the tail of [`HewActor`] (after all
-/// codegen-mirrored offsets).
+/// body. The lock is stored inline in [`HewActor`].
 ///
 /// # Safety
 ///
@@ -1038,15 +1036,9 @@ pub const HEW_PRIORITY_LOW: i32 = 2;
 /// more likely to panic than a drop.
 pub type HewStateCloneFn = unsafe extern "C-unwind" fn(*const c_void) -> *mut c_void;
 
-/// Actor struct layout. MUST match the C definition exactly.
-///
-/// The `sched_link_next` field (intrusive MPSC next pointer) MUST be the
-/// first field so that `*mut HewActor` can be cast to/from `*mut MpscNode`.
+/// One actor.
 #[repr(C)]
 pub struct HewActor {
-    /// Intrusive MPSC node for the global scheduler queue.
-    pub sched_link_next: AtomicPtr<HewActor>,
-
     /// Unique, monotonically increasing actor ID.
     ///
     /// This is the location-transparent PID: `(node_id << 48) | serial`.
@@ -1158,10 +1150,6 @@ pub struct HewActor {
     pub prof_processing_time_ns: AtomicU64,
 
     // ── Suspend/resume executor ─────────────────────────────────────────────
-    //
-    // Fields from here on are not codegen-mirrored: only `id` and `state` have
-    // offset literals in `hew-codegen-rs/src/llvm.rs`, and both precede them
-    // (verified by `abi_offset_parity`).
     /// The continuation handle parked on this actor while it is `Suspended`,
     /// or null when no dispatch is suspended.
     ///
@@ -1287,25 +1275,11 @@ pub struct HewActor {
     /// only after it has cleared [`Self::checked_invocation`].
     pub external_trap: ExternalTrap,
     /// Per-actor parse/FFI last-error slots (lazy; zero heap allocation until
-    /// an error is recorded). Appended at the tail so codegen-mirrored offsets
-    /// (`id`, `state`) remain fixed.
+    /// an error is recorded).
     pub(crate) parse_errors: crate::parse_error_slot::ActorParseErrors,
-    /// Inline per-actor state lock (lock-free uncontended fast path). Appended
-    /// at the tail so codegen-mirrored offsets (`id`, `state`) remain fixed.
+    /// Inline per-actor state lock (lock-free uncontended fast path).
     pub(crate) state_lock: ActorStateLock,
 }
-
-const _: () = {
-    assert!(std::mem::offset_of!(HewActor, sched_link_next) == 0);
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        assert!(std::mem::align_of::<HewActor>() >= std::mem::align_of::<crate::mpsc::MpscNode>());
-        assert!(
-            std::mem::size_of::<AtomicPtr<HewActor>>()
-                == std::mem::size_of::<crate::mpsc::MpscNode>()
-        );
-    }
-};
 
 // SAFETY: `HewActor` is designed for concurrent access across worker threads.
 // All mutable shared fields use atomic types. Raw pointers are managed by the
@@ -1361,20 +1335,6 @@ pub(crate) fn clear_suspended_cancel_token(actor: &HewActor) {
 pub(crate) fn retire_parked_activation_reply(actor: &HewActor) {
     crate::activation::retire_suspended_reply_channel(actor);
 }
-
-// ── Codegen-mirrored ABI offsets ────────────────────────────────────────
-//
-// Codegen (`hew-codegen-rs/src/llvm.rs`) emits raw GEPs into `HewActor` using
-// hand-copied byte-offset literals so the compiler backend does not link the
-// runtime crate. These `offset_of!`-derived constants are the canonical source
-// of truth those literals mirror; the `abi_offset_parity` test in
-// `hew-codegen-rs` asserts the codegen literals equal these exports so a field
-// reorder fails closed instead of corrupting actor state pointers at runtime.
-
-/// Byte offset of [`HewActor::id`].
-pub const HEW_ACTOR_OFFSET_ID: usize = std::mem::offset_of!(HewActor, id);
-/// Byte offset of [`HewActor::state`].
-pub const HEW_ACTOR_OFFSET_STATE: usize = std::mem::offset_of!(HewActor, state);
 
 impl HewActor {
     /// The terminal completion of a native actor, shared with its observers.

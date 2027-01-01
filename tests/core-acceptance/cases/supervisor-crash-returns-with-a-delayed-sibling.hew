@@ -1,0 +1,52 @@
+// `b` crashes again when its supervisor has no restart left, and its hook takes
+// its time. The delay of `a` still ends in a restart that takes `b` along, so
+// `b` reads as restarting, not as gone (HEW-SPEC-2026 §5.10.1).
+import std.restart;
+import std.failure.{CrashAction, CrashInfo};
+
+actor A {
+    receive fn fail() {
+        panic("a");
+    }
+    receive fn read() -> i64 {
+        1
+    }
+}
+
+actor B {
+    init() {
+        println("b starts");
+    }
+    receive fn fail() {
+        panic("b");
+    }
+    receive fn read() -> i64 {
+        2
+    }
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        sleep(1300ms);
+        .Restart
+    }
+}
+
+supervisor Pool {
+    strategy: one_for_all;
+    intensity: 1 within 2s;
+    child a: A backoff: restart.exponential(initial: 1s, maximum: 1s);
+    child b: B;
+}
+
+fn main() {
+    let pool = spawn Pool;
+    let _ = pool.b.fail();
+    restarted(pool.b);
+    println(f"{pool.b.read():?}");
+    let _ = pool.a.fail();
+    let _ = pool.b.fail();
+    println(f"{pool.b.read():?}");
+    restarted(pool.b);
+    println(f"{pool.b.read():?}");
+    stop(pool);
+    println(f"{stopped(pool):?}");
+}

@@ -24,17 +24,21 @@ impl Source for string {
     type Item = Chain;
 }
 
-type Swap<S: Source> {
+trait Flip {
+    type Other: Flip;
+}
+
+type Swap<S: Flip> {
     n: i64;
-    others: Vec<Swap<S.Item>>;
+    others: Vec<Swap<S.Other>>;
 }
 
-impl Source for bool {
-    type Item = u8;
+impl Flip for bool {
+    type Other = u8;
 }
 
-impl Source for u8 {
-    type Item = bool;
+impl Flip for u8 {
+    type Other = bool;
 }
 
 fn main() {

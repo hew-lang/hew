@@ -932,7 +932,7 @@ pub(super) unsafe fn try_write_typed_ready(
 /// # Safety
 /// As [`try_write_typed_ready`]; the caller serializes writes to `core`.
 unsafe fn send_ready(
-    core: &ChannelCore,
+    core: &crate::channel_core::ChannelCore,
     data: *mut c_void,
     layout: HewValueLayout,
     parent: *const crate::coro_state::HewCoroState,

@@ -2245,7 +2245,7 @@ mod tests {
             code_owner: std::ptr::null(),
             managed: &raw const metadata,
         };
-        let owner = crate::owned_value_budget::ValueOwner::new(Some(16));
+        let owner = crate::owned_value_budget::ValueOwner::new(Some(24));
         let mut sink = std::ptr::null_mut();
         // SAFETY: bounded owner pins the pipe and invocation across ready operations.
         unsafe {
@@ -2271,8 +2271,9 @@ mod tests {
             );
             assert_eq!(owner.live_bytes(), 16);
 
-            // Third write exceeds the 16-byte cap: returns 0 without mutating
-            // budget or closing the pipe, so the parked path handles refusal.
+            // A write holds its item and the pipe's slot for it at once. The
+            // third exceeds the cap: it returns 0 without a change, and the
+            // parked path reports the refusal.
             assert_eq!(
                 hew_stream_write_ready_native(sink, (&raw mut c).cast(), &raw const layout, state),
                 0

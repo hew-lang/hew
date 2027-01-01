@@ -51,14 +51,19 @@ fn show(label: string, result: Result<(), ActorError>) {
     }
 }
 
+fn pipe() -> (Sink<Big>, Stream<Big>) {
+    stream.pipe(32).expect("pipe")
+}
+
 fn main() {
-    let (tx, rx): (Sink<Big>, Stream<Big>) = stream.pipe(32).expect("pipe");
-    show("hand", (spawn Hand).run(tx.clone()));
-    show("forks", (spawn Forks).run(tx.clone()));
-    show("fits", (spawn Fits).run(tx.clone()));
-    tx.close();
+    let (hand, _from_hand) = pipe();
+    show("hand", (spawn Hand).run(hand));
+    let (forks, _from_forks) = pipe();
+    show("forks", (spawn Forks).run(forks));
+    let (fits, items) = pipe();
+    show("fits", (spawn Fits).run(fits));
     var n = 0;
-    for item in rx {
+    for item in items {
         n += item.a;
     }
     println(n);

@@ -1968,6 +1968,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "\"wasm32-wasip1\": \"fn hew_coro_state_free( *mut HewCoroState)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_coro_state_give_way",
+     "{\"native\": \"fn hew_coro_state_give_way( *const HewCoroState)\", "
+     "\"wasm32-wasip1\": \"fn hew_coro_state_give_way( *const HewCoroState)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_coro_state_init_construction",
      "{\"native\": \"fn hew_coro_state_init_construction( *mut HewCoroState, "
      "*const HewCoroState, )\", \"wasm32-wasip1\": \"fn "

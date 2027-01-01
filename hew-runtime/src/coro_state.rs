@@ -1206,6 +1206,20 @@ pub unsafe extern "C" fn hew_coro_state_waker(state: *const HewCoroState) -> *co
     unsafe { &*state }.execution().waker.descriptor()
 }
 
+/// Let other work run before `state` goes on, as at a safepoint: its next wait
+/// ends at once.
+///
+/// # Safety
+/// `state` is the live invocation this thread runs.
+#[no_mangle]
+pub unsafe extern "C" fn hew_coro_state_give_way(state: *const HewCoroState) {
+    // SAFETY: the caller runs this live invocation.
+    unsafe {
+        crate::actor_native::note_yield(state);
+        (*state).execution().waker.wake();
+    }
+}
+
 /// Whether the running body is cancelled. A deferred region runs to
 /// completion, so nothing it does is.
 ///

@@ -2745,8 +2745,9 @@ pub unsafe extern "C" fn hew_stream_try_read_native(
 /// backings keep their documented blocking fallback, matching
 /// [`hew_stream_try_next`]).
 ///
-/// Returns 1 when an element was written to `out`, or 0 when the stream is
-/// empty or at EOF.
+/// Returns 1 when an element was written to `out`, 0 when the stream is empty or
+/// at EOF, or -1 when a generator gave way while it computed: the caller gives
+/// way too, and then calls again.
 ///
 /// # Safety
 ///
@@ -2803,6 +2804,7 @@ pub unsafe extern "C" fn hew_stream_try_next_layout(
                         fault_out,
                     );
                 }
+                generator::COMPUTING => return generator::COMPUTING,
                 _ => {}
             }
             return 0;

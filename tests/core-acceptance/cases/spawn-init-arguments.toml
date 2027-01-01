@@ -1,0 +1,12 @@
+[[case]]
+id = "spawn-init-arguments"
+intent = "Arguments for init belong to the new actor's memory account in a plain spawn, under a supervisor, after a restart and when init fails or is cancelled."
+source = "cases/spawn-init-arguments.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "2061 5168, 2061\n2061 5168, 2061\n2061 5168, 2061\n"
+exit = 0

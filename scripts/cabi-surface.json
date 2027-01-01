@@ -457,12 +457,12 @@
         "wasm32-wasip1"
       ],
       "classification": "non-declarable",
-      "extent": "no-in-signature-extent",
+      "extent": "length-or-count",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_prepare_managed_state( HewLocalPidId, *mut HewCoroState, *mut *mut HewFault, ) -> i32",
-        "wasm32-wasip1": "fn hew_actor_prepare_managed_state( HewLocalPidId, *mut HewCoroState, *mut *mut HewFault, ) -> i32"
+        "native": "fn hew_actor_prepare_managed_state( HewLocalPidId, *mut HewCoroState, *const HewManagedFrameOperation, usize, *mut *mut HewFault, ) -> i32",
+        "wasm32-wasip1": "fn hew_actor_prepare_managed_state( HewLocalPidId, *mut HewCoroState, *const HewManagedFrameOperation, usize, *mut *mut HewFault, ) -> i32"
       },
       "symbol": "hew_actor_prepare_managed_state"
     },

@@ -1156,11 +1156,6 @@ pub(crate) unsafe fn finish_dispatch_failure(
 ) -> i32 {
     match failure {
         DispatchFailure::Checked(fault) => {
-            // SAFETY: checked completion owns the still-open dispatch scope.
-            if !unsafe { crate::cont::finish_dispatch_crash_cleanup() } {
-                eprintln!("fatal: checked actor failure retained crash-cleanup owners");
-                std::process::abort();
-            }
             // SAFETY: the completed activation retains the exact incarnation.
             report_actor_failure(unsafe { &*actor }, *fault)
         }
@@ -1168,13 +1163,6 @@ pub(crate) unsafe fn finish_dispatch_failure(
             crate::execution_context::reply_channel_swap_unwind();
             // SAFETY: this activation caught the unwind under its own context.
             unsafe { retire_unwound_turn(&*actor) };
-            // SAFETY: the scheduler owns the legacy state-recovery boundary.
-            let outcome =
-                unsafe { crate::cont::recover_dispatch_crash_cleanup_with_outcome(false) };
-            if outcome.state_authority_consumed {
-                // SAFETY: this activation exclusively owns the actor.
-                unsafe { crate::actor::record_dispatch_state_drop_consumed(actor) };
-            }
             let code = payload
                 .downcast_ref::<crate::actor::HewPanic>()
                 .map_or(101, |panic| panic.code);
@@ -1867,18 +1855,6 @@ mod tests {
         ptr::null_mut()
     }
 
-    unsafe extern "C-unwind" fn external_trap_state_clone(state: *const c_void) -> *mut c_void {
-        // SAFETY: the fixture lends an initialized scalar state record.
-        let copy = unsafe { *state.cast::<ExternalTrapHooks>() };
-        // This allocation matches the runtime state wrapper convention.
-        let allocation = crate::mem::buf_alloc(std::mem::size_of::<ExternalTrapHooks>()) // ALLOCATOR-PAIRING: GlobalAlloc
-            .cast::<ExternalTrapHooks>();
-        assert!(!allocation.is_null());
-        // SAFETY: the allocation has the exact state size and alignment.
-        unsafe { allocation.write(copy) };
-        allocation.cast()
-    }
-
     unsafe extern "C" fn external_trap_state_drop(state: *mut c_void) {
         // SAFETY: the fixture keeps this initialized state live through terminal cleanup.
         let state = unsafe { &mut *state.cast::<ExternalTrapHooks>() };
@@ -1946,7 +1922,6 @@ mod tests {
         let mut hooks = ExternalTrapHooks::default();
         actor.state = (&raw mut hooks).cast();
         actor.state_drop_fn = Some(external_trap_state_drop);
-        actor.state_clone_fn = Some(external_trap_state_clone);
         actor.state_size = std::mem::size_of::<ExternalTrapHooks>();
         actor.native = Some(super::NativeActor::with_crash(Some(external_trap_hook)));
 

@@ -130,12 +130,6 @@ pub(crate) fn spin_waiter(ready: impl FnMut() -> bool) -> bool {
     imp::executor::spin_waiter(ready)
 }
 
-/// Publish crash-cleanup drain activity to the native hardware signal handler.
-#[inline]
-pub(crate) fn publish_crash_cleanup_drain_to_signal_handler(active: bool) {
-    imp::executor::publish_crash_cleanup_drain_to_signal_handler(active);
-}
-
 /// Resolve the local PID routing slot for the current runtime.
 #[inline]
 pub(crate) fn local_route_slot() -> u16 {

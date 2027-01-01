@@ -7,10 +7,10 @@ use std::ops::Index;
 use super::{roles::look, ArmingId, NodeId, RoleIx};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct RecoveryId(pub(crate) u64);
+pub struct RecoveryId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Phase {
+pub enum Phase {
     /// Waiting out a role's delay.
     Delayed { role: RoleIx, arming: ArmingId },
     /// Waiting for the construction under way. One the budget did not grant
@@ -54,16 +54,16 @@ pub(super) enum Plan {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Recovery {
-    pub(crate) node: NodeId,
+pub struct Recovery {
+    pub node: NodeId,
     /// The roles whose failures it answers, and those it still has to bring
     /// back.
     pub(super) failed: BTreeSet<RoleIx>,
-    pub(crate) taken: BTreeSet<RoleIx>,
+    pub taken: BTreeSet<RoleIx>,
     /// The roles it has brought back so far. They count as returning until
     /// the last one is.
     pub(super) back: BTreeSet<RoleIx>,
-    pub(crate) phase: Phase,
+    pub phase: Phase,
     /// The role whose delay has passed, while the restart waits to begin.
     fired: Option<RoleIx>,
     pub(super) plan: Plan,

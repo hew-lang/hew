@@ -964,6 +964,7 @@ dependencies = [
  "hew-runtime",
  "hew-signature",
  "hmac",
+ "http",
  "http-body",
  "hyper",
  "hyper-util",

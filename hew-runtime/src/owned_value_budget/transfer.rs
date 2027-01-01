@@ -183,8 +183,9 @@ pub unsafe fn transfer_waker(
 
 /// Whether moving a value of `layout` from `source` to `destination` has
 /// nothing to freeze, account or rebind: neither side keeps a value account,
-/// and the value either owns nothing (plain bytes without a destructor) or its
-/// descriptor has no managed parts to visit.
+/// and the value either owns nothing (plain bytes without a destructor), has
+/// no managed visitor, or uses the canonical string/bytes leaf visitor (which
+/// returns 0 on every transfer walk because text and bytes hold no providers).
 ///
 /// # Safety
 /// `layout` is null or a live value layout.
@@ -201,8 +202,20 @@ pub(crate) unsafe fn is_inert(
                 && layout.drop_fn.is_none()
                 && layout.release_start.is_none())
                 // SAFETY: a live layout retains its managed descriptor.
-                || unsafe { layout.managed.as_ref() }
-                    .is_some_and(|managed| managed.visit.is_none())
+                || unsafe { layout.managed.as_ref() }.is_some_and(|managed| match managed.visit {
+                    None => true,
+                    Some(visit) => {
+                        core::ptr::fn_addr_eq(
+                            visit,
+                            super::visit::hew_managed_visit_string
+                                as hew_cabi::managed::HewManagedValueVisit,
+                        ) || core::ptr::fn_addr_eq(
+                            visit,
+                            super::visit::hew_managed_visit_bytes
+                                as hew_cabi::managed::HewManagedValueVisit,
+                        )
+                    }
+                })
         })
 }
 
@@ -545,6 +558,13 @@ mod inert_tests {
             assert!(!is_inert(None, None, &raw const plain_with_drop));
             assert!(!is_inert(None, None, &raw const managed));
             assert!(!is_inert(None, None, std::ptr::null()));
+            let string_layout = &crate::layout_intrinsics::hew_layout_val_string;
+            let bytes_layout = &crate::layout_intrinsics::hew_layout_val_bytes;
+            assert!(is_inert(None, None, string_layout));
+            assert!(is_inert(None, None, bytes_layout));
+            let owner = super::ValueOwner::new(Some(1024));
+            assert!(!is_inert(Some(&owner), None, string_layout));
+            assert!(!is_inert(None, Some(&owner), bytes_layout));
         }
     }
 }

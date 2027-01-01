@@ -68,6 +68,7 @@ The compiler pipeline, in order:
 | `hew-cli`                 | The `hew` binary: build, run, test, fmt, eval, pkg, lsp              |
 
 Runtime and libraries: `hew-runtime` (actor runtime, also built for WASI),
+`hew-supervision` (decides restarts, stops and give-ups for the runtime),
 `hew-std` and `std/` (standard library: `.hew` sources plus Rust FFI),
 `hew-lib` (runtime and std as one native archive, `libhew.a`), `hew-cabi`
 (C ABI), `hew-codec` (serialization formats). Tooling: `hew-pkg`, `hew-lsp`,

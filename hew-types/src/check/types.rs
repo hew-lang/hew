@@ -784,18 +784,6 @@ pub struct TypeCheckOutput {
     pub indexed_place_operations: HashMap<SpanKey, WritableIndex>,
     pub errors: Vec<TypeError>,
     pub warnings: Vec<TypeError>,
-    /// Canonical record names (unqualified, matching the codegen thunk naming
-    /// convention) that appear as `clone` call sites in user code and are NOT
-    /// already seeded via actor-state or owned-Vec paths.
-    ///
-    /// Populated by the checker when it accepts a `RecordCloneInplace` rewrite.
-    /// Codegen consumes this via `IrPipeline::user_clone_record_seeds` to seed
-    /// `emit_state_clone_drop_synthesis` so the
-    /// `__hew_record_clone_inplace_<R>` body is emitted for records first
-    /// cloned at user-code call sites.
-    ///
-    /// Duplicates are harmless (the seed collector deduplicates).
-    pub user_clone_record_seeds: Vec<String>,
     pub type_defs: crate::LayeredMap<crate::NominalId, TypeDef>,
     /// Fully expanded alias targets keyed by their source declaration.
     pub resolved_type_aliases: HashMap<crate::DefId, TypeAliasDef>,
@@ -4054,8 +4042,6 @@ pub struct Checker {
     pub(super) module_registry: ModuleRegistry,
     pub(super) errors: Vec<TypeError>,
     pub(super) warnings: Vec<TypeError>,
-    /// Checker-side accumulator for [`TypeCheckOutput::user_clone_record_seeds`].
-    pub(super) user_clone_record_seeds: Vec<String>,
     pub(super) expr_types: crate::LayeredMap<SpanKey, Ty>,
     pub(super) binding_types: crate::LayeredMap<TypeBindingId, (Ty, Option<String>)>,
     pub(super) annotation_types: crate::LayeredMap<SpanKey, (Ty, Option<String>)>,
@@ -5246,7 +5232,6 @@ impl Checker {
             module_registry,
             errors: Vec::new(),
             warnings: Vec::new(),
-            user_clone_record_seeds: Vec::new(),
             expr_types: crate::LayeredMap::default(),
             binding_types: crate::LayeredMap::default(),
             annotation_types: crate::LayeredMap::default(),

@@ -1,10 +1,6 @@
-// Verify TRANSFER_INERT_UNBUDGETED actor calls across every budget boundary
-// (unbudgeted -> unbudgeted, unbudgeted -> budgeted, budgeted -> unbudgeted,
-// budgeted -> budgeted) for string, Option<string>, Vec<string>,
-// HashMap<string, Vec<string>>, a recursive record (Node), a non-inert
-// Stream/Sink reply, and Rc<T> carried through a Generator's forked task,
-// covering requests, replies, COW snapshot isolation, cancelled asks, and
-// #[max_heap] refusals.
+// Values of plain data keep their contents and their accounting in every
+// pairing of actors with and without a heap limit: as requests, as replies,
+// shared with the caller, in an ask that is given up, and refused by a limit.
 import std.stream;
 
 type Node {

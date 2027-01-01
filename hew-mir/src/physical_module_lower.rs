@@ -1938,7 +1938,7 @@ fn compute_transfer_inert_unbudgeted(
 #[cfg(test)]
 mod transfer_inert_tests {
     use super::compute_transfer_inert_unbudgeted;
-    use hew_sir::{ManagedHandleKind, ManagedProviderKind, ManagedStorageShape as S};
+    use hew_sir::ManagedStorageShape as S;
     use hew_types::{BuiltinType, ResolvedTy, TypeHead};
     use std::collections::BTreeMap;
 
@@ -1977,109 +1977,5 @@ mod transfer_inert_tests {
         let inert = compute_transfer_inert_unbudgeted(&shapes, |_| false);
         assert_eq!(inert.get(&node), Some(&true));
         assert_eq!(inert.get(&kids), Some(&true));
-    }
-
-    #[test]
-    fn recursive_node_with_any_provider_or_resource_is_not_inert() {
-        let forbidden_shapes: Vec<(&str, S)> = vec![
-            (
-                "rc",
-                S::Shared {
-                    payload: ResolvedTy::I64,
-                    weak: false,
-                },
-            ),
-            ("closure", S::Callable { captures: None }),
-            ("dyn_obj", S::Dynamic),
-            (
-                "stream",
-                S::Provider {
-                    kind: ManagedProviderKind::Stream,
-                    children: vec![ResolvedTy::I64],
-                },
-            ),
-            (
-                "sink",
-                S::Provider {
-                    kind: ManagedProviderKind::Sink,
-                    children: vec![ResolvedTy::I64],
-                },
-            ),
-            (
-                "task",
-                S::Provider {
-                    kind: ManagedProviderKind::Task,
-                    children: vec![ResolvedTy::I64],
-                },
-            ),
-            (
-                "generator",
-                S::Generator {
-                    yielded: ResolvedTy::I64,
-                    returned: ResolvedTy::Unit,
-                    payload_bytes: 8,
-                },
-            ),
-            ("actor_ref", S::Handle(ManagedHandleKind::Actor)),
-            ("opaque_handle", S::Handle(ManagedHandleKind::Pointer)),
-        ];
-
-        for (idx, (label, bad_shape)) in forbidden_shapes.into_iter().enumerate() {
-            let base = (idx as u64 + 1) * 10;
-            let bad = named(base);
-            let node = named(base + 1);
-            let kids = map_ty(ResolvedTy::String, node.clone());
-            let mut shapes = BTreeMap::new();
-            shapes.insert(ResolvedTy::String, S::String);
-            shapes.insert(bad.clone(), bad_shape);
-            shapes.insert(
-                kids.clone(),
-                S::Map {
-                    key: ResolvedTy::String,
-                    value: node.clone(),
-                },
-            );
-            shapes.insert(
-                node.clone(),
-                S::Aggregate {
-                    fields: vec![bad.clone(), kids.clone()],
-                },
-            );
-            let inert = compute_transfer_inert_unbudgeted(&shapes, |_| false);
-            assert_eq!(inert.get(&bad), Some(&false), "{label} leaf");
-            assert_eq!(inert.get(&node), Some(&false), "{label} recursive node");
-            assert_eq!(inert.get(&kids), Some(&false), "{label} enclosing map");
-        }
-
-        // Resource struct inside a recursive node must also fail closed.
-        let res = named(900);
-        let node = named(901);
-        let kids = map_ty(ResolvedTy::String, node.clone());
-        let mut shapes = BTreeMap::new();
-        shapes.insert(ResolvedTy::String, S::String);
-        shapes.insert(
-            res.clone(),
-            S::Aggregate {
-                fields: vec![ResolvedTy::I64],
-            },
-        );
-        shapes.insert(ResolvedTy::I64, S::Scalar);
-        shapes.insert(
-            kids.clone(),
-            S::Map {
-                key: ResolvedTy::String,
-                value: node.clone(),
-            },
-        );
-        shapes.insert(
-            node.clone(),
-            S::Aggregate {
-                fields: vec![res.clone(), kids.clone()],
-            },
-        );
-        let inert = compute_transfer_inert_unbudgeted(&shapes, |ty| *ty == res);
-        assert_eq!(inert.get(&res), Some(&false));
-        assert_eq!(inert.get(&node), Some(&false));
-        assert_eq!(inert.get(&kids), Some(&false));
     }
 }

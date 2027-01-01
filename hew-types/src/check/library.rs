@@ -416,7 +416,7 @@ impl Checker {
         let output = recorder.finish_program(program, normalized);
         if output.errors.is_empty() {
             self.registry.associated_types = recorder.registry.associated_types;
-            self.expr_types = output.expr_types;
+            self.expr_types = output.expr_types.into();
             self.annotation_types.clear();
             self.binding_types.clear();
             if let Some(mut facts) = recorder.finalization_memo.additions {

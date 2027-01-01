@@ -184,6 +184,10 @@ mod tests {
     #[test]
     fn system_refuses_sockets_and_processes() {
         if std::env::var_os("HEW_GENERATE_POLICY").is_some() {
+            // macOS looks a path up before it asks the sandbox, so a real one.
+            let directory = tempfile::tempdir().unwrap();
+            let local = directory.path().join("s");
+            let _listener = std::os::unix::net::UnixListener::bind(&local).unwrap();
             // Threads that exist already are confined with the others.
             let (go, wait) = std::sync::mpsc::channel::<()>();
             let earlier = std::thread::spawn(move || {
@@ -215,7 +219,7 @@ mod tests {
                 ),
                 (
                     "local socket",
-                    std::os::unix::net::UnixStream::connect("/nonexistent").map(drop),
+                    std::os::unix::net::UnixStream::connect(&local).map(drop),
                 ),
                 (
                     "process",

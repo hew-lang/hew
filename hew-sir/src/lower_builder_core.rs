@@ -645,8 +645,22 @@ impl<'hir, 'service> Builder<'hir, 'service> {
 
     /// Refuse a transfer out of a binding that only borrows its value.
     fn borrowed_transfer(&self, binding: BindingId, source: ValueId) -> SirLoweringError {
-        let declared = &self.source_bindings[self.binding_declarations[&binding]];
-        // A pattern's carrier has a name the source did not write.
+        let mut binding = binding;
+        let mut declared = &self.source_bindings[self.binding_declarations[&binding]];
+        // A loop or pattern carries the value under a name the source did not
+        // write. Speak of the parameter it came from, if it came from one.
+        if declared.origin != crate::BindingOrigin::Authored {
+            let parameter = self.source_bindings.iter().find(|candidate| {
+                candidate.origin == crate::BindingOrigin::Authored
+                    && matches!(candidate.target, crate::BindingTarget::Value(value) if value == source)
+                    && self.function.params.iter().any(|param| Some(param.id) == candidate.hir_id)
+            });
+            if let Some((parameter, id)) = parameter.and_then(|found| Some((found, found.hir_id?)))
+            {
+                declared = parameter;
+                binding = id;
+            }
+        }
         let subject = if declared.origin == crate::BindingOrigin::Authored {
             format!("`{}`", declared.name)
         } else {

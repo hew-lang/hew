@@ -1,0 +1,69 @@
+//! A case written with its enum's name inside a named field of a pattern.
+
+enum Shape {
+    Dot;
+    Sized(i64);
+    Labelled { name: string; }
+}
+
+type Cell<T> {
+    held: T;
+    on: bool;
+}
+
+enum Move {
+    Stay;
+    To { at: Shape; }
+    Both { at: Shape; span: (i64, i64); }
+}
+
+fn in_record(cell: Cell<Shape>) -> string {
+    match cell {
+        Cell { held: Shape.Sized(1..=9), .. } => "small",
+        Cell { held: Shape.Sized(size), on: true } => f"sized {size}",
+        Cell { held: Shape.Labelled { name }, .. } => f"label {name}",
+        _ => "other",
+    }
+}
+
+fn in_variant(step: Move) -> string {
+    match step {
+        Move.To { at: Shape.Labelled { name: "home" } } => "home",
+        .To { at: Shape.Sized(size) } if size > 5 => f"far {size}",
+        .Both { at: Shape.Sized(size), span: (low, high) } => f"{size} in {low}..{high}",
+        _ => "other",
+    }
+}
+
+#[test]
+fn a_qualified_case_matches_in_a_record_field() {
+    assert(in_record(Cell { held: Shape.Sized(4), on: false }) == "small");
+    assert(in_record(Cell { held: Shape.Sized(40), on: true }) == "sized 40");
+    assert(in_record(Cell { held: Shape.Sized(40), on: false }) == "other");
+    assert(in_record(Cell { held: Shape.Labelled { name: "a" + "b" }, on: false }) == "label ab");
+    assert(in_record(Cell { held: Shape.Dot, on: true }) == "other");
+}
+
+#[test]
+fn a_qualified_case_matches_in_a_variant_field() {
+    assert(in_variant(Move.To { at: Shape.Labelled { name: "home" } }) == "home");
+    assert(in_variant(Move.To { at: Shape.Sized(6) }) == "far 6");
+    assert(in_variant(Move.To { at: Shape.Sized(5) }) == "other");
+    assert(in_variant(Move.Both { at: Shape.Sized(2), span: (1, 3) }) == "2 in 1..3");
+    assert(in_variant(Move.Stay) == "other");
+}
+
+#[test]
+fn a_qualified_case_in_a_field_works_in_if_let_and_let_else() {
+    let cell = Cell { held: Shape.Sized(7), on: true };
+    let size = if let Cell { held: Shape.Sized(size), .. } = cell {
+        size
+    } else {
+        0
+    };
+    assert(size == 7);
+    let Cell { held: Shape.Sized(again), .. } = cell else {
+        panic("not sized");
+    };
+    assert(again == 7);
+}

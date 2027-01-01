@@ -133,28 +133,19 @@ struct Exchange {
 }
 
 impl HewHttpRequest {
-    /// A request a client sent. Its headers are text.
+    /// A request a client sent. Its headers have been validated as UTF-8.
     fn received(
         request: Request<Incoming>,
-        headers: Vec<(String, String)>,
         response: oneshot::Sender<Response<Body>>,
         wire: Arc<Wire>,
     ) -> Self {
-        let uri = request.uri();
-        let target = match (uri.scheme(), uri.path_and_query()) {
-            (None, Some(target)) => target.to_string(),
-            _ => uri.to_string(),
-        };
+        let (parts, body) = request.into_parts();
         Self {
             inner: Some(Arc::new(Inner {
-                head: Head {
-                    method: request.method().to_string(),
-                    target,
-                    headers,
-                },
+                head: Head::Parts(parts),
                 exchange: tokio::sync::Mutex::new(Some(Exchange {
                     body: RequestBody {
-                        incoming: Some(request.into_body()),
+                        incoming: Some(body),
                         deadline: None,
                     },
                     response,

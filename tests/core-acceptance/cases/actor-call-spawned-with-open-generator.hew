@@ -1,0 +1,61 @@
+// An actor starts a generator, leaves its scope open and spawns an actor with
+// it, as a field or as an argument of `init`. The new actor finishes the
+// generator after its spawner has ended.
+gen fn work(id: i64) -> i64 {
+    scope {
+        let task = fork {
+            sleep(1ms);
+            id
+        };
+        yield 0;
+        yield await task;
+    }
+}
+
+actor Field {
+    let items: Generator<i64, ()>;
+
+    receive fn take() -> i64 {
+        items.next() ?? -1
+    }
+}
+
+actor Init {
+    let items: Generator<i64, ()>;
+
+    init(consume input: Generator<i64, ()>) {
+        items = input;
+    }
+
+    receive fn take() -> i64 {
+        items.next() ?? -1
+    }
+}
+
+actor Spawner {
+    receive fn field() -> Field {
+        let items = work(7);
+        println(items.next() ?? -1);
+        spawn Field { items: items }
+    }
+
+    receive fn init_argument() -> Init {
+        let items = work(8);
+        println(items.next() ?? -1);
+        spawn Init { input: items }
+    }
+}
+
+fn main() {
+    let spawner = spawn Spawner;
+    let field = spawner.field().expect("field");
+    let init = spawner.init_argument().expect("init");
+    stop(spawner);
+    stopped(spawner);
+    println(field.take().expect("take"));
+    println(init.take().expect("take"));
+    stop(field);
+    stopped(field);
+    stop(init);
+    stopped(init);
+}

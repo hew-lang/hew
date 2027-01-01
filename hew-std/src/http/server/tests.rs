@@ -49,11 +49,7 @@ fn cancelling_a_body_read_while_another_reader_holds_the_exchange() {
     use std::task::{Context, Waker};
 
     let inner = Arc::new(Inner {
-        head: Head {
-            method: String::new(),
-            target: String::new(),
-            headers: vec![],
-        },
+        head: Head::Parts(http::Request::new(()).into_parts().0),
         exchange: tokio::sync::Mutex::new(None),
         read: Mutex::default(),
         wire: Arc::default(),
@@ -542,7 +538,7 @@ fn limits_must_be_positive() {
 }
 
 #[test]
-fn text_headers_rejects_non_utf8_with_header_name() {
+fn require_text_headers_rejects_non_utf8_with_header_name() {
     let mut map = hyper::HeaderMap::new();
     map.insert(
         hyper::header::HeaderName::from_static("x-ok"),
@@ -552,7 +548,7 @@ fn text_headers_rejects_non_utf8_with_header_name() {
         hyper::header::HeaderName::from_static("x-opaque"),
         hyper::header::HeaderValue::from_bytes(&[0xff]).unwrap(),
     );
-    let err = connection::text_headers(&map).unwrap_err();
+    let err = connection::require_text_headers(&map).unwrap_err();
     assert!(err.contains("x-opaque"), "{err}");
     assert!(err.contains("UTF-8"), "{err}");
 }

@@ -564,14 +564,23 @@ fn main() {
     let (status, stdout, stderr) = finish_fixture(fixture);
     assert_eq!(status.code(), Some(1), "{status} {stderr}");
     assert_eq!(stdout, ["READY", "HOLDER_STOP"]);
-    // READY comes from Holder. Only the stall report requires main to
-    // have parked on the stream by the time its state is sampled.
+    // Holder prints READY inside its turn, so the signal can find that turn
+    // still running. Only the stall report requires main to have parked on
+    // the stream by the time its state is sampled.
+    let holder = "hew:   Holder#1 handler arm: running";
+    let waits_for = if stderr.contains(holder) {
+        "1 actor"
+    } else {
+        "main"
+    };
     let stalled = stopping_census(
         &stderr,
-        "hew: stopping; finishing main (no deadline). Signal again to end now.",
+        &format!("hew: stopping; finishing {waits_for} (no deadline). Signal again to end now."),
     );
     assert_eq!(
-        stalled.collect::<Vec<_>>(),
+        stalled
+            .filter(|line| !line.starts_with(holder))
+            .collect::<Vec<_>>(),
         [
             "hew: program cannot finish: main waits on work that cannot arrive",
             "hew:   main: suspended",

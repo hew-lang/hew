@@ -1,0 +1,53 @@
+// A turn that only waits for the shutdown isn't work, but the task of the
+// generator its actor holds is, until that waits for the shutdown too. The
+// background actor never lets the workers rest.
+import std.os;
+import std.stream;
+
+fn work(consume go: stream.Stream<i64>) {
+    let _ = go.recv();
+    go.close();
+    sleep(20ms);
+    println("task done");
+    os.wait_for_shutdown();
+}
+
+gen fn source(consume go: stream.Stream<i64>) -> i64 {
+    scope {
+        fork work(go);
+        yield 1;
+        yield 2;
+    }
+}
+
+actor Holder {
+    let values: Generator<i64, ()>;
+    init(consume go: stream.Stream<i64>) {
+        values = source(go);
+    }
+    receive fn first() -> i64 {
+        values.next().expect("a value")
+    }
+    receive fn watch() {
+        os.wait_for_shutdown();
+        println("closing");
+    }
+}
+
+#[background]
+actor Spinner {
+    receive fn spin() {
+        let _ = mailbox(self).spin();
+    }
+}
+
+fn main() {
+    let spinner = spawn Spinner;
+    let _ = mailbox(spinner).spin();
+    let (start, go): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let holder = spawn Holder { go };
+    println(holder.first().expect("first"));
+    let _ = mailbox(holder).watch();
+    start.send(1).expect("start");
+    start.close();
+}

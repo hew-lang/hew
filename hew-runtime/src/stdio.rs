@@ -148,6 +148,7 @@ fn descriptor_watch(
 #[no_mangle]
 pub extern "C" fn hew_io_watch_readable(fd: i32) -> *mut crate::stream::HewStreamPair {
     crate::generator::refuse("watch a descriptor");
+    crate::driver::refuse_host("watch a descriptor");
     descriptor_watch(fd, crate::reactor::Direction::Read)
 }
 
@@ -156,6 +157,7 @@ pub extern "C" fn hew_io_watch_readable(fd: i32) -> *mut crate::stream::HewStrea
 #[no_mangle]
 pub extern "C" fn hew_io_watch_writable(fd: i32) -> *mut crate::stream::HewStreamPair {
     crate::generator::refuse("watch a descriptor");
+    crate::driver::refuse_host("watch a descriptor");
     descriptor_watch(fd, crate::reactor::Direction::Write)
 }
 

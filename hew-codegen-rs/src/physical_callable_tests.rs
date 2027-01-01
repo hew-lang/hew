@@ -211,6 +211,10 @@ fn generated_environment_clone_separates_vectors_and_honours_partial_masks_at_o0
             let layout = &*getter.call();
             assert_eq!(layout.size, size_of::<VectorEnvironment>());
             assert_eq!(layout.align, align_of::<VectorEnvironment>());
+            assert!(
+                layout.can_direct_drop(),
+                "plain vector captures should be certified DIRECT_DROP"
+            );
             let descriptor = HewCallableDescriptor {
                 environment: layout,
                 invoke_borrow: Some(unused_invoke),
@@ -484,6 +488,10 @@ fn failed_nested_callable_clone_rolls_back_completed_fields_and_preserves_output
             let layout = &*getter.call();
             assert_eq!(layout.size, size_of::<NestedEnvironment>());
             assert_eq!(layout.align, align_of::<NestedEnvironment>());
+            assert!(
+                !layout.can_direct_drop(),
+                "erased callable capture must not be certified DIRECT_DROP"
+            );
             let descriptor = HewCallableDescriptor {
                 environment: layout,
                 invoke_borrow: Some(unused_invoke),

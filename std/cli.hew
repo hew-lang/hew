@@ -34,15 +34,19 @@
 
 import std.string;
 
-/// The value accepted by an argument. Strings name its help placeholder.
+/// What an argument accepts. Strings name an option's help placeholder;
+/// `Required` and `Optional` are positional arguments.
 pub enum ValueKind {
     Flag;
+    Required;
+    Optional;
     Text(string);
     Integer(string);
     Choice(string, Vec<string>);
 }
 
-/// One long option, with an optional single ASCII short alias.
+/// One long option, with an optional single ASCII short alias, or one named
+/// positional argument.
 pub type Argument {
     name: string;
     short: Option<string>;
@@ -52,7 +56,8 @@ pub type Argument {
 }
 
 impl Argument {
-    /// Allow repeated values, retaining their order. Flags are idempotent.
+    /// Allow repeated values, retaining their order. Flags are idempotent. A
+    /// repeated positional argument takes every one that is left.
     pub fn repeated(self) -> Argument {
         var argument = self;
         argument.multiple = true;
@@ -78,6 +83,18 @@ pub fn integer(name: string, short: Option<string>, placeholder: string, help: s
 /// Declare an option accepting exactly one of the supplied strings.
 pub fn choice(name: string, short: Option<string>, placeholder: string, help: string, choices: Vec<string>) -> Argument {
     Argument { name: name, short: short, help: help, kind: .Choice(placeholder, choices), multiple: false }
+}
+
+/// Declare a positional argument that must be given, such as `INPUT`. Read it
+/// with `CommandMatch.required`.
+pub fn required(name: string, help: string) -> Argument {
+    Argument { name: name, short: .None, help: help, kind: .Required, multiple: false }
+}
+
+/// Declare a positional argument that may be left out, after any required ones.
+/// Read it with `CommandMatch.value`.
+pub fn optional(name: string, help: string) -> Argument {
+    Argument { name: name, short: .None, help: help, kind: .Optional, multiple: false }
 }
 
 /// A command schema. Child commands form groups requiring a command name.
@@ -146,7 +163,15 @@ impl CommandMatch {
         }
         false
     }
-    /// The first string or choice value, or absence when omitted.
+    /// The value of an argument declared with `required`. Panics for any other
+    /// name.
+    pub fn required(self, name: string) -> string {
+        match self.value(name) {
+            .Some(value) => value,
+            .None => panic(f"`{name}` is not a required argument of `{self.name}`"),
+        }
+    }
+    /// The first string, choice or positional value, or absence when omitted.
     pub fn value(self, name: string) -> Option<string> {
         for entry in self.entries {
             if entry.name == name {
@@ -157,7 +182,7 @@ impl CommandMatch {
         }
         .None
     }
-    /// All string or choice values in their input order.
+    /// All string, choice or positional values in their input order.
     pub fn values(self, name: string) -> Vec<string> {
         var values: Vec<string> = Vec.new();
         for entry in self.entries {
@@ -217,6 +242,7 @@ pub enum ParseError {
     UnexpectedArgument(string);
     UnknownCommand(string, string);
     MissingCommand(string);
+    MissingArgument(string);
 }
 
 impl Display for ParseError {
@@ -231,6 +257,7 @@ impl Display for ParseError {
             .UnexpectedArgument(value) => f"unexpected positional argument `{value}`",
             .UnknownCommand(command, value) => f"unknown command `{value}` for `{command}`",
             .MissingCommand(command) => f"a command is required for `{command}`",
+            .MissingArgument(name) => f"missing argument `{name}`",
         }
     }
 }
@@ -238,7 +265,7 @@ impl Display for ParseError {
 impl Error for ParseError {}
 
 impl Command {
-    /// Add an option declaration. Conflicting names or aliases fail at parse.
+    /// Add an option or positional argument. Conflicting names or aliases fail at parse.
     pub fn argument(var self, argument: Argument) {
         self.arguments.push(argument);
     }
@@ -246,7 +273,8 @@ impl Command {
     pub fn subcommand(var self, command: Command) {
         self.commands.push(command);
     }
-    /// Allow zero or more positional arguments; `placeholder` labels help.
+    /// Allow zero or more positional arguments after any declared by name;
+    /// `placeholder` labels help.
     pub fn positionals(var self, placeholder: string) {
         self.tail = .Some(placeholder);
     }
@@ -265,6 +293,8 @@ impl Command {
         var path = self.name;
         var levels: Vec<CommandMatch> = Vec.new();
         var matched = empty_match(current.name);
+        var places = current.places();
+        var place = 0;
         var index = 0;
         var options = true;
         while index < args.len() {
@@ -343,6 +373,12 @@ impl Command {
                 current = child;
                 path = f"{path} {current.name}";
                 matched = empty_match(current.name);
+                places = current.places();
+            } else if let .Some(argument) = places.get(place) {
+                matched.record(argument, .Text(token))?;
+                if !argument.multiple {
+                    place = place + 1;
+                }
             } else if current.tail.is_some() {
                 matched.positionals.push(token);
             } else {
@@ -353,11 +389,30 @@ impl Command {
         if !current.commands.is_empty() {
             return error .MissingCommand(path);
         }
+        for argument in places {
+            if let .Required = argument.kind {
+                if matched.value(argument.name).is_none() {
+                    return error .MissingArgument(argument.name);
+                }
+            }
+        }
         levels.push(matched);
         .Parsed(Matches { commands: levels })
     }
+    fn places(self) -> Vec<Argument> {
+        var places: Vec<Argument> = Vec.new();
+        for argument in self.arguments {
+            if is_place(argument) {
+                places.push(argument);
+            }
+        }
+        places
+    }
     fn find_argument(self, name: string, short: bool) -> Option<Argument> {
         for argument in self.arguments {
+            if is_place(argument) {
+                continue;
+            }
             if short {
                 if argument.short == .Some(name) {
                     return .Some(argument);
@@ -384,7 +439,8 @@ impl Command {
         var shorts: Vec<string> = ["h"];
         for argument in self.arguments {
             if !valid_name(argument.name) || names.contains(argument.name) {
-                return error .InvalidDefinition(f"invalid or repeated option `--{argument.name}`");
+                let kind = if is_place(argument) { "argument `" } else { "option `--" };
+                return error .InvalidDefinition(f"invalid or repeated {kind}{argument.name}`");
             }
             names.push(argument.name);
             if let .Some(short) = argument.short {
@@ -404,6 +460,7 @@ impl Command {
                 }
             }
         }
+        self.validate_places()?;
         var commands: Vec<string> = Vec.new();
         for command in self.commands {
             if commands.contains(command.name) {
@@ -419,20 +476,61 @@ impl Command {
         }
         ()
     }
+    fn validate_places(self) fails ParseError {
+        let places = self.places();
+        if !places.is_empty() && !self.commands.is_empty() {
+            return error .InvalidDefinition(f"`{self.name}` has both positional arguments and commands");
+        }
+        var optional = false;
+        for index in 0..places.len() {
+            let argument = places[index];
+            if let .Optional = argument.kind {
+                optional = true;
+            } else if optional {
+                return error .InvalidDefinition(f"required argument `{argument.name}` follows an optional one");
+            }
+            if argument.multiple && (index + 1 < places.len() || self.tail.is_some()) {
+                return error .InvalidDefinition(f"repeated argument `{argument.name}` must be the last positional argument");
+            }
+        }
+        ()
+    }
     fn help_at(self, path: string) -> string {
         var text = f"Usage: {path} [OPTIONS]";
         if !self.commands.is_empty() {
             text = text + " <COMMAND>";
         }
+        let places = self.places();
+        for argument in places {
+            text = text + f" {place_label(argument)}";
+        }
         if let .Some(tail) = self.tail {
             text = text + f" [{tail}...]";
         }
-        text = text + f"\n\n{self.about}\n\nOptions:\n";
+        text = text + f"\n\n{self.about}\n\n";
+        if !places.is_empty() {
+            text = text + "Arguments:\n";
+            var width = 0;
+            for argument in places {
+                let length = place_label(argument).len();
+                if length > width {
+                    width = length;
+                }
+            }
+            for argument in places {
+                text = text + help_line(place_label(argument), width, argument.help);
+            }
+            text = text + "\n";
+        }
+        text = text + "Options:\n";
         let help_label = "-h, --help";
         var opt_width = help_label.len();
         var opt_labels: Vec<string> = Vec.new();
         var opt_descs: Vec<string> = Vec.new();
         for argument in self.arguments {
+            if is_place(argument) {
+                continue;
+            }
             var label = f"--{argument.name}";
             if let .Some(short) = argument.short {
                 label = f"-{short}, {label}";
@@ -455,13 +553,7 @@ impl Command {
         }
         text = text + f"  {help_label.pad_right(opt_width, ' ')}  Show this help\n";
         for i in 0..opt_labels.len() {
-            let label = opt_labels[i];
-            let description = opt_descs[i];
-            if description.is_empty() {
-                text = text + f"  {label}\n";
-            } else {
-                text = text + f"  {label.pad_right(opt_width, ' ')}  {description}\n";
-            }
+            text = text + help_line(opt_labels[i], opt_width, opt_descs[i]);
         }
         if !self.commands.is_empty() {
             text = text + "\nCommands:\n";
@@ -472,11 +564,7 @@ impl Command {
                 }
             }
             for command in self.commands {
-                if command.about.is_empty() {
-                    text = text + f"  {command.name}\n";
-                } else {
-                    text = text + f"  {command.name.pad_right(cmd_width, ' ')}  {command.about}\n";
-                }
+                text = text + help_line(command.name, cmd_width, command.about);
             }
         }
         text
@@ -487,9 +575,40 @@ fn empty_match(name: string) -> CommandMatch {
     CommandMatch { name: name, flags: Vec.new(), entries: Vec.new(), positionals: Vec.new() }
 }
 
+fn is_place(argument: Argument) -> bool {
+    match argument.kind {
+        .Required => true,
+        .Optional => true,
+        _ => false,
+    }
+}
+
+fn place_label(argument: Argument) -> string {
+    let required = if let .Required = argument.kind {
+        true
+    } else {
+        false
+    };
+    match (required, argument.multiple) {
+        (true, false) => f"<{argument.name}>",
+        (true, true) => f"<{argument.name}>...",
+        (false, false) => f"[{argument.name}]",
+        (false, true) => f"[{argument.name}...]",
+    }
+}
+
+fn help_line(label: string, width: i64, description: string) -> string {
+    if description.is_empty() {
+        return f"  {label}\n";
+    }
+    f"  {label.pad_right(width, ' ')}  {description}\n"
+}
+
 fn value_label(kind: ValueKind) -> Option<string> {
     match kind {
         .Flag => .None,
+        .Required => .None,
+        .Optional => .None,
         .Text(label) => .Some(label),
         .Integer(label) => .Some(label),
         .Choice(label, _) => .Some(label),
@@ -523,6 +642,8 @@ fn checked_value(argument: Argument, raw: string) -> Value fails ParseError {
         .Flag => {
             return error .UnexpectedValue(argument.name);
         }
+        .Required => .Text(raw),
+        .Optional => .Text(raw),
         .Text(_) => .Text(raw),
         .Integer(_) => match raw.to_int() {
             .Ok(value) => .Integer(value),

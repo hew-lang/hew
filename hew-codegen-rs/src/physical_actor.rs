@@ -3448,15 +3448,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         // Terminal cleanup runs on a separate activation. Publish the same
         // unwind disposition as an in-frame release before handing it off.
         release::publish_fault(&self.value_emitter(), frame)?;
-        let abort = get_or_declare_external(
-            self.llvm,
-            "hew_actor_abort_construction",
-            self.ctx
-                .void_type()
-                .fn_type(&[size_ty.into(), ptr.into()], false),
-        )?;
+        let abort = runtime_abi::declare(self.ctx, self.llvm, "hew_actor_abort_construction")?;
         self.builder
-            .build_call(abort, &[token.into(), construction.into()], "")
+            .build_call(
+                abort,
+                &[token.into(), construction.into(), self.active_fault.into()],
+                "",
+            )
             .llvm_ctx("return construction to terminal cleanup")?;
         self.emit_actor_wait(result, None, None, true)?;
         let identity = self.load(result, "spawn.rollback.identity")?;

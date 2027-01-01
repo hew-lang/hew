@@ -27,21 +27,10 @@ pub(crate) fn with_supervisor_roots<R>(f: impl FnOnce(&mut Vec<SupervisorPtr>) -
 
 /// Delayed restarts and retiring children remain admitted work even while the
 /// supervisor's actor has no runnable message. Inspect the existing rooted tree
-/// without consuming its registration or cancelling its restart policy.
+/// without consuming its registration or cancelling its restart policy. A
+/// restart that waits out its delay counts if `delays` do.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn has_pending_guest_work() -> bool {
-    guest_supervisor_work(true)
-}
-
-/// A restart or retirement under way in the guest's supervisor tree, apart
-/// from restart backoffs, which the armed-restart records classify.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn has_pending_guest_transition() -> bool {
-    guest_supervisor_work(false)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn guest_supervisor_work(backoffs: bool) -> bool {
+pub(crate) fn has_pending_guest_work(delays: bool) -> bool {
     use crate::util::MutexExt;
 
     unsafe fn pending(supervisor: *mut HewSupervisor) -> bool {
@@ -70,7 +59,7 @@ fn guest_supervisor_work(backoffs: bool) -> bool {
             })
     }
 
-    super::tree::is_restarting(backoffs)
+    super::any_restart(|delayed| delays || !delayed)
         || with_supervisor_roots(|roots| {
             roots.iter().any(|root| {
                 // SAFETY: the roots lock retains the registered supervisor.

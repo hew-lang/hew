@@ -1,0 +1,100 @@
+// An actor that is stopped or terminated while it releases a chain still
+// closes every link, in order, and so does a scope whose deadline passes.
+
+const LENGTH: i64 = 1000;
+
+// What the middle link of a chain does in its `close`.
+enum Middle {
+    Nothing;
+    Stop(Holder);
+    Terminate(Holder);
+    Wait;
+}
+
+#[resource]
+type Link {
+    id: i64;
+    middle: Middle;
+    next: Option<Rc<Link>>;
+}
+
+impl Link {
+    fn close(consume self) {
+        if self.id % 250 == 0 {
+            print(f"{self.id} ");
+        }
+        match self.middle {
+            .Nothing => {}
+            .Stop(holder) => stop(holder),
+            .Terminate(holder) => terminate(holder),
+            .Wait => {
+                let started = instant.now();
+                while started.elapsed() < 60ms {}
+            }
+        }
+    }
+}
+
+fn chain(middle: Middle) -> Option<Rc<Link>> {
+    var link: Option<Rc<Link>> = .None;
+    for id in 0..LENGTH {
+        let does = if id == LENGTH / 2 { middle } else { Middle.Nothing };
+        link = .Some(Rc.new(Link { id: id, middle: does, next: link }));
+    }
+    link
+}
+
+actor Holder {
+    var held: Option<Rc<Link>> = .None;
+
+    receive fn release(middle: Middle) -> i64 {
+        {
+            let _chain = chain(middle);
+        };
+        print("released ");
+        1
+    }
+
+    receive fn hold(middle: Middle) -> i64 {
+        held = chain(middle);
+        1
+    }
+
+    #[on(stop)]
+    fn finish() {
+        print("hook ");
+    }
+}
+
+fn main() {
+    let stopping = spawn Holder;
+    let answer = stopping.release(.Stop(stopping));
+    stopped(stopping);
+    println(f"| {answer:?}, stopped in a turn");
+    let cut = spawn Holder;
+    let _ = cut.release(.Terminate(cut));
+    stopped(cut);
+    println("| terminated in a turn");
+    let held = spawn Holder;
+    let _ = held.hold(.Terminate(held));
+    stop(held);
+    stopped(held);
+    println("| terminated while releasing its state");
+    let kept = spawn Holder;
+    let _ = kept.hold(.Nothing);
+    terminate(kept);
+    stopped(kept);
+    println("| terminated with a chain in its state");
+    scope within 20ms {
+        {
+            let _chain = chain(.Wait);
+        };
+        sleep(10s);
+        println("not reached");
+    } handle failure {
+        match failure {
+            .Deadline { message } => println("| deadline passed"),
+            .Fault { message } => println(f"| {message}"),
+        }
+    }
+}

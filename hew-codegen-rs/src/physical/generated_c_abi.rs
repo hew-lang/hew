@@ -4,7 +4,7 @@ use hew_mir::physical::c_records;
 
 #[rustfmt::skip]
 pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
-    ("hew_actor_abort_construction", Some(Abi::Scalar("wpv", "")), Some(Abi::Scalar("wpv", ""))),
+    ("hew_actor_abort_construction", Some(Abi::Scalar("wppv", "")), Some(Abi::Scalar("wppv", ""))),
     ("hew_actor_ask_wait_take_request", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_actor_call_cleanup_fault", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_actor_call_cleanup_poll", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
@@ -220,6 +220,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_callable_clone", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
     ("hew_callable_drop", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_callable_env_alloc", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
+    ("hew_callable_release", Some(Abi::Scalar("ppp", "")), Some(Abi::Scalar("ppp", ""))),
     ("hew_callable_release_begin", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_cancel_token_is_requested", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_cancel_token_release", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),

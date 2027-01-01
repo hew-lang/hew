@@ -781,6 +781,62 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         Ok(output)
     }
 
+    /// Release a callable through the runtime, which arms a fault sink only for
+    /// captures that can raise. `raised` runs after a fault joined this frame's.
+    pub(super) fn emit_callable_release(
+        &self,
+        slot: PointerValue<'ctx>,
+        raised: impl FnOnce() -> CodegenResult<()>,
+    ) -> CodegenResult<()> {
+        let Some((active_fault, active_status)) = self.fault_sink else {
+            let drop = external_drop(self.ctx, self.llvm, "hew_callable_drop")?;
+            self.builder
+                .build_call(drop, &[slot.into()], "")
+                .llvm_ctx("release a callable")?;
+            return Ok(());
+        };
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let status = self.entry_scratch(self.ctx.i32_type().into(), "callable.release.status")?;
+        let release = get_or_declare_external(
+            self.llvm,
+            "hew_callable_release",
+            pointer.fn_type(&[pointer.into(), pointer.into()], false),
+        )?;
+        let fault = self
+            .builder
+            .build_call(release, &[slot.into(), status.into()], "callable.fault")
+            .llvm_ctx("release a callable")?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| CodegenError::FailClosed("callable release returned void".into()))?;
+        let failed = self
+            .ctx
+            .append_basic_block(self.value, "callable.release.failed");
+        let done = self
+            .ctx
+            .append_basic_block(self.value, "callable.release.done");
+        let clean = self
+            .builder
+            .build_is_null(fault.into_pointer_value(), "callable.release.clean")
+            .llvm_ctx("test callable release")?;
+        self.builder
+            .build_conditional_branch(clean, done, failed)
+            .llvm_ctx("select callable release outcome")?;
+        self.builder.position_at_end(failed);
+        let code = self
+            .builder
+            .build_load(self.ctx.i32_type(), status, "callable.release.code")
+            .llvm_ctx("load callable release status")?
+            .into_int_value();
+        self.record_release_fault(active_fault, active_status, fault, code)?;
+        raised()?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish failed callable release")?;
+        self.builder.position_at_end(done);
+        Ok(())
+    }
+
     /// Both an explicit copy and a container or vtable callback use the
     /// ordinary private ABI. Only the result acquires an ownership obligation.
     fn emit_authored_clone(
@@ -1370,13 +1426,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 self.builder
                     .build_store(slot, value)
                     .llvm_ctx("stage callable destruction")?;
-                let drop = external_drop(self.ctx, self.llvm, "hew_callable_drop")?;
-                self.emit_release_in_sink(|| {
-                    self.builder
-                        .build_call(drop, &[slot.into()], "")
-                        .llvm_ctx("destroy callable environment")?;
-                    Ok(())
-                })
+                self.emit_callable_release(slot, || Ok(()))
             }
 
             // Releasing a strong handle may run the payload's own release,

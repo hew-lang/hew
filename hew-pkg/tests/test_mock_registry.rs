@@ -652,25 +652,25 @@ fn search_pagination() {
 }
 
 #[test]
-fn download_tarball_returns_bytes() {
+fn download_native_archive_returns_bytes() {
     let mock = MockRegistry::start();
     let tarball_data = b"fake-tarball-contents-1234567890".to_vec();
     mock.serve_tarball("/packages/alice.router/1.0.0.tar.zst", tarball_data.clone());
 
     let client = RegistryClient::with_url(mock.api_url());
     let download_url = format!("{}/packages/alice.router/1.0.0.tar.zst", mock.raw_url());
-    let result = client.download_tarball(&download_url).unwrap();
+    let result = client.download_native_archive(&download_url).unwrap();
     assert_eq!(result, tarball_data);
 }
 
 #[test]
-fn download_tarball_404_returns_error() {
+fn download_native_archive_404_returns_error() {
     let mock = MockRegistry::start();
     // No tarball served.
 
     let client = RegistryClient::with_url(mock.api_url());
     let download_url = format!("{}/packages/alice.router/1.0.0.tar.zst", mock.raw_url());
-    let result = client.download_tarball(&download_url);
+    let result = client.download_native_archive(&download_url);
     match result {
         Err(ApiError::Server { status, .. }) => assert_eq!(status, 404),
         other => panic!("expected Server 404 error, got {other:?}"),
@@ -771,6 +771,35 @@ fn fallback_on_primary_500_for_public_key() {
 }
 
 #[test]
+fn fallback_on_primary_500_for_native_record() {
+    let primary = MockRegistry::start();
+    let fallback = MockRegistry::start();
+
+    primary.fail_with_500("/api/v1/packages");
+    fallback.add_override(
+        "GET",
+        "/api/v1/packages/alice.router/1.0.0/native/x86_64-unknown-linux-gnu/0.16.0/1.96.0/host",
+        MockResponse::Json {
+            status: 200,
+            body: r#"{"cksum":"a","dl":"d"}"#.to_string(),
+        },
+    );
+
+    let client = RegistryClient::with_url(primary.api_url()).with_fallback(fallback.api_url());
+
+    let identity = hew_pkg::native_prebuilt::NativeIdentity {
+        target: "x86_64-unknown-linux-gnu".to_string(),
+        hew: "0.16.0".to_string(),
+        rustc_release: "1.96.0".to_string(),
+        rustc_host: "host".to_string(),
+    };
+    let record = client
+        .get_native("alice.router", "1.0.0", &identity)
+        .unwrap();
+    assert_eq!(record.cksum, "a");
+}
+
+#[test]
 fn no_fallback_on_4xx_error() {
     let primary = MockRegistry::start();
     let fallback = MockRegistry::start();
@@ -830,7 +859,7 @@ fn tarball_fallback_on_primary_500() {
 
     // Primary URL for the tarball.
     let download_url = format!("{}/packages/alice.router/1.0.0.tar.zst", primary.raw_url());
-    let result = client.download_tarball(&download_url).unwrap();
+    let result = client.download_native_archive(&download_url).unwrap();
     assert_eq!(result, tarball_data);
 }
 
@@ -848,7 +877,7 @@ fn tarball_no_fallback_on_404() {
     let client = RegistryClient::with_url(primary.api_url()).with_fallback(fallback.raw_url());
 
     let download_url = format!("{}/packages/alice.router/1.0.0.tar.zst", primary.raw_url());
-    let result = client.download_tarball(&download_url);
+    let result = client.download_native_archive(&download_url);
     // 404 is NOT retriable, so the fallback should not be tried.
     match result {
         Err(ApiError::Server { status, .. }) => assert_eq!(status, 404),

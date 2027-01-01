@@ -4,6 +4,7 @@ intent = "A linear reply that arrives after its select arm lost is abandoned by 
 source = "cases/linear-reply-select-lost.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+not_starved = "Its timeout of one second has to end before a reply that takes 1.5 seconds."
 engines = ["threads", "wasi"]
 
 [case.expected]

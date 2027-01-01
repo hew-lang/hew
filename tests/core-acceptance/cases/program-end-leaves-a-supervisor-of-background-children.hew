@@ -1,0 +1,35 @@
+// A group restart waits for a stop hook that takes an hour. Everything it takes
+// is `#[background]`: so is a nested supervisor whose children all are. Nothing
+// holds the program, and it ends at once.
+
+#[background]
+actor Slow {
+    #[on(stop)]
+    fn closing() {
+        sleep(1h);
+    }
+}
+
+#[background]
+actor Helper {
+    receive fn tick() {}
+}
+
+supervisor Helpers {
+    child one: Helper;
+    child two: Helper;
+}
+
+supervisor App {
+    strategy: one_for_all;
+    child slow: Slow;
+    child helpers: Helpers;
+    child helper: Helper;
+}
+
+fn main() {
+    let app = spawn App;
+    terminate(app.helper);
+    sleep(20ms);
+    println("main is done");
+}

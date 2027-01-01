@@ -103,22 +103,28 @@ fn restarting() -> Vec<(FaultRecord, bool)> {
         .collect()
 }
 
-/// Whether a restart has yet to take effect. One that no crash caused counts
-/// while it waits out its delay; after that a turn builds it.
+/// Whether a restart delay is work. After a shutdown request it is not: it runs
+/// on for other work that waits for the child, and the end of that work ends it
+/// (HEW-SPEC-2026 §5.9.3).
+pub(crate) fn delays_hold() -> bool {
+    !crate::program_end::is_requested()
+}
+
+/// Whether a restart that is work has yet to take effect.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_armed_restarts() -> bool {
-    !restarting().is_empty() || !crate::supervisor::delayed_returns().is_empty()
+    let delays = delays_hold();
+    crate::supervisor::any_restart(|delayed| delays || !delayed)
 }
 
 /// Whether a restart can wake the program by itself, as one that waits out its
-/// delay does. One that waits for the siblings it stops, or for a
-/// replacement's `init`, cannot: that is the program's own work, so a stop
-/// hook or an `init` stuck there is a stall the ladder reports (HEW-SPEC-2026
-/// §5.9.5).
+/// delay does, unless only the shutdown waits for that. One that waits for the
+/// siblings it stops, or for a replacement's `init`, cannot: that is the
+/// program's own work, so a stop hook or an `init` stuck there is a stall the
+/// ladder reports (HEW-SPEC-2026 §5.9.5).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_waking_armed_restarts() -> bool {
-    restarting().into_iter().any(|(_, delayed)| delayed)
-        || !crate::supervisor::delayed_returns().is_empty()
+    !crate::supervisor::delays_yield() && crate::supervisor::any_restart(|delayed| delayed)
 }
 
 /// Each crash a restart under way answers.
@@ -135,27 +141,31 @@ pub(crate) fn describe_armed_restarts(out: &mut String) {
     }
 }
 
+/// The children that a restart has yet to bring back and that hold the program.
+/// A `#[background]` child's backoff is not work (HEW-SPEC-2026 §5.9.1).
+fn held_by_restarts() -> Vec<RoleLabel> {
+    let delays = delays_hold();
+    restarting()
+        .into_iter()
+        .filter(|(_, delayed)| delays || !delayed)
+        .map(|(record, _)| AUTHORITY.label(record).unwrap_or_default())
+        .filter(|label| !label.background)
+        .chain(crate::supervisor::foreground_returns(delays))
+        .collect()
+}
+
 /// Whether a restart of a child that is not `#[background]` has yet to take
-/// effect. A `#[background]` child's backoff is not work (HEW-SPEC-2026
-/// §5.9.1).
+/// effect.
 pub(crate) fn has_foreground_armed_restarts() -> bool {
-    restarting().into_iter().any(|(record, _)| {
-        !AUTHORITY
-            .label(record)
-            .is_some_and(|label| label.background)
-    }) || crate::supervisor::delayed_returns()
-        .iter()
-        .any(|label| !label.background)
+    held_by_restarts().iter().any(|label| !label.background)
 }
 
 /// The role path of each child whose restart holds the program, as its crash
 /// report names it.
 pub(crate) fn armed_restart_roles() -> Vec<String> {
-    let mut roles: Vec<String> = restarting()
+    let mut roles: Vec<String> = held_by_restarts()
         .into_iter()
-        .filter_map(|(record, _)| AUTHORITY.label(record))
-        .chain(crate::supervisor::delayed_returns())
-        .filter(|label| !label.background)
+        .filter(|label| !label.background && !label.path.is_empty())
         .map(|label| label.path)
         .collect();
     roles.sort();

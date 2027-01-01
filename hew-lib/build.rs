@@ -67,6 +67,13 @@ fn main() {
             println!("cargo:rustc-link-arg-cdylib=-Wl,-compatibility_version,{numeric}");
             link_versioned_name(profile, "libhew_native.dylib", &name);
         }
+        // The `hew eval` prompt's lines import the runtime from this library.
+        // One DLL cannot import another's thread-locals, so they reach the
+        // stack limit through its C-defined accessor
+        // (`hew_cabi::STACK_LIMIT_ACCESSOR`).
+        "windows" if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") => {
+            println!("cargo:rustc-link-arg-cdylib=/EXPORT:hew_stack_limit_slot");
+        }
         _ => {}
     }
 }

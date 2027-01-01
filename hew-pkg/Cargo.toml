@@ -12,6 +12,7 @@ categories = ["command-line-utilities"]
 [dependencies]
 hew-compile = { path = "../hew-compile" }
 hew-parser = { path = "../hew-parser" }
+hew-signature = { path = "../hew-signature" }
 clap.workspace = true
 cargo-config2 = "0.1.45"
 semver = "1"

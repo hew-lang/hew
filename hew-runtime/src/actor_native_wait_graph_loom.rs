@@ -587,7 +587,7 @@ impl StackfulSignal {
     fn wake(&self) {
         let mut state = self.state.lock().unwrap();
         if state.1 {
-            self.task.set_stackful_wait(false);
+            self.task.set_active(true);
         }
         state.0 = true;
     }
@@ -597,7 +597,7 @@ impl StackfulSignal {
         if std::mem::take(&mut state.0) {
             return false;
         }
-        self.task.set_stackful_wait(true);
+        self.task.set_active(false);
         state.1 = true;
         true
     }
@@ -605,7 +605,7 @@ impl StackfulSignal {
     fn take_wake(&self) -> bool {
         let mut state = self.state.lock().unwrap();
         if std::mem::take(&mut state.1) {
-            self.task.set_stackful_wait(false);
+            self.task.set_active(true);
         }
         std::mem::take(&mut state.0)
     }
@@ -631,6 +631,7 @@ impl StackfulSignal {
 fn loom_a_woken_stackful_wait_is_not_counted() {
     model(|| {
         let task = Arc::new(TaskWait::default());
+        task.set_active(true);
         let signal = StackfulSignal::new(&task);
         let waker = {
             let signal = signal.clone();
@@ -641,7 +642,7 @@ fn loom_a_woken_stackful_wait_is_not_counted() {
             loom::thread::spawn(move || {
                 let woken = signal.woken();
                 assert!(
-                    !(woken && task.stackful_waiting()),
+                    !woken || task.is_active(),
                     "a woken task was counted as waiting"
                 );
             })
@@ -649,7 +650,7 @@ fn loom_a_woken_stackful_wait_is_not_counted() {
         signal.wait();
         waker.join().unwrap();
         census.join().unwrap();
-        assert!(!task.stackful_waiting(), "a resumed task was left waiting");
+        assert!(task.is_active(), "a resumed task was left waiting");
     });
 }
 
@@ -661,6 +662,7 @@ fn loom_a_woken_stackful_wait_is_not_counted() {
 fn loom_a_late_wake_of_a_finished_wait_keeps_the_next_wait_counted() {
     model(|| {
         let task = Arc::new(TaskWait::default());
+        task.set_active(true);
         let first = StackfulSignal::new(&task);
         let next = StackfulSignal::new(&task);
         let wakers: Vec<_> = (0..2)
@@ -676,7 +678,7 @@ fn loom_a_late_wake_of_a_finished_wait_keeps_the_next_wait_counted() {
             waker.join().unwrap();
         }
         assert!(
-            task.stackful_waiting(),
+            !task.is_active(),
             "a task parked on its next wait was read as running"
         );
     });

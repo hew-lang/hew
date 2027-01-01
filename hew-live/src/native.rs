@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hew_cabi::live::{
-    LiveModuleHookFn, RuntimeNewFn, SYMBOL_CODE_OWNER, SYMBOL_FINALIZE, SYMBOL_INITIALIZE,
-    SYMBOL_RUNTIME_NEW,
+    LiveModuleHookFn, SYMBOL_CODE_OWNER, SYMBOL_FINALIZE, SYMBOL_INITIALIZE, SYMBOL_RUNTIME_NEW,
 };
 use libloading::{Library, Symbol};
 use object::{Object, ObjectSymbol};
@@ -96,8 +96,8 @@ impl Linker {
     /// dependencies must already be incorporated into the host's shared runtime.
     ///
     /// # Errors
-    /// Returns object-validation, linker or filesystem errors. Currently the linker
-    /// driver supports ELF and Mach-O hosts; other hosts receive an explicit error.
+    /// Returns object-validation, linker or filesystem errors. The linker driver
+    /// supports ELF, Mach-O and PE hosts; other hosts receive an explicit error.
     pub fn prepare(
         &self,
         object_path: &Path,
@@ -111,7 +111,13 @@ impl Linker {
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let prepared = tempfile::NamedTempFile::new_in(parent)?;
+        // Closed, because the Windows linker replaces its output.
+        let prepared = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
+        // The PE linker's export list, which it reads while `link` runs.
+        let mut exports = tempfile::Builder::new()
+            .suffix(".def")
+            .tempfile_in(parent)?;
+        let mut runtime = self.runtime.clone();
         let mut link = Command::new(&self.driver);
         match self.format {
             object::BinaryFormat::Elf => {
@@ -127,25 +133,37 @@ impl Linker {
                     link.args(["-Xlinker", "-rpath", "-Xlinker"]).arg(directory);
                 }
             }
+            object::BinaryFormat::Pe => {
+                link.args(["-shared", "-fuse-ld=lld", "-Wl,/noimplib"]);
+                // The same C library as the runtime, which shares its heap.
+                link.args(["-Wl,/nodefaultlib:libcmt", "-Wl,/defaultlib:msvcrt"]);
+                // Even an empty declaration submission belongs to this runtime.
+                link.arg(format!("-Wl,/include:{SYMBOL_RUNTIME_NEW}"));
+                // Unlike ELF and Mach-O, PE exports only what it is told to.
+                exports.write_all(definition_file(&object_bytes)?.as_bytes())?;
+                exports.flush()?;
+                link.arg(format!("-Wl,/def:{}", exports.path().display()));
+                // Programs link a DLL through its import library.
+                runtime.as_mut_os_string().push(".lib");
+            }
             _ => {
                 return Err(
                     "native generation linking is not implemented for this host format".into(),
                 )
             }
         }
-        link.arg(object_path)
-            .arg(&self.runtime)
-            .arg("-o")
-            .arg(prepared.path());
+        link.arg(object_path).arg(&runtime).arg("-o").arg(&prepared);
         let linked = link.output()?;
         if !linked.status.success() {
+            // Clang passes on what `lld-link` prints, on either stream.
             return Err(format!(
-                "native generation link failed: {}",
-                String::from_utf8_lossy(&linked.stderr)
+                "native generation link failed: {}{}",
+                String::from_utf8_lossy(&linked.stderr),
+                String::from_utf8_lossy(&linked.stdout)
             )
             .into());
         }
-        let module = std::fs::read(prepared.path())?;
+        let module = std::fs::read(&prepared)?;
         reject_runtime_definitions(&module)?;
         // Never overwrite a generation another invocation may already be executing.
         prepared.persist_noclobber(output)?;
@@ -156,6 +174,23 @@ impl Linker {
             module_sha256: digest(&module),
         })
     }
+}
+
+/// Export every symbol the object defines for other images, by its own name.
+fn definition_file(object_bytes: &[u8]) -> Result<String> {
+    let file = object::File::parse(object_bytes)?;
+    let mut definitions = String::from("EXPORTS\n");
+    for symbol in file.symbols() {
+        // Constants the C++ ABI names with `@` are shared by folding instead.
+        if symbol.is_global() && symbol.section_index().is_some() {
+            let name = symbol.name()?;
+            if !name.contains('@') {
+                definitions.push_str(name);
+                definitions.push('\n');
+            }
+        }
+    }
+    Ok(definitions)
 }
 
 fn reject_runtime_definitions(bytes: &[u8]) -> Result<()> {
@@ -177,6 +212,8 @@ fn reject_runtime_definitions(bytes: &[u8]) -> Result<()> {
 struct Runtime {
     // The library stays loaded until every generation and borrowed symbol dies.
     library: Library,
+    #[cfg(windows)]
+    file_name: std::ffi::OsString,
     sha256: String,
     compiler: String,
     target: String,
@@ -316,6 +353,8 @@ impl NativeHost {
         Ok(Self {
             runtime: Arc::new(Runtime {
                 library,
+                #[cfg(windows)]
+                file_name: runtime.file_name().unwrap_or_default().to_owned(),
                 sha256,
                 compiler: compiler.into(),
                 target: target.into(),
@@ -376,14 +415,7 @@ impl NativeHost {
         }
         // SAFETY: trusted preparation and immutable artefacts are caller obligations.
         let library = unsafe { open_library(path)? };
-        // SAFETY: these are the runtime's fixed lifecycle entry points. Only
-        // their addresses are compared; neither is called during preparation.
-        let same_runtime = unsafe {
-            let host = self.runtime_symbol::<RuntimeNewFn>(SYMBOL_RUNTIME_NEW.as_bytes())?;
-            let imported = library.get::<RuntimeNewFn>(SYMBOL_RUNTIME_NEW.as_bytes())?;
-            std::ptr::fn_addr_eq(*host, *imported)
-        };
-        if !same_runtime {
+        if !self.shares_runtime(&library, &bytes)? {
             return Err("native generation resolves a different runtime image".into());
         }
         // A platform loader may reuse an image even through a different path.
@@ -457,6 +489,37 @@ impl NativeHost {
             loaded,
             host: self.clone(),
         })
+    }
+
+    /// Whether `library`, loaded from `bytes`, resolved its runtime to this
+    /// host's image.
+    #[cfg(not(windows))]
+    fn shares_runtime(&self, library: &Library, _bytes: &[u8]) -> Result<bool> {
+        // SAFETY: these are the runtime's fixed lifecycle entry points. Only
+        // their addresses are compared; neither is called during preparation.
+        unsafe {
+            let host =
+                self.runtime_symbol::<hew_cabi::live::RuntimeNewFn>(SYMBOL_RUNTIME_NEW.as_bytes())?;
+            let imported =
+                library.get::<hew_cabi::live::RuntimeNewFn>(SYMBOL_RUNTIME_NEW.as_bytes())?;
+            Ok(std::ptr::fn_addr_eq(*host, *imported))
+        }
+    }
+
+    /// Whether `library`, loaded from `bytes`, resolved its runtime to this
+    /// host's image. Windows gives an import of a loaded DLL's name that DLL,
+    /// and looks up no symbol through a module that only imports it.
+    #[cfg(windows)]
+    fn shares_runtime(&self, _library: &Library, bytes: &[u8]) -> Result<bool> {
+        let file = object::File::parse(bytes)?;
+        for import in file.imports()? {
+            let import = import?;
+            if import.name() == object::NameOrOrdinal::Name(SYMBOL_RUNTIME_NEW.as_bytes()) {
+                let library = std::str::from_utf8(import.library())?;
+                return Ok(self.runtime.file_name.eq_ignore_ascii_case(library));
+            }
+        }
+        Ok(false)
     }
 
     /// Retire all generations unreachable from executable roots, including cycles.

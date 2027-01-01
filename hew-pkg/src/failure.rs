@@ -189,6 +189,7 @@ impl From<&crate::publish::PublishError> for Kind {
         use crate::publish::PublishError;
         match error {
             PublishError::Auth(_) => Self::NotLoggedIn,
+            PublishError::Key(_) => Self::File,
             PublishError::Query(_) | PublishError::Remote(_) | PublishError::Readback { .. } => {
                 Self::Registry
             }

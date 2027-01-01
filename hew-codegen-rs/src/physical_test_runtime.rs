@@ -322,6 +322,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         callable::hew_callable_env_alloc,
         callable::hew_callable_clone,
         callable::hew_callable_drop,
+        callable::hew_callable_release,
         release_walker::hew_release_fault_begin,
         release_walker::hew_release_fault_end,
         release_walker::hew_release_sync,

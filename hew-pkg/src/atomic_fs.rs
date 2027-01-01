@@ -1038,7 +1038,7 @@ mod windows_security {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
-                    "secret file `{}` is not a regular file or is a reparse point",
+                    "secret file `{}` is a link or not a regular file; put the file itself there",
                     path.display()
                 ),
             ));

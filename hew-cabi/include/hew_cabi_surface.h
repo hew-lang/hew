@@ -27,8 +27,9 @@ struct hew_cabi_manifest_row {
 static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
-     "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
-     "HewLocalPidId, *mut HewCoroState, )\"}",
+     "HewCoroState, *const *mut HewFault, )\", \"wasm32-wasip1\": \"fn "
+     "hew_actor_abort_construction( HewLocalPidId, *mut HewCoroState, *const "
+     "*mut HewFault, )\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_ask_wait_take_request",
@@ -1406,6 +1407,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "*const HewCallableDescriptor, ) -> *mut c_void\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_dealloc"},
+    {"hew_callable_release",
+     "{\"native\": \"fn hew_callable_release( *mut HewCallableValue, *mut i32, "
+     ") -> *mut HewFault\", \"wasm32-wasip1\": \"fn hew_callable_release( *mut "
+     "HewCallableValue, *mut i32, ) -> *mut HewFault\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_callable_release_begin",
      "{\"native\": \"fn hew_callable_release_begin( *mut HewCallableValue, ) "
      "-> *mut HewReleaseCursor\", \"wasm32-wasip1\": \"fn "

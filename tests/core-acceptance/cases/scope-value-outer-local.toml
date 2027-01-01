@@ -1,0 +1,10 @@
+[[case]]
+id = "scope-value-outer-local"
+intent = "A `scope` body or a `handle` block may give a local of the enclosing code, or a field of actor state, as its value, and the code after the block still has it: with strings, vectors and records, after a fault and a deadline, nested, in a loop and in an actor."
+source = "cases/scope-value-outer-local.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "[fresh] [a, b]\n[a, b] [a, b]\n[a, b, c] [a, b, d]\ntexttext/texttext\n[inner]\n6 6\n[fresh] [state, more]\n[state, more] [state, more, more]\n"
+exit = 0

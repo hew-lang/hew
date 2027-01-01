@@ -1,0 +1,29 @@
+// Only the task of a generator that an idle actor holds is left to cut.
+fn work(pause: duration) {
+    sleep(pause);
+    println("task done");
+}
+
+gen fn source(pause: duration) -> i64 {
+    scope {
+        fork work(pause);
+        yield 1;
+        yield 2;
+    }
+}
+
+actor Holder {
+    let values: Generator<i64, ()>;
+    init(pause: duration) {
+        values = source(pause);
+    }
+    receive fn first() -> i64 {
+        values.next().expect("a value")
+    }
+}
+
+fn main() {
+    let holder = spawn Holder { pause: 1h };
+    println(holder.first().expect("first"));
+    shutdown(within: 50ms);
+}

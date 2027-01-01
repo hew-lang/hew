@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-held-stop-keeps-a-spent-role-gone"
+intent = "A role without a restart left stays gone when its actor crashes while a stop of the supervisor waits."
+source = "cases/supervisor-held-stop-keeps-a-spent-role-gone.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "sibling starts\nworker starts\nworker: Crashed(Fault)\nErr(Dead: the destination actor is gone and will not come back)\napp: Stopped\n"
+exit = 1

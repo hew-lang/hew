@@ -178,6 +178,40 @@ fn admission_refuses_malformed_keys_without_creating_files() {
 }
 
 #[test]
+fn a_refused_admission_leaves_no_node_key() {
+    let directory = tempfile::tempdir().expect("enrolment directory");
+    let authority = directory.path().join("authority.key");
+    let old = directory.path().join("old.key");
+    let node = directory.path().join("node.key");
+    let output = directory.path().join("enrollment");
+    let created = Command::new(env!("CARGO_BIN_EXE_hew"))
+        .args(["node", "authority", "--key"])
+        .arg(&authority)
+        .output()
+        .expect("authority");
+    assert!(created.status.success(), "{created:?}");
+    // The key file of Hew 0.14 and earlier. A copy keeps the owner-only access.
+    std::fs::copy(&authority, &old).unwrap();
+    std::fs::write(&old, [b"HEW-CA01".as_slice(), &[7; 32]].concat()).unwrap();
+
+    let missing = directory.path().join("missing.key");
+    for (authority, region) in [(&old, "eu"), (&missing, "eu"), (&authority, "")] {
+        let result = Command::new(env!("CARGO_BIN_EXE_hew"))
+            .args(["node", "admit", "--authority"])
+            .arg(authority)
+            .arg("--key")
+            .arg(&node)
+            .args(["--region", region, "--output"])
+            .arg(&output)
+            .output()
+            .expect("admit");
+        assert!(!result.status.success(), "{result:?}");
+        assert!(!node.exists(), "{result:?}");
+        assert!(!output.exists(), "{result:?}");
+    }
+}
+
+#[test]
 fn identity_and_admission_reject_transport_selection_before_creating_files() {
     let directory = tempfile::tempdir().expect("identity directory");
     for command in ["identity", "admit"] {

@@ -1,0 +1,53 @@
+// Two restarts take the same worker: the first waits in the `init` of a
+// `#[background]` replacement, and the second starts further up. The report
+// names each child that is still to come back once.
+
+actor Idle {
+    receive fn tick() {}
+}
+
+actor Count {
+    var n: i64 = 0;
+
+    receive fn next() -> i64 {
+        n += 1;
+        n
+    }
+
+    receive fn seen() -> i64 {
+        n
+    }
+}
+
+actor Worker {
+    init() {
+        println("worker starts");
+    }
+}
+
+#[background]
+actor Helper {
+    init(count: Count) {
+        if count.next().expect("the count answers") > 1 {
+            let idle = spawn Idle;
+            let _ = stopped(idle);
+        }
+    }
+}
+
+supervisor App(count: Count) {
+    strategy: rest_for_one;
+    child first: Worker;
+    child helper: Helper { count: count };
+    child last: Worker;
+}
+
+fn main() {
+    let count = spawn Count;
+    let app = spawn App { count: count };
+    terminate(app.helper);
+    while count.seen().expect("the count answers") < 2 {
+        sleep(1ms);
+    }
+    terminate(app.first);
+}

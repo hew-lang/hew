@@ -88,6 +88,8 @@ jobs:
           restore-keys: runtime-tsan-${{ runner.os }}-
 
       - name: Run hew-runtime TSan tests
+        # A test that hangs must not cost the rounds below their time.
+        timeout-minutes: 60
         # Make owns the instrumented std build, suppressions and serial test
         # execution; any report fails the job.
         run: make tsan SANITIZER_RUST_TARGET=x86_64-unknown-linux-gnu TSAN_TEST_ARGS="--tests --no-fail-fast --features full"

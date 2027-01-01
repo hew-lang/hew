@@ -7656,6 +7656,11 @@ fn main() {
 }
 ```
 
+**Whose cancellation (normative).** A generator, with the scopes and forks in
+its body, follows the cancellation of whoever reads it. An earlier reader's
+cancellation or time limit doesn't reach a later read: after a reader fails,
+the next read in a scope that isn't cancelled gets the next item.
+
 **Leaving early (normative).** Dropping or closing a generator or a stream
 before its end cancels the producer at its current wait and drains it: its
 deferred actions run and the child tasks it started are cancelled and joined.

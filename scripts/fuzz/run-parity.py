@@ -221,8 +221,11 @@ class NodeHost:
     def _start(self) -> None:
         env = _env()
         env["HEWPATH"] = str(ROOT)
+        # Programs that use HTTP pause inside the host's calls, which Node
+        # puts behind a flag until version 25.
+        node = ["node", "--experimental-wasm-jspi", str(NODE_HOSTS[self.engine])]
         self.proc = subprocess.Popen(
-            ["timeout", "-k", "10", "86400", "node", str(NODE_HOSTS[self.engine])],
+            ["timeout", "-k", "10", "86400", *node],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -386,7 +389,9 @@ def disposition(case, result):
             return "harness: negative source"
         return None
     if (
-        (side.kind, side.detail) == (web.kind, web.detail) == ("host-error", "cancelled")
+        (side.kind, side.detail)
+        == (web.kind, web.detail)
+        == ("host-error", "cancelled")
         and not case.tests
         and acceptance_programs.SERVES_HTTP.search(case.source.read_text())
     ):

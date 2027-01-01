@@ -33,7 +33,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_actor_payload_alloc", Some(Abi::Scalar("wp", "a")), Some(Abi::Scalar("wp", "a"))),
     ("hew_actor_payload_free", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_actor_payload_try_alloc", Some(Abi::Scalar("wp", "a")), Some(Abi::Scalar("wp", "a"))),
-    ("hew_actor_prepare_managed_state", Some(Abi::Scalar("wppi", "")), Some(Abi::Scalar("wppi", ""))),
+    ("hew_actor_prepare_managed_state", Some(Abi::Scalar("wppwpi", "")), Some(Abi::Scalar("wppwpi", ""))),
     ("hew_actor_publish_native", Some(Abi::Scalar("wpwppi", "")), Some(Abi::Scalar("wpwppi", ""))),
     ("hew_actor_register_background", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_actor_register_type", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),

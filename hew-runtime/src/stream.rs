@@ -144,9 +144,6 @@ trait StreamBacking: Send + std::fmt::Debug {
     fn typed_core(&self) -> Option<Arc<crate::channel_core::ChannelCore>> {
         None
     }
-    fn managed_supported(&self) -> bool {
-        true
-    }
     /// A machine store grants read access while keeping its sole owning
     /// receiver. Releasing a granted view only releases its reference.
     fn watch_state(&self) -> Option<&Arc<crate::channel_core::ChannelCore>> {
@@ -441,9 +438,6 @@ struct ChannelStream {
 }
 
 impl StreamBacking for ChannelStream {
-    fn managed_supported(&self) -> bool {
-        self.core.is_typed()
-    }
     fn typed_core(&self) -> Option<Arc<crate::channel_core::ChannelCore>> {
         self.core.is_typed().then(|| self.core.clone())
     }
@@ -509,10 +503,6 @@ pub unsafe extern "C" fn hew_watch_state_reader(source: *const HewStream) -> *mu
 }
 
 impl StreamBacking for VecStream {
-    // The foreign byte-image helper has no compiler-authored element receipt.
-    fn managed_supported(&self) -> bool {
-        false
-    }
     fn select_readiness(&self) -> SelectReadiness {
         SelectReadiness::Ready
     }
@@ -2902,9 +2892,16 @@ pub unsafe extern "C" fn hew_stream_try_next_layout(
         (*stream).try_next(layout)
     };
     // SAFETY: out points to one writable element slot per caller contract.
-    unsafe {
-        crate::channel_common::decode_elem_envelope(item, out, layout, "hew_stream_try_next_layout")
-    }
+    let status = unsafe {
+        crate::channel_common::receive_elem_envelope(
+            item,
+            out,
+            layout,
+            "hew_stream_try_next_layout",
+            &mut *fault_out,
+        )
+    };
+    i32::from(status == 1)
 }
 
 /// Detach an abandoned suspending consumer (the codegen abandon edge). Releases
@@ -3086,12 +3083,6 @@ pub unsafe extern "C" fn hew_managed_visit_stream(
     let Some(stream) = (unsafe { stream.as_mut() }) else {
         return 0;
     };
-    // Legacy foreign byte-image providers remain available unbounded. Their
-    // raw queues must not masquerade as an empty bounded language-value graph.
-    // SAFETY: the enclosing descriptor retains the synchronous visitor.
-    if !stream.inner.managed_supported() && !unsafe { (*visitor).kind.is_transfer() } {
-        return hew_cabi::managed::UNDESCRIBED;
-    }
     if let Some(core) = stream.typed_core() {
         // SAFETY: the Stream's unique provider lifetime pins its queue during this walk.
         return unsafe { core.visit_typed(visitor) };
@@ -3100,7 +3091,8 @@ pub unsafe extern "C" fn hew_managed_visit_stream(
         // SAFETY: common provider transfer freezes generator execution before publication.
         return unsafe { generator.visit(visitor) };
     }
-    // File/socket content and legacy host channels contain no typed queued values.
+    // A file, a socket and a queue of byte images are foreign state, which no
+    // account holds. Each item is charged when the actor receives it.
     0
 }
 
@@ -3157,14 +3149,14 @@ mod tests {
     use std::sync::Mutex;
 
     #[test]
-    fn foreign_byte_images_do_not_claim_an_empty_bounded_payload() {
-        use hew_cabi::managed::{HewManagedStorageVisitor, HewManagedWalkKind, UNDESCRIBED};
+    fn a_foreign_byte_stream_moves_between_accounts_without_a_charge() {
+        use hew_cabi::managed::{HewManagedStorageVisitor, HewManagedWalkKind};
         unsafe extern "C" fn no_storage(
             _context: *mut c_void,
             _identity: *const c_void,
             _bytes: u64,
         ) -> i32 {
-            panic!("an undescribed foreign image must not report guessed storage")
+            panic!("a foreign byte stream must not report guessed storage")
         }
         let image = b"retained";
         // SAFETY: the byte image and synchronous visitor stay live; close consumes the unique handle.
@@ -3172,6 +3164,7 @@ mod tests {
             let stream = hew_stream_from_bytes(image.as_ptr(), image.len(), 0);
             for kind in [
                 HewManagedWalkKind::Retain,
+                HewManagedWalkKind::Release,
                 HewManagedWalkKind::PrepareTransfer,
             ] {
                 let visitor = HewManagedStorageVisitor {
@@ -3183,7 +3176,7 @@ mod tests {
                 };
                 assert_eq!(
                     hew_managed_visit_stream((&raw const stream).cast(), &raw const visitor),
-                    if kind.is_transfer() { 0 } else { UNDESCRIBED }
+                    0
                 );
             }
             hew_stream_close(stream);

@@ -64,6 +64,8 @@
   program now waits for such a task instead of ending without it.
 - In the browser engine, an actor whose `scope` closes a result that nobody took
   no longer ends the run with an internal error while a caller waits for it.
+- A generator can be read again after a deadline ended a read while the generator
+  was in a `close`. The program could abort without a message.
 
 ### Changed
 

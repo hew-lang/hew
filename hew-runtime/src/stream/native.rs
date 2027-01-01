@@ -922,8 +922,7 @@ pub unsafe extern "C" fn hew_stream_cleanup_status_native(
                     .generator()
                     .expect("generator backing")
                     .generator;
-                let status =
-                    crate::generator_checked::hew_checked_generator_poll(generator, *parent, true);
+                let status = crate::generator_checked::close_step(generator, *parent);
                 i32::from(status != crate::coro_state::CoroStatus::Pending as i32)
             }
         }

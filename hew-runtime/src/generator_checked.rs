@@ -726,6 +726,25 @@ pub unsafe extern "C" fn hew_checked_generator_free(generator: *mut HewCheckedGe
     }
 }
 
+/// Close `generator` as far as it goes now, and return its status: terminal, or
+/// pending while its cleanup waits. A cancelled body that was in a `close` can
+/// still reach its next `yield`, whose item goes unread.
+///
+/// # Safety
+/// As [`hew_checked_generator_poll`].
+pub(crate) unsafe fn close_step(
+    generator: *mut HewCheckedGenerator,
+    parent: *mut HewCoroState,
+) -> i32 {
+    loop {
+        // SAFETY: forwarded.
+        let status = unsafe { hew_checked_generator_poll(generator, parent, true) };
+        if status != CoroStatus::Yielded as i32 {
+            return status;
+        }
+    }
+}
+
 /// Cooperatively close one borrowed generator without releasing its storage.
 /// # Safety
 /// The owner and parent invocation state remain live until completion; the
@@ -738,16 +757,11 @@ pub unsafe extern "C" fn hew_checked_generator_close_poll(
 ) -> i32 {
     // SAFETY: the descriptor visitor selected this exact generator handle.
     unsafe {
-        loop {
-            let status = hew_checked_generator_poll(owner.cast(), parent.cast(), true);
-            if status == CoroStatus::Yielded as i32 {
-                continue;
-            }
-            if status == CoroStatus::Fault as i32 {
-                hew_checked_generator_take_fault(owner.cast(), fault.cast());
-            }
-            return status;
+        let status = close_step(owner.cast(), parent.cast());
+        if status == CoroStatus::Fault as i32 {
+            hew_checked_generator_take_fault(owner.cast(), fault.cast());
         }
+        status
     }
 }
 

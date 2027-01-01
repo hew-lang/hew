@@ -388,13 +388,11 @@ fn std_directory_module_peers_come_from_documents_without_a_filesystem() {
     assert_eq!(in_memory, native);
 }
 
-#[test]
-fn embedded_directory_modules_resolve_peers_from_relative_roots() {
+/// The standard library's sources below `root`, for a host without files.
+fn std_documents(root: &Path) -> SourceSet {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("repository root");
-    let root = Path::new("./hew-embedded-stdlib");
-    assert!(!root.exists(), "the source root must remain virtual");
     let mut documents = SourceSet::in_memory();
     let mut pending = vec![repo.join("std")];
     while let Some(dir) = pending.pop() {
@@ -413,6 +411,17 @@ fn embedded_directory_modules_resolve_peers_from_relative_roots() {
             }
         }
     }
+    documents
+}
+
+#[test]
+fn embedded_directory_modules_resolve_peers_from_relative_roots() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repository root");
+    let root = Path::new("./hew-embedded-stdlib");
+    assert!(!root.exists(), "the source root must remain virtual");
+    let documents = std_documents(root);
     // The supplied document has the same path as an unrelated real
     // file. Physical debug metadata must never borrow that file's text.
     let dir = tempfile::tempdir().unwrap();
@@ -578,7 +587,11 @@ fn a_misspelled_import_names_the_module_it_likely_means() {
 #[test]
 fn an_import_of_a_folder_names_the_modules_in_it() {
     let folder = "[package]\nname = \"app\"\n";
-    let sources = [("api/routes.hew", ""), ("api/auth/auth.hew", "")];
+    let sources = [
+        ("api/routes.hew", ""),
+        ("api/auth/auth.hew", ""),
+        ("api/README.md", ""),
+    ];
     for (module, help) in [
         (
             "std.net.http",
@@ -621,6 +634,35 @@ fn an_import_of_a_folder_names_the_modules_in_it() {
             .flatten()
             .collect::<Vec<_>>();
         assert_eq!(shown, [help]);
+    }
+}
+
+#[test]
+fn a_page_suggests_the_same_modules_as_the_command_line() {
+    let options = FrontendOptions {
+        documents: std_documents(Path::new(".")),
+        target: SessionTarget::browser(),
+        ..Default::default()
+    };
+    for module in ["std.net.http", "std.servr", "std.encoding", "jsn", "router"] {
+        let main = format!("import {module};\nfn main() {{}}\n");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let input = write_source(dir.path(), "main.hew", &main);
+        let native = check_file(&input, &FrontendOptions::default()).expect_err("no such module");
+        let page = crate::run_source_frontend(&main, "main.hew", &options)
+            .stopped
+            .expect("no such module");
+        let help = |diagnostics: &[FrontendDiagnostic]| {
+            diagnostics
+                .iter()
+                .find_map(|diagnostic| match &diagnostic.kind {
+                    FrontendDiagnosticKind::Message(message) => Some(message.help.clone()),
+                    _ => None,
+                })
+        };
+        let native = help(&native.diagnostics);
+        assert!(native.is_some(), "{module}");
+        assert_eq!(help(&page.diagnostics), native, "{module}");
     }
 }
 

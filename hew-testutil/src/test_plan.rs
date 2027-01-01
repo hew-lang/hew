@@ -175,6 +175,11 @@ const RULES: &[Rule] = &[
         BACKEND,
         Tests::OwnerExcept(&[TOOLS, COMPILER_STAGES]),
     ),
+    rule(
+        "hew-supervision/",
+        BACKEND,
+        Tests::OwnerExcept(&[TOOLS, COMPILER_STAGES]),
+    ),
     rule("hew-std/fuzz/", &[], Tests::None),
     rule("hew-std/", BACKEND, Tests::Owner),
     rule("hew-lib/", BACKEND, Tests::Filter("rdeps(hew-cli)")),

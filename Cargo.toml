@@ -19,6 +19,7 @@ members = [
   "hew-types",
   "hew-observe",
   "hew-observe-protocol",
+  "hew-supervision",
   "hew-symbolize",
   "hew-wasm",
   "hew-analysis",
@@ -149,6 +150,10 @@ opt-level = 3
 
 [profile.dev.package.sha2]
 opt-level = 3
+
+# Its tests visit every ordering of small supervision trees: millions of states.
+[profile.dev.package.hew-supervision]
+opt-level = 2
 
 # Keep debugger fixtures independent of cached split-DWARF files.
 [profile.debugger]

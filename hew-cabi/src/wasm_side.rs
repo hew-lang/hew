@@ -11,6 +11,13 @@ pub const RUNTIME_SECTION: &str = "hew.runtime";
 /// local count in a body, so the host can probe more often for wide frames.
 pub const STACK_SECTION: &str = "hew.stack";
 
+/// Whether importing `name` lets a program wait for the network. The host runs
+/// such a program with JavaScript promise integration, on a stack of its own.
+#[must_use]
+pub fn uses_net(name: &str) -> bool {
+    name.starts_with("hew_http_server_new") || name == "hew_async_http_send"
+}
+
 /// The runtime module's file name beside the WASI archives.
 pub const RUNTIME_MODULE: &str = "hew_runtime.wasm";
 

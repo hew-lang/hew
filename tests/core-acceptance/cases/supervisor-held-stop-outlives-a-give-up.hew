@@ -12,12 +12,28 @@ actor Tally {
     }
 }
 
+actor Gate {
+    var opened: bool = false;
+    receive fn open() {
+        opened = true;
+    }
+    receive fn is_open() -> bool {
+        opened
+    }
+}
+
+fn pass(gate: Gate) {
+    while !gate.is_open().expect("gate") {
+        sleep(1ms);
+    }
+}
+
 actor Leaf {
     let number: i64;
-    init(tally: Tally) {
+    init(tally: Tally, gate: Gate) {
         number = tally.ran().expect("tally");
         if number == 2 {
-            sleep(200ms);
+            pass(gate);
         }
     }
     receive fn read() -> i64 {
@@ -38,20 +54,21 @@ actor Failing {
     }
 }
 
-supervisor Inner(t: Tally) {
+supervisor Inner(t: Tally, g: Gate) {
     intensity: 1 within 60s;
-    child leaf: Leaf { tally: t } restart: transient;
+    child leaf: Leaf { tally: t, gate: g } restart: transient;
     child failing: Failing;
 }
 
-supervisor Outer(t: Tally) {
+supervisor Outer(t: Tally, g: Gate) {
     intensity: 5 within 60s;
-    child inner: Inner { t: t };
+    child inner: Inner { t: t, g: g };
 }
 
 fn main() {
     let tally = spawn Tally;
-    let outer = spawn Outer { t: tally };
+    let gate = spawn Gate;
+    let outer = spawn Outer { t: tally, g: gate };
     let leaf = outer.inner.leaf;
     let _ = leaf.fail();
     while tally.total().expect("tally") < 2 {
@@ -59,6 +76,7 @@ fn main() {
     }
     stop(leaf);
     let _ = outer.inner.failing.fail();
+    gate.open().expect("gate");
     println(f"{stopped(leaf):?}");
     println(f"leaves: {tally.total().expect("tally")}");
     restarted(leaf);

@@ -95,9 +95,27 @@ fn six_mixed() {
     stopped(p);
 }
 
+actor Gate {
+    var opened: bool = false;
+    receive fn open() {
+        opened = true;
+    }
+    receive fn is_open() -> bool {
+        opened
+    }
+}
+
+fn pass(gate: Gate) {
+    while !gate.is_open().expect("gate") {
+        sleep(1ms);
+    }
+}
+
 actor Slow {
+    let gate: Gate;
     receive fn ping() -> i64 {
-        sleep(30ms);
+        pass(gate);
+        sleep(5ms);
         1
     }
 }
@@ -105,7 +123,7 @@ actor Slow {
 // A selected ask that times out leaves its reply to arrive late, after the
 // task already waits on its plain ask: that late wake must not hide the
 // cycle.
-fn stale_then_plain(s: Slow, p: Producer) -> i64 {
+fn stale_then_plain(s: Slow, gate: Gate, p: Producer) -> i64 {
     let first = select {
         v from s.ping() => match v {
             .Ok(_) => 7,
@@ -113,15 +131,17 @@ fn stale_then_plain(s: Slow, p: Producer) -> i64 {
         }
         after 1ms => 1,
     };
+    gate.open().expect("gate");
     first + plain(p)
 }
 
 fn stale_select() {
     let p = spawn Producer;
-    let s = spawn Slow;
+    let gate = spawn Gate;
+    let s = spawn Slow { gate: gate };
     let values = p.values();
     assert(values.recv().expect("first").expect("item") == 1);
-    let a = fork stale_then_plain(s, p);
+    let a = fork stale_then_plain(s, gate, p);
     let b = fork plain(p);
     let total = await a + await b;
     println(f"stale select then plain: {total}");
@@ -130,6 +150,8 @@ fn stale_select() {
     stopped(p);
     stop(s);
     stopped(s);
+    stop(gate);
+    stopped(gate);
 }
 
 fn nested(p: Producer) -> i64 {

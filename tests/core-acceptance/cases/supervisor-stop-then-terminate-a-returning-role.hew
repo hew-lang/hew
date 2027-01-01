@@ -12,12 +12,24 @@ actor Tally {
     }
 }
 
+actor Gate {
+    var opened: bool = false;
+    receive fn open() {
+        opened = true;
+    }
+    receive fn is_open() -> bool {
+        opened
+    }
+}
+
 actor Leaf {
     let number: i64;
-    init(tally: Tally) {
+    init(tally: Tally, gate: Gate) {
         number = tally.ran().expect("tally");
         if number > 1 {
-            sleep(200ms);
+            while !gate.is_open().expect("gate") {
+                sleep(1ms);
+            }
         }
     }
     receive fn read() -> i64 {
@@ -32,14 +44,15 @@ actor Leaf {
     }
 }
 
-supervisor Pool(t: Tally) {
+supervisor Pool(t: Tally, g: Gate) {
     intensity: 5 within 60s;
-    child leaf: Leaf { tally: t } restart: transient;
+    child leaf: Leaf { tally: t, gate: g } restart: transient;
 }
 
 fn main() {
     let tally = spawn Tally;
-    let pool = spawn Pool { t: tally };
+    let gate = spawn Gate;
+    let pool = spawn Pool { t: tally, g: gate };
     let leaf = pool.leaf;
     let _ = leaf.fail();
     while tally.total().expect("tally") < 2 {
@@ -47,6 +60,7 @@ fn main() {
     }
     stop(leaf);
     terminate(leaf);
+    gate.open().expect("gate");
     println(f"{stopped(leaf):?}");
     restarted(leaf);
     println(f"{leaf.read():?}");

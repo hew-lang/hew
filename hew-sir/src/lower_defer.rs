@@ -1546,7 +1546,7 @@ impl Builder<'_, '_> {
         let exit_site = body.exit.as_ref().map(|(site, _)| *site);
         self.open_scope_at(exit_site);
         self.bind_source_value(error, failure)?;
-        let result = self.lower_block(body, super::OwnedBindingUse::Return)?;
+        let result = self.lower_block(body, super::OwnedBindingUse::ScopeResult)?;
         if self.is_open() {
             self.end_scopes(floor)?;
             if let Some(result) = &result {

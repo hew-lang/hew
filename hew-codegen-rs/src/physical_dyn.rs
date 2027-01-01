@@ -136,10 +136,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder
                 .build_call(
                     release,
-                    &[
-                        object_slot.into(),
-                        self.ctx.i64_type().const_zero().into(),
-                    ],
+                    &[object_slot.into(), self.ctx.i64_type().const_zero().into()],
                     "",
                 )
                 .llvm_ctx("take the prepared trait object")?;

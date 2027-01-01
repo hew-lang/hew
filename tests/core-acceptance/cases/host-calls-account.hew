@@ -1,0 +1,69 @@
+// Calls into the host give back what an actor with a memory limit lends or
+// hands them: a file read that a deadline leaves behind, the headers of a
+// request, and the settings of a node. Each round reuses the storage of the
+// last, so a charge that stays behind meets a new value at its address.
+
+import std.fs;
+import std.net.http.client;
+import std.net.http.server as http;
+import std.os;
+import std.process;
+
+actor Client {
+    receive fn get(url: string) {
+        client.get(url).expect("response").close();
+    }
+}
+
+#[max_heap(2000000)]
+actor Limited {
+    receive fn abandoned_read() -> bool {
+        let fifo = f"{os.temp_dir()}/hew-host-calls-{os.pid()}";
+        process.run(f"mkfifo {fifo}").expect("create fifo");
+        let late = scope within 20ms {
+            fs.read(fifo).is_ok()
+        } handle failure { false };
+        fs.write(fifo, "late contents").expect("release the reader");
+        fs.delete(fifo).expect("remove fifo");
+        late
+    }
+
+    receive fn headers() -> bool {
+        let server = http.listen("127.0.0.1:0").expect("bind");
+        let client = spawn Client;
+        mailbox(client).get(f"http://127.0.0.1:{server.port()}/").expect("sent");
+        let request = server.accept().expect("request");
+        let host = request.headers().expect("headers").iter().any(|pair| pair.0.to_lower() == "host");
+        request.respond(200, "ok").expect("respond");
+        stop(client);
+        stopped(client);
+        host
+    }
+
+    receive fn refused_node(seed: string) -> bool {
+        let config = NodeConfig { listen: ["tcp://127.0.0.1:0"], key: f"{os.temp_dir()}/hew-host-calls-{os.pid()}.key", cluster: "", seeds: [seed] };
+        Node.start(config).is_err()
+    }
+}
+
+fn main() {
+    let limited = spawn Limited;
+    var late = 0;
+    var hosts = 0;
+    var refused = 0;
+    for round in 0..20 {
+        if limited.abandoned_read().expect("read") {
+            late = late + 1;
+        }
+        if limited.headers().expect("headers") {
+            hosts = hosts + 1;
+        }
+        if limited.refused_node(f"tcp://missing-port-{round}").expect("node") {
+            refused = refused + 1;
+        }
+    }
+    println(f"late {late} hosts {hosts} refused {refused}");
+    stop(limited);
+    stopped(limited);
+    println("end");
+}

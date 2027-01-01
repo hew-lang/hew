@@ -992,9 +992,11 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 - **`std.text.template` nests blocks at most 64 deep.** A template with more
   nested `{{if}}` and `{{range}}` blocks fails with
   `TemplateError.MaxDepthExceeded`.
-- **A test's clean-up counts as host I/O.** A test that reaches the network or
-  another host resource only through a value's `close()` or `#[on(abandon)]`
-  method is refused, like one that calls it directly. Mark it `#[real_time]`.
+- **A test is refused for every host operation it can reach.** That now
+  includes one behind a value's `close()` or `#[on(abandon)]` method, a one-way
+  send, or an actor's hooks and `#[every]` handlers. A spawned actor's other
+  handlers count only when something sends to them. Mark such a test
+  `#[real_time]`.
 
 #### Command line and packages
 

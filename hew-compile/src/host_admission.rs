@@ -1116,6 +1116,7 @@ fn collect_linear_abandon_hooks(
 )]
 fn call_graph(
     output: &TypeCheckOutput,
+    generating: bool,
     confined: bool,
     stdlib: &StdlibSources<'_>,
 ) -> HashMap<CallableNode, Vec<CallEdge>> {
@@ -1219,9 +1220,12 @@ fn call_graph(
             });
         }
     }
-    // Once spawned, an actor can receive callbacks through messages,
-    // lifecycle events or supervision. Admission conservatively checks
-    // every callback of that checked actor, including its initializers.
+    // A spawned actor runs its initializers, hooks and timed handlers by
+    // itself. Its other handlers join the graph where a message is sent to
+    // them, except in generators and confined code, which grant the whole
+    // actor at its construction.
+    let spawned_actor_runs =
+        |callback| generating || confined || !output.called_actor_members.contains(&callback);
     for span in output.spawn_argument_slots.keys() {
         let Some((actor, _)) = output
             .expr_types
@@ -1239,6 +1243,7 @@ fn call_graph(
         }
         for (site, callback) in output.defs.declarations() {
             if output.defs.owner(callback) == Some(actor)
+                && spawned_actor_runs(callback)
                 && matches!(
                     site.kind(),
                     DeclarationKind::ActorInit
@@ -1732,7 +1737,7 @@ fn check_profile(
     }
     let generating = !confined && matches!(options.host_admission, HostAdmission::Generate);
     let stdlib = StdlibSources::new(options);
-    let graph = call_graph(output, confined, &stdlib);
+    let graph = call_graph(output, generating, confined, &stdlib);
     let roots = if confined {
         confined_roots(output, &graph, &stdlib)
     } else {
@@ -3640,6 +3645,11 @@ fn main() {
         for source in [
             "import std.net;\nactor Worker { receive fn inspect() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; let _ = w.inspect(); stop(w); }\nfn main() { probe(); }",
             "import std.net;\nactor Worker { receive fn inspect() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; let _ = mailbox(w).inspect(); stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { receive fn inspect() { let _ = net.listen(\":0\"); } }\nfn poke(w: Worker) { let _ = mailbox(w).inspect(); }\n#[test] fn probe() { let w = spawn Worker; poke(w); stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { receive fn inspect() { let _ = net.listen(\":0\"); } }\nactor Boss { let worker: Worker; receive fn go() { let _ = mailbox(worker).inspect(); } }\n#[test] fn probe() { let w = spawn Worker; let b = spawn Boss { worker: w }; let _ = b.go(); stop(b); stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { #[every(5ms)] receive fn poll() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { #[on(start)] fn boot() { let _ = mailbox(self, after: 5ms).poll(); } receive fn poll() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { #[every(5ms)] receive fn poll() { let _ = net.listen(\":0\"); } }\nsupervisor Pool { child worker: Worker; }\n#[test] fn probe() { let pool = spawn Pool; stop(pool); }\nfn main() { probe(); }",
             "import std.net;\nactor Worker { #[on(start)] fn boot() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; stop(w); }\nfn main() { probe(); }",
             "import std.net;\nactor Worker { #[on(stop)] fn shutdown() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; stop(w); }\nfn main() { probe(); }",
             "import std.net;\nactor Worker { init() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; stop(w); }\nfn main() { probe(); }",
@@ -3656,6 +3666,25 @@ fn main() {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_spawned_actor_reaches_only_the_handlers_something_calls() {
+        for source in [
+            "import std.net;\nactor Client { let calls: i64; receive fn fetch() { let _ = net.listen(\":0\"); } receive fn count() -> i64 { calls } }\n#[test] fn probe() { let c = spawn Client { calls: 0 }; let _ = c.count(); stop(c); }\nfn main() { probe(); }",
+            "import std.net;\nactor Client { receive fn fetch() { let _ = net.listen(\":0\"); } }\nsupervisor Pool { child client: Client; }\n#[test] fn probe() { let pool = spawn Pool; stop(pool); }\nfn main() { probe(); }",
+        ] {
+            let selection = selected_test(source, "probe");
+            for admission in [
+                HostAdmission::ProcessEntry,
+                HostAdmission::Tests(vec![selection]),
+            ] {
+                check_source(source, admission).unwrap();
+            }
+        }
+        let source = "import std.os;\nactor Client { receive fn fetch() { let _ = os.env(\"PATH\"); } }\nfn main() { let c = spawn Client; stop(c); }";
+        let failure = check_source(source, HostAdmission::Generate).expect_err(source);
+        assert!(failure.contains("E_GENERATE_HOST_OPERATION"), "{failure}");
     }
 
     #[test]

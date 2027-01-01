@@ -723,6 +723,10 @@ pub struct TypeCheckOutput {
     /// rewrite bridge and never reclassifies the receiver type downstream.
     pub actor_method_dispatch: HashMap<SpanKey, ActorMethodKind>,
     pub actor_delivery_calls: HashMap<SpanKey, crate::actor_delivery::ActorDeliveryCall>,
+    /// Actor handlers and methods that run only when something calls them. An
+    /// actor's other callbacks (hooks, `#[every]` handlers, interceptors) can
+    /// run once it is spawned.
+    pub called_actor_members: HashSet<crate::DefId>,
     /// Checker-owned machine method dispatch decisions keyed by the method call span.
     ///
     /// Populated for every accepted `.step()` / `.state_name()` call on a
@@ -4187,6 +4191,7 @@ pub struct Checker {
     pub(super) try_width_casts: HashMap<SpanKey, (Ty, Ty)>,
     pub(super) actor_method_dispatch: HashMap<SpanKey, ActorMethodKind>,
     pub(super) actor_delivery_calls: HashMap<SpanKey, crate::actor_delivery::ActorDeliveryCall>,
+    pub(super) called_actor_members: HashSet<crate::DefId>,
     /// Machine method dispatch side-table. Mirrors [`TypeCheckOutput::machine_method_dispatch`].
     pub(super) machine_method_dispatch: HashMap<SpanKey, MachineMethodKind>,
     /// Function-tail Ok-coercion sites. Mirrors
@@ -5286,6 +5291,7 @@ impl Checker {
             try_width_casts: HashMap::new(),
             actor_method_dispatch: HashMap::new(),
             actor_delivery_calls: HashMap::new(),
+            called_actor_members: HashSet::new(),
             machine_method_dispatch: HashMap::new(),
             tail_ok_coercions: HashSet::new(),
             yield_ok_coercions: HashSet::new(),

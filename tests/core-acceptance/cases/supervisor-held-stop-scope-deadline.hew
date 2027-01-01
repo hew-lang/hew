@@ -3,24 +3,44 @@
 // `init`, the held stop then applies, and the recovered crash exits 0.
 actor Gate {
     var attempts: i64 = 0;
-    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
-    receive fn count() -> i64 { attempts }
+    receive fn attempt() -> i64 {
+        attempts = attempts + 1;
+        attempts
+    }
+    receive fn count() -> i64 {
+        attempts
+    }
+
+    var opened: bool = false;
+    receive fn open() {
+        opened = true;
+    }
+    receive fn is_open() -> bool {
+        opened
+    }
 }
 
-// The first construction returns at once; the restart's `init` outlasts the
-// scope's deadline.
+// The first construction returns at once; the restart's `init` runs on until
+// the scope's deadline has passed.
 actor Worker {
     init(gate: Gate) {
         if gate.attempt().expect("attempt") > 1 {
-            sleep(400ms);
+            while !gate.is_open().expect("gate") {
+                sleep(1ms);
+            }
+            sleep(50ms);
             println("restart init done");
         }
     }
 
-    receive fn fail() { panic("worker failed"); }
+    receive fn fail() {
+        panic("worker failed");
+    }
 
     #[on(stop)]
-    fn finish() { println("worker: stop hook"); }
+    fn finish() {
+        println("worker: stop hook");
+    }
 }
 
 supervisor App(gate: Gate) {
@@ -33,7 +53,9 @@ fn main() {
     let gate = spawn Gate;
     let app = spawn App { gate: gate };
     let _ = app.worker.fail();
-    while gate.count().expect("count") < 2 { sleep(1ms); }
+    while gate.count().expect("count") < 2 {
+        sleep(1ms);
+    }
     println("stopping during restart init");
     scope within 200ms {
         stop(app);
@@ -44,6 +66,7 @@ fn main() {
             .Deadline { message } => println("deadline"),
             .Fault { message } => println("fault"),
         }
-    }
+    };
     println("after scope");
+    gate.open().expect("gate");
 }

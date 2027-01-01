@@ -3528,16 +3528,44 @@ fn list_or_none(files: &[String]) -> String {
 /// Replace `path` with `contents` through a temporary file beside the file it
 /// names, so a failed write never leaves a truncated source. The file keeps
 /// its permissions, and a symbolic link keeps pointing at the rewritten file.
+///
+/// A file that can't be replaced is written in place: one with other hard
+/// links, one in a directory that takes no new files, or a mount point.
 fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
     let target = std::fs::canonicalize(path)?;
+    // Renaming over a read-only file would succeed, so ask for write access.
+    let metadata = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&target)?
+        .metadata()?;
+    if !has_other_links(&metadata) && replace_through_rename(&target, contents, &metadata).is_ok() {
+        return Ok(());
+    }
+    std::fs::write(&target, contents)
+}
+
+fn replace_through_rename(
+    target: &Path,
+    contents: &str,
+    metadata: &std::fs::Metadata,
+) -> std::io::Result<()> {
     let directory = target.parent().unwrap_or_else(|| Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(directory)?;
     staged.write_all(contents.as_bytes())?;
-    staged
-        .as_file()
-        .set_permissions(std::fs::metadata(&target)?.permissions())?;
-    staged.persist(&target).map_err(|error| error.error)?;
+    staged.as_file().set_permissions(metadata.permissions())?;
+    staged.persist(target).map_err(|error| error.error)?;
     Ok(())
+}
+
+#[cfg(unix)]
+fn has_other_links(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    metadata.nlink() > 1
+}
+
+#[cfg(not(unix))]
+fn has_other_links(_metadata: &std::fs::Metadata) -> bool {
+    false
 }
 
 fn format_for_display(input_name: &str, source: &str) -> Option<String> {
@@ -3907,5 +3935,34 @@ mod hardening_tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(entries.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_file_keeps_hard_links_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.hew");
+        let link = dir.path().join("link.hew");
+        std::fs::write(&file, "old").unwrap();
+        std::fs::hard_link(&file, &link).unwrap();
+
+        super::replace_file(&file, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_file_writes_in_a_directory_that_takes_no_new_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.hew");
+        std::fs::write(&file, "old").unwrap();
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(dir.path(), mode(0o555)).unwrap();
+        let written = super::replace_file(&file, "new");
+        std::fs::set_permissions(dir.path(), mode(0o755)).unwrap();
+
+        written.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
     }
 }

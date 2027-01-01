@@ -12,9 +12,13 @@ still redirects this way.
 than 1 GiB of memory, 100 iterations or 16 lanes. Lower the cost before
 upgrading if a program uses more, and hash those passwords again.
 
-**An empty input is no longer a valid gzip stream.** Decompressing zero bytes
-as `Format.Gzip` returns `CompressError.CorruptInput`; it returned empty bytes
-before. Check for empty input first where it is expected.
+**A test is refused for every host operation it can reach.** That now includes
+one behind a value's `close()` or `#[on(abandon)]` method, a one-way send, or
+an actor's hooks and `#[every]` handlers. A spawned actor's other handlers
+count only when something sends to them. Operators and `Clone`, `Display`,
+`From`, `Eq`, `Ord` and `Hash` methods count for every type whose values the
+test handles, whether or not it runs them, and so do the functions stored in
+fields that such a method calls. Mark such a test `#[real_time]`.
 
 **`std.text.template` nests blocks at most 64 deep.** A template with more
 nested `{{if}}` and `{{range}}` blocks fails with

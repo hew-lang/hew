@@ -1912,8 +1912,9 @@ change to the model that every match must see.
 value. Its initializer may contain scalar, record, enum, tuple, fixed array,
 vector and map literals with constant leaves, including constant references,
 record updates, vector spreads, fixed array repeats and compile-time inputs
-(§12.8). Integer arithmetic follows the declared integer type's range and
-overflow rules. Ordinary function calls are not evaluated at compile time.
+(§12.8). Each operation has the type, range and overflow rules that it has in
+a running program, and a constant is refused where the program would trap.
+Ordinary function calls are not evaluated at compile time.
 Constant references are independent of declaration order; cyclic initializers are rejected.
 Each use materializes an independent value; consuming or mutating one use
 does not change the declaration or another use.
@@ -10361,9 +10362,10 @@ stack and leaves the worker free; the turn resumes on that worker once its
 wait is woken or cancelled, and a spent poll budget parks the same way.
 Generator bodies, and code that a runtime callback or a runtime-run release
 reaches, keep coroutine suspension so that a selection can still abandon
-them. WebAssembly keeps coroutine suspension throughout. The observable
-behaviour, including cancellation (§4.5), deadlines and the program-end
-reports, is the same either way.
+them. So does code that a generator's tasks reach, because only a coroutine can
+move to another actor while it waits. WebAssembly keeps coroutine suspension
+throughout. The observable behaviour, including cancellation (§4.5), deadlines
+and the program-end reports, is the same either way.
 Message traffic between other actors never starves a runnable actor: the
 actor a turn has just woken runs next on that worker, every other runnable
 actor waits in arrival order, and actors woken from outside the worker pool

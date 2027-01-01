@@ -1,3 +1,5 @@
+import std.stream;
+
 actor Probe {
     var began: i64 = 0;
     receive fn begin() {
@@ -8,12 +10,16 @@ actor Probe {
     }
 }
 
+// A call holds its slot until `gate` closes, which happens only when `main`
+// ends and drops the sending side: a `main` that waited for a slot would
+// never end.
 actor Slow {
     mailbox 1;
     let probe: Probe;
+    var gate: Stream<i64>;
     receive fn work() {
         let _ = probe.begin();
-        sleep(1s);
+        let _ = gate.recv();
     }
 }
 
@@ -41,11 +47,12 @@ actor Stopper {
 }
 
 fn main() {
-    let started = instant.now();
+    let (_direct_open, direct_gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (_relayed_open, relayed_gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
     let probe = spawn Probe;
-    let direct = spawn Slow { probe: probe };
+    let direct = spawn Slow { probe: probe, gate: direct_gate };
     let relay_probe = spawn Probe;
-    let relayed = spawn Slow { probe: relay_probe };
+    let relayed = spawn Slow { probe: relay_probe, gate: relayed_gate };
     var sent = 0;
     // Wait until the first call is running, so its slot is free again and
     // only the next call fits: the split below does not depend on when
@@ -57,8 +64,7 @@ fn main() {
         sleep(1ms);
     }
     defer {
-        let before_a_slot = instant.now().duration_since(started).millis() < 500;
-        println(f"main sent {sent}, ended before a slot freed: {before_a_slot}");
+        println(f"main sent {sent}");
     }
     let relay = spawn Relay { slow: relayed };
     let stopper = spawn Stopper;

@@ -7,6 +7,6 @@ timeout_seconds = 20
 engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
-stdout = "main sent 2, ended before a slot freed: true\nrelay delivered 3\n"
+stdout = "main sent 2\nrelay delivered 3\n"
 exit = 0
 reports = ""

@@ -136,7 +136,7 @@ pub(super) fn arrived(header: &Value, body: &[u8]) {
     let request = Box::new(HewHttpRequest {
         inner: Some(Inner {
             id: host::id(header),
-            head: Head {
+            head: Head::Text {
                 method: host::text(header, "method"),
                 target: host::text(header, "target"),
                 headers: host::headers(header),

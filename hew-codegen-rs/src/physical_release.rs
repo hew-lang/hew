@@ -463,8 +463,13 @@ fn leave_or_drain<'ctx>(
 /// returns, so they may be left to the traversal that runs the close.
 ///
 /// Empty unless one of them can release a chain without a bound: any other
-/// close releases in place, as a `close` that makes another value to close for
-/// ever has to run out of stack.
+/// close releases in place. A `close` that ends by making another value of its
+/// own chaining type for ever never returns. No depth tells it from a chain.
+///
+/// A type that can chain pays for its continuation frame, about a microsecond
+/// each value, also without a chain. If a program shows that, compile the close
+/// in place as well, release through that down to a fixed number of nested
+/// closes, and drive this traversal to completion only below it.
 pub(super) fn last_releases(
     module: &PhysicalModule,
     function: &PhysicalFunction,

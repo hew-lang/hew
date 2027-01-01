@@ -827,7 +827,7 @@ impl Checker {
     }
 
     pub(super) fn published_cleanup_effects(&self, graph: &EffectGraph) -> Vec<CleanupEffect> {
-        let mut effects = graph.releases.clone();
+        let mut effects: Vec<_> = graph.releases.iter().cloned().collect();
         for (owner, values) in &graph.once_releases {
             for value in values {
                 effects.push(CleanupEffect {

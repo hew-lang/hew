@@ -8,7 +8,6 @@ fn two_node_remote_ask_reply_records_remote_attribution() {
     let _guard = crate::runtime_test_guard();
     let _trace_guard = crate::tracing::tracing_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
     register_test_u32_codec(test_dispatch(), 1, c"tests.Counter.handle");
 
     let (node1, _node1_port, node2, node2_port) = start_authorized_tcp_pair(303, 304);
@@ -85,7 +84,6 @@ fn two_node_remote_ask_reply_records_remote_attribution() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 #[test]
@@ -107,7 +105,6 @@ fn check_peer_route_slot(start: fn(u16, u16) -> (TestNode, u16, TestNode, u16)) 
     const ID_B: u16 = 332;
 
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
 
     let (node1, _node1_port, node2, node2_port) = start(ID_A, ID_B);
 
@@ -141,7 +138,6 @@ fn check_peer_route_slot(start: fn(u16, u16) -> (TestNode, u16, TestNode, u16)) 
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// Fail-closed: when the two in-process nodes do NOT mutually pin each
@@ -156,7 +152,6 @@ fn two_node_remote_send_quic_mesh_rejects_unknown_peer() {
     use crate::quic_mesh::MeshTls;
 
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
 
     // Build asymmetric TLS: node A pins no peer SPKIs, node B pins no
     // peer SPKIs. Either side rejects the other → fail-closed.
@@ -201,7 +196,6 @@ fn two_node_remote_send_quic_mesh_rejects_unknown_peer() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 #[cfg(feature = "quic")]
@@ -209,7 +203,6 @@ fn two_node_remote_send_quic_mesh_rejects_unknown_peer() {
 fn two_node_remote_void_ask_returns_sentinel() {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
 
     // Cross-bound SPKI→NodeId credentials → Strict authorized connection
     // (inbound ask authority requires an authenticated peer, D9/D12).
@@ -260,7 +253,6 @@ fn two_node_remote_void_ask_returns_sentinel() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 #[cfg(feature = "quic")]
@@ -283,7 +275,6 @@ fn remote_ask_reaches_an_actor_spawned_under_another_route() {
 fn remote_ask_reply_from_an_actor_on_route(spawn_route: u16) {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
     // Remote ask requires a registered codec for the payload msg_type.
     register_test_u32_codec(test_dispatch(), 1, c"tests.Counter.handle");
 
@@ -348,7 +339,6 @@ fn remote_ask_reply_from_an_actor_on_route(spawn_route: u16) {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 #[cfg(feature = "quic")]
@@ -359,7 +349,6 @@ fn two_node_remote_call_wakes_on_wire_reply() {
     // call's waker and the decoded reply is taken exactly once.
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
     register_test_u32_codec(test_dispatch(), 1, c"tests.Counter.handle");
 
     // Cross-bound SPKI→NodeId credentials → Strict authorized connection.
@@ -422,7 +411,6 @@ fn two_node_remote_call_wakes_on_wire_reply() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 #[cfg(feature = "quic")]
@@ -430,7 +418,6 @@ fn two_node_remote_call_wakes_on_wire_reply() {
 fn two_node_inbound_orphaned_ask_reports_orphaned() {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
 
     // Cross-bound SPKI→NodeId credentials → Strict authorized connection.
     let (node1, _node1_port, node2, node2_port) = start_authorized_quic_mesh_pair(315, 316);
@@ -485,7 +472,6 @@ fn two_node_inbound_orphaned_ask_reports_orphaned() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 #[cfg(feature = "quic")]
@@ -493,7 +479,6 @@ fn two_node_inbound_orphaned_ask_reports_orphaned() {
 fn two_node_inbound_actor_stopped_reports_actor_stopped() {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
 
     // Cross-bound SPKI→NodeId credentials → Strict authorized connection.
     let (node1, _node1_port, node2, node2_port) = start_authorized_quic_mesh_pair(317, 318);
@@ -552,7 +537,6 @@ fn two_node_inbound_actor_stopped_reports_actor_stopped() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// An unsupervised actor is freed once it stops. A remote ask after its
@@ -563,7 +547,6 @@ fn two_node_inbound_actor_stopped_reports_actor_stopped() {
 fn two_node_inbound_ask_after_reclamation_reports_dead() {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
     let (node1, _node1_port, node2, node2_port) = start_authorized_quic_mesh_pair(323, 324);
     _real_sched = init_real_scheduler();
 
@@ -629,7 +612,6 @@ fn two_node_inbound_ask_after_reclamation_reports_dead() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// A remote ask targeting an actor id that was never spawned at all (a
@@ -641,7 +623,6 @@ fn two_node_inbound_ask_after_reclamation_reports_dead() {
 fn two_node_inbound_ask_to_never_spawned_actor_reports_dead() {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
     let (node1, _node1_port, node2, node2_port) = start_authorized_quic_mesh_pair(321, 322);
     _real_sched = init_real_scheduler();
     crate::pid::hew_pid_set_local_node(322);
@@ -707,7 +688,6 @@ fn two_node_inbound_ask_to_never_spawned_actor_reports_dead() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// A remote ask targeting an actor that is genuinely dead — fully freed on
@@ -720,7 +700,6 @@ fn two_node_inbound_ask_to_never_spawned_actor_reports_dead() {
 fn two_node_inbound_dead_actor_ask_reports_dead_not_decode_failure() {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
 
     // Cross-bound SPKI→NodeId credentials → Strict authorized connection.
     let (node1, _node1_port, node2, node2_port) = start_authorized_quic_mesh_pair(319, 320);
@@ -791,7 +770,6 @@ fn two_node_inbound_dead_actor_ask_reports_dead_not_decode_failure() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 #[cfg(feature = "quic")]
@@ -799,7 +777,6 @@ fn two_node_inbound_dead_actor_ask_reports_dead_not_decode_failure() {
 fn two_node_inbound_mailbox_full_reports_mailbox_full() {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
 
     // Cross-bound SPKI→NodeId credentials → Strict authorized connection.
     let (node1, _node1_port, node2, node2_port) = start_authorized_quic_mesh_pair(326, 327);
@@ -904,7 +881,6 @@ fn two_node_inbound_mailbox_full_reports_mailbox_full() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 #[cfg(feature = "quic")]
@@ -912,7 +888,6 @@ fn two_node_inbound_mailbox_full_reports_mailbox_full() {
 fn two_node_remote_nonvoid_empty_reply_returns_null() {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
 
     // Cross-bound SPKI→NodeId credentials → Strict authorized connection.
     let (node1, _node1_port, node2, node2_port) = start_authorized_quic_mesh_pair(317, 318);
@@ -965,7 +940,6 @@ fn two_node_remote_nonvoid_empty_reply_returns_null() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 #[test]
@@ -973,7 +947,6 @@ fn two_node_remote_ask_timeout_reports_timeout() {
     let _guard = crate::runtime_test_guard();
     let _clock = SimulatedNodeClock::for_process_wheel();
     let _real_sched;
-    crate::registry::hew_registry_clear();
 
     // Authenticated pair: a genuine timeout requires the ask to
     // be sent to an authorized peer and left unanswered — an unverified target
@@ -1020,7 +993,6 @@ fn two_node_remote_ask_timeout_reports_timeout() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// V2 distributed admission rejects a pair with local identities but no
@@ -1029,7 +1001,6 @@ fn two_node_remote_ask_timeout_reports_timeout() {
 #[test]
 fn unconfigured_peer_pair_rejected_during_connection_admission() {
     let _guard = crate::runtime_test_guard();
-    crate::registry::hew_registry_clear();
 
     // Each TestNode has a real local identity, but neither snapshot binds the
     // other peer's signer to its claimed route slot.
@@ -1078,7 +1049,6 @@ fn unconfigured_peer_pair_rejected_during_connection_admission() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// Return only after the call registered its waker and its first poll found
@@ -1158,7 +1128,6 @@ fn node_stop_wins_over_a_peer_answer_to_a_pending_ask() {
     use crate::hew_node::inbound::NODE_STOP_AFTER_LEAVE_HOOK;
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
 
     let (node1, _node1_port, node2, node2_port) = start_authorized_tcp_pair(315, 316);
 
@@ -1246,7 +1215,6 @@ fn node_stop_wins_over_a_peer_answer_to_a_pending_ask() {
         assert_eq!(crate::actor::hew_actor_free(occupied_actor), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// Parks [`held_echo_dispatch`] before it answers.
@@ -1275,7 +1243,6 @@ fn node_stop_drain_delivers_a_pending_ask_answer() {
     use crate::hew_node::inbound::NODE_STOP_INBOUND_DRAIN_HOOK;
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
 
     let (node1, _node1_port, node2, node2_port) = start_authorized_tcp_pair(336, 337);
 
@@ -1332,14 +1299,12 @@ fn node_stop_drain_delivers_a_pending_ask_answer() {
         assert_eq!(crate::actor::hew_actor_free(held_actor), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 #[test]
 fn connection_drop_wakes_pending_remote_ask() {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
 
     // Authenticated pair: the pending ask must register against
     // the outbound connection, which requires an authorized target.
@@ -1412,7 +1377,6 @@ fn connection_drop_wakes_pending_remote_ask() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
 }
 
 /// A SWIM-declared-DEAD peer (socket still nominally open)
@@ -1430,7 +1394,6 @@ fn connection_drop_wakes_pending_remote_ask() {
 fn swim_dead_wakes_pending_remote_ask_with_partition() {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
-    crate::registry::hew_registry_clear();
 
     // Authenticated pair: the pending ask must reach the reply
     // table so the SWIM-DEAD fan-out can resolve it with Partition; that only
@@ -1600,7 +1563,6 @@ fn swim_dead_wakes_pending_remote_ask_with_partition() {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
-    crate::registry::hew_registry_clear();
     assert!(
         exports.upgrade().is_none(),
         "the unanswered ask retained the receiving node's grant after shutdown"

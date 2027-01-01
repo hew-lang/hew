@@ -43,9 +43,6 @@ compatibility shims over one default runtime:
 - Actor id allocation: `hew-runtime/src/actor.rs:371` owns
   `NEXT_ACTOR_SERIAL`, which must move with the live-actor registry so
   explicit-handle APIs can treat actor ids as runtime-local.
-- Name registry: `hew-runtime/src/registry.rs:68` owns `REGISTRY`; the native
-  cleanup path clears it through `hew_registry_clear()` at
-  `hew-runtime/src/scheduler.rs:479-480`.
 - Shutdown globals:
   `hew-runtime/src/shutdown.rs:40-62` owns `SHUTDOWN_PHASE` and
   `TOP_LEVEL_SUPERVISORS`.
@@ -215,7 +212,6 @@ existing symbol name:
 
 - `hew_actor_spawn` -> `hew_actor_spawn_with_runtime`
 - `hew_actor_send_by_id` -> `hew_actor_send_by_id_with_runtime`
-- `hew_registry_register` -> `hew_registry_register_with_runtime`
 - `hew_timer_wheel_schedule` -> `hew_timer_wheel_schedule_with_runtime`
 
 Rules:

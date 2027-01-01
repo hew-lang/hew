@@ -1269,8 +1269,6 @@ pub extern "C" fn hew_runtime_cleanup() {
 
     crate::lifetime::local_handles::assert_current_supervisors_empty();
 
-    crate::registry::hew_registry_clear();
-
     // Cleanup itself can print, including from a live session's last close.
     // An embedding host may exit immediately after releasing the runtime.
     // Once all producers have stopped, wait for the independent output thread.
@@ -1759,7 +1757,7 @@ const WORKER_STACK_BYTES: usize = crate::stack_limit::HEW_STACK_BYTES;
 ///
 /// `rt` is the [`RuntimeInner`] that owns this worker. The worker `enter()`s it
 /// for the loop's entire lifetime so every in-dispatch `rt_current()` read
-/// (the live-actor registry, name registry, shutdown phase, timers, node slot)
+/// (the live-actor registry, shutdown phase, timers, node slot)
 /// resolves through the per-thread [`crate::runtime::CURRENT_RUNTIME`] slot
 /// rather than the default-slot fallback. In single-runtime the entered runtime
 /// equals the default, so behaviour is preserved; the value is the TLS path
@@ -8753,27 +8751,13 @@ mod tests {
         unsafe { mailbox::hew_mailbox_free(mailbox) };
     }
 
-    thread_local! {
-        /// Passes the test's driver-owned channel into the C-ABI dispatch fn
-        /// (which cannot take extra args) so the handler can open the swap with
-        /// the exact channel the test created and later verifies is torn down.
-        static CATCH_UNWIND_SWAP_DRIVER: std::cell::Cell<*mut c_void> =
-            const { std::cell::Cell::new(std::ptr::null_mut()) };
+    static PANIC_STATE_DROPS: AtomicU64 = AtomicU64::new(0);
+
+    unsafe extern "C" fn count_panic_state_drop(_state: *mut c_void) {
+        PANIC_STATE_DROPS.fetch_add(1, Ordering::SeqCst);
     }
 
-    static CATCH_UNWIND_STATE_DROP_COUNT: AtomicU64 = AtomicU64::new(0);
-
-    unsafe extern "C" fn catch_unwind_state_drop(_state: *mut c_void) {
-        CATCH_UNWIND_STATE_DROP_COUNT.fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// A dispatch handler that models a child suspending-closure call which
-    /// Rust-unwinds (panics) WHILE its scoped reply-channel swap is still open —
-    /// exactly the bypass the `catch_unwind` `Err` edge must clean up. It
-    /// installs the driver channel as a scoped swap (as the
-    /// `SuspendingCallClosure` driver does) and then panics BEFORE the codegen
-    /// swap-pop runs, so the swap is left open across the unwind.
-    unsafe extern "C-unwind" fn swap_open_then_panic_dispatch(
+    unsafe extern "C-unwind" fn panic_dispatch(
         _ctx: *mut crate::execution_context::HewExecutionContext,
         _state: *mut std::ffi::c_void,
         _msg_type: i32,
@@ -8781,85 +8765,38 @@ mod tests {
         _size: usize,
         _borrow_mode: i32,
     ) -> *mut c_void {
-        let driver = CATCH_UNWIND_SWAP_DRIVER.with(std::cell::Cell::get);
-        crate::execution_context::hew_context_reply_channel_swap_push(driver);
-        panic!("suspending-closure child Rust-unwound with the reply-channel swap open");
+        panic!("the handler panics");
     }
 
-    /// A Rust unwind caught by the dispatcher's
-    /// `catch_unwind` (`dispatch_result == Err`) that crossed a child
-    /// suspending-closure ramp while the scoped reply-channel swap was still
-    /// OPEN must be cleaned up on the `Err` teardown edge. Drives the FULL
-    /// production dispatch loop
-    /// (`activate_actor` → lock acquire → `catch_unwind(dispatch)` → `Err` →
-    /// swap unwind → teardown) with a real ask message carrying the OUTER reply
-    /// channel and a handler that opens the swap then panics, and asserts:
-    ///   * the driver-owned channel is torn down exactly once (no leak), and
-    ///   * ONLY the driver — the OUTER ask channel is left intact, so the outer
-    ///     ask still routes to its own channel (not the driver channel), and
-    ///   * with no double-free: the outer channel is still a live, free-once
-    ///     channel and the swap stack is fully drained.
+    /// A handler that panics while it owes a reply gives up its own reference
+    /// to the reply channel, once, and leaves the asker's. The actor crashes
+    /// and keeps its state.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn catch_unwind_err_edge_unwinds_open_swap_and_frees_driver_channel() {
-        // This test measures `active_channel_count()` deltas, so it must hold
-        // the crate-wide serialization guard for its entire body (the
-        // documented convention in `reply_channel::tests`) — a concurrent
-        // test allocating or freeing a reply channel corrupts the deltas.
-        // Acquired outermost, before the scheduler install, matching the
-        // crate's global lock order.
+    fn a_panicking_handler_releases_its_reply_and_keeps_the_state() {
+        // The guard keeps other tests out of the channel count.
         let _rt = crate::runtime_test_guard();
         let _sched = NoWorkerSchedulerForTest::install();
+        PANIC_STATE_DROPS.store(0, Ordering::SeqCst);
 
         let baseline = crate::reply_channel::active_channel_count();
-        assert_eq!(
-            crate::execution_context::reply_channel_swap_stack_depth(),
-            0,
-            "the swap stack starts empty"
-        );
+        let asker = crate::reply_channel::hew_reply_channel_new();
+        assert!(!asker.is_null());
+        // SAFETY: the channel is live; the message carries this reference.
+        unsafe { crate::reply_channel::hew_reply_channel_retain(asker) };
 
-        // OUTER ask channel: the message's reply channel — the real outer
-        // routing lane that must survive the child's unwind. `new` is the
-        // waiter ref; retain the independent sender ref that the mailbox node
-        // carries, matching production ask construction. Crash publication
-        // consumes only that sender ref, leaving the waiter able to observe the
-        // classified null reply and release its own ref below.
-        let outer_ch = crate::reply_channel::hew_reply_channel_new();
-        assert!(!outer_ch.is_null());
-        // SAFETY: outer_ch was just created and is live.
-        unsafe { crate::reply_channel::hew_reply_channel_retain(outer_ch) };
-
-        // DRIVER-owned channel for the child suspending-closure swap: new
-        // (creator ref) + retain (sender ref), exactly as the
-        // `SuspendingCallClosure` driver wires it. The unwind must free BOTH
-        // refs because the child never deposited.
-        let driver_ch = crate::reply_channel::hew_reply_channel_new();
-        assert!(!driver_ch.is_null());
-        // SAFETY: driver_ch was just created and is live.
-        unsafe { crate::reply_channel::hew_reply_channel_retain(driver_ch) };
-        CATCH_UNWIND_SWAP_DRIVER.with(|c| c.set(driver_ch.cast()));
-        CATCH_UNWIND_STATE_DROP_COUNT.store(0, Ordering::SeqCst);
-
-        assert_eq!(
-            crate::reply_channel::active_channel_count(),
-            baseline + 2,
-            "outer + driver channels are live before dispatch"
-        );
-
-        // One ask message carrying the OUTER reply channel.
         // SAFETY: fresh mailbox with a single ask message to drive one dispatch.
         let mailbox = unsafe { mailbox::hew_mailbox_new() };
         assert!(!mailbox.is_null());
         assert_eq!(
-            // SAFETY: mailbox is live; null payload of size 0 with a valid
-            // outer reply channel is a well-formed ask send.
+            // SAFETY: the mailbox is live and the message has no payload.
             unsafe {
                 mailbox::hew_mailbox_send_with_reply(
                     mailbox.cast(),
                     1,
                     ptr::null_mut(),
                     0,
-                    outer_ch.cast(),
+                    asker.cast(),
                 )
             },
             0
@@ -8867,53 +8804,28 @@ mod tests {
 
         let mut state = 73_u64;
         let mut actor = stub_actor();
-        actor.dispatch = Some(swap_open_then_panic_dispatch);
+        actor.dispatch = Some(panic_dispatch);
         actor.mailbox = mailbox.cast();
         actor.state = ptr::from_mut(&mut state).cast();
         actor.state_size = std::mem::size_of::<u64>();
-        actor.state_drop_fn = Some(catch_unwind_state_drop);
+        actor.state_drop_fn = Some(count_panic_state_drop);
         actor
             .actor_state
             .store(HewActorState::Runnable as i32, Ordering::Release);
-        let actor_ptr: *mut HewActor = (&raw const actor).cast_mut();
-
-        // Drive the dispatch: the handler opens the swap then Rust-unwinds; the
-        // dispatcher's `catch_unwind` catches it (`Err`) and the `Err` edge
-        // unwinds the still-open swap and tears the driver channel down BEFORE
-        // the normal reply teardown reads/clears the reply channel.
-        activate_actor(actor_ptr);
-
-        assert!(
-            !actor.state_drop_consumed.load(Ordering::Acquire),
-            "a caught unwind leaves the state with the crashed actor"
-        );
-        assert_eq!(CATCH_UNWIND_STATE_DROP_COUNT.load(Ordering::SeqCst), 0);
+        activate_actor((&raw const actor).cast_mut());
 
         assert_eq!(
-            crate::execution_context::reply_channel_swap_stack_depth(),
-            0,
-            "the catch_unwind Err edge drained every open swap (no leftover frame)"
+            actor.actor_state.load(Ordering::Acquire),
+            HewActorState::Crashed as i32
         );
-        assert_eq!(
-            crate::reply_channel::active_channel_count(),
-            baseline + 1,
-            "the driver channel was torn down exactly once on the catch_unwind Err \
-             edge — and ONLY the driver: the outer ask channel survives, so the \
-             outer ask still routes to its own channel; no leak, no wrong-channel free"
-        );
+        assert!(!actor.state_drop_consumed.load(Ordering::Acquire));
+        assert_eq!(PANIC_STATE_DROPS.load(Ordering::SeqCst), 0);
+        assert_eq!(crate::reply_channel::active_channel_count(), baseline + 1);
 
-        // The OUTER channel is still a live, free-once channel: releasing its
-        // sole ref reclaims it exactly once (no double-free / corruption from
-        // the swap bracket crossing the unwind).
-        // SAFETY: outer_ch is live and holds exactly one ref.
-        unsafe { crate::reply_channel::hew_reply_channel_free(outer_ch) };
-        assert_eq!(
-            crate::reply_channel::active_channel_count(),
-            baseline,
-            "the outer channel was intact and freed exactly once"
-        );
+        // SAFETY: the asker's reference is the last one.
+        unsafe { crate::reply_channel::hew_reply_channel_free(asker) };
+        assert_eq!(crate::reply_channel::active_channel_count(), baseline);
 
-        CATCH_UNWIND_SWAP_DRIVER.with(|c| c.set(std::ptr::null_mut()));
         // SAFETY: single-threaded test; mailbox unused afterwards.
         unsafe { mailbox::hew_mailbox_free(mailbox) };
     }

@@ -2027,8 +2027,11 @@ impl Checker {
     /// raised two hops down still lands on the concrete application the
     /// programmer wrote. Each demand consumes its existing semantic authority.
     pub(in crate::check) fn finalize_generic_requirements(&mut self) {
-        let mut requirements = std::mem::take(&mut self.generic_requirements);
-        let mut sites = std::mem::take(&mut self.generic_fn_instantiation_sites);
+        let mut requirements: GenericDemands = std::mem::take(&mut self.generic_requirements)
+            .into_iter()
+            .map(|(owner, mut requirements)| (owner, requirements.take_rows()))
+            .collect();
+        let mut sites = self.generic_fn_instantiation_sites.take_rows();
         let recording = self.finalization_memo.is_recording().then(|| {
             (
                 requirements

@@ -1160,7 +1160,6 @@ pub(crate) unsafe fn finish_dispatch_failure(
             report_actor_failure(unsafe { &*actor }, *fault)
         }
         DispatchFailure::Unwind(payload) => {
-            crate::execution_context::reply_channel_swap_unwind();
             // SAFETY: this activation caught the unwind under its own context.
             unsafe { retire_unwound_turn(&*actor) };
             let code = payload

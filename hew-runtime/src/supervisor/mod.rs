@@ -572,7 +572,7 @@ pub(crate) fn describe_supervisors(emit: &mut dyn FnMut(String)) {
             roster
                 .retiring_children
                 .iter()
-                .filter(|child| child.is_settled())
+                .filter(|child| child.completion.is_settled())
                 .count(),
         );
         drop(roster);
@@ -613,7 +613,7 @@ pub(crate) struct SupervisorRoster {
     last_identity: u64,
     nested: Vec<NestedRole>,
     /// Children no role holds that have yet to finish.
-    retiring_children: Vec<Arc<crate::actor_native::NativeActorCompletion>>,
+    retiring_children: Vec<RetiringChild>,
     declarations: Vec<declaration::NativeDeclaration>,
     /// Only the initial invocation of a restartable set member may
     /// transfer its evaluated template keys to this actor slot.
@@ -645,6 +645,14 @@ impl Default for SupervisorRoster {
 // destruction first closes external access and drains admitted operations.
 unsafe impl Send for SupervisorRoster {}
 
+/// A child no role holds that has yet to finish: one that has ended, or a
+/// replacement that came too late for its role and is stopping.
+#[derive(Clone)]
+struct RetiringChild {
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    completion: Arc<crate::actor_native::NativeActorCompletion>,
+}
+
 impl SupervisorRoster {
     /// Empty `slot` when it still holds the incarnation `token`.
     fn vacate(&mut self, slot: Slot, token: crate::lifetime::local_handles::HewLocalPidId) {
@@ -663,17 +671,25 @@ impl SupervisorRoster {
         }
     }
 
-    /// Have the supervisor's teardown wait for a child no role holds.
-    fn retire(&mut self, completion: &Arc<crate::actor_native::NativeActorCompletion>) {
+    /// Have the supervisor's teardown see `token`, a child no role holds, to
+    /// its end.
+    fn retire(
+        &mut self,
+        token: crate::lifetime::local_handles::HewLocalPidId,
+        completion: &Arc<crate::actor_native::NativeActorCompletion>,
+    ) {
         self.retiring_children
-            .retain(|pending| !pending.is_finished());
+            .retain(|pending| !pending.completion.is_finished());
         if !completion.is_finished()
             && !self
                 .retiring_children
                 .iter()
-                .any(|pending| Arc::ptr_eq(pending, completion))
+                .any(|pending| Arc::ptr_eq(&pending.completion, completion))
         {
-            self.retiring_children.push(Arc::clone(completion));
+            self.retiring_children.push(RetiringChild {
+                token,
+                completion: Arc::clone(completion),
+            });
         }
     }
 }

@@ -247,6 +247,8 @@ struct Node {
     heir: Option<Heir>,
     /// A stop waiting for the crashes below to be answered.
     held: bool,
+    /// A terminate ended it, or cut the end already under way.
+    terminated: bool,
     roles: Roles,
 }
 
@@ -378,6 +380,7 @@ pub enum Command {
     /// End a replacement nothing waits for any more.
     DiscardActor {
         actor: u64,
+        request: Request,
     },
     Arm {
         node: NodeId,
@@ -440,6 +443,9 @@ pub struct Forest {
     /// supervisor that holds them. One for a role further down waits there for
     /// a supervisor to return.
     waiting: BTreeMap<(NodeId, Vec<RoleIx>), Held>,
+    /// This event may have settled any request in `waiting`, not only those for
+    /// the member it is about and the roles that restarts let go.
+    all_changed: bool,
     next: u64,
     cut: bool,
     commands: Vec<Command>,
@@ -481,6 +487,7 @@ impl Forest {
                         end: None,
                         heir: None,
                         held: false,
+                        terminated: false,
                         roles: Roles::default(),
                     },
                 );
@@ -580,8 +587,12 @@ impl Forest {
     /// What an event can change besides what it says. It is about `member`
     /// alone, if there is one.
     fn follow_up(&mut self, member: Option<(NodeId, RoleIx)>, now: u64) {
+        self.all_changed |= member.is_none();
+        self.recoveries.released.extend(member);
         self.apply_held(now);
         self.drop_spent_requests();
+        self.all_changed = false;
+        self.recoveries.released.clear();
         // An event can take away what was to bring a role back. No parent
         // takes over from the top-level supervisor alone, and once that ends,
         // no role returns.
@@ -697,7 +708,7 @@ impl Forest {
             .role(node, role)
             .is_some_and(|slot| slot.state == State::Vacant && slot.occupant.is_none());
         if ending || !vacant {
-            self.discard(occupant);
+            self.discard(node, occupant);
             return;
         }
         if let Some(state) = self.nodes.get_mut(&node) {
@@ -729,11 +740,15 @@ impl Forest {
         }
     }
 
-    /// End a replacement no role waits for.
-    fn discard(&mut self, occupant: Occupant) {
+    /// End a replacement that no role waits for any more. Its `init` has
+    /// returned, so only a terminate or the cut leaves out its stop hook.
+    fn discard(&mut self, node: NodeId, occupant: Occupant) {
+        let request = self.end_of_late_child(node);
         match occupant {
-            Occupant::Actor(actor) => self.commands.push(Command::DiscardActor { actor }),
-            Occupant::Supervisor(node) => self.begin_end(node, End::Asked(Request::Terminate)),
+            Occupant::Actor(actor) => {
+                self.commands.push(Command::DiscardActor { actor, request });
+            }
+            Occupant::Supervisor(below) => self.begin_end(below, End::Asked(request)),
         }
     }
 
@@ -980,7 +995,9 @@ impl Forest {
             Some(End::GaveUp) if request == Request::Terminate => {}
             Some(_) => return,
         }
+        self.all_changed = true;
         state.held = false;
+        state.terminated |= request == Request::Terminate;
         let failed = state.end == Some(End::GaveUp);
         self.commands.push(Command::EndNode {
             node,
@@ -1179,6 +1196,16 @@ impl Forest {
         })
     }
 
+    /// The waiting requests that this event may have settled, in order.
+    /// Thousands can wait, so it looks at all of them only if it must.
+    fn changed_requests(&self) -> impl Iterator<Item = &(NodeId, Vec<RoleIx>)> {
+        let all = self.all_changed.then(|| self.waiting.keys());
+        let some = (!self.all_changed).then(|| self.recoveries.released.iter());
+        let some = some.into_iter().flatten();
+        let some = some.flat_map(|(node, role)| self.requests_at(*node, *role));
+        all.into_iter().flatten().chain(some)
+    }
+
     /// Apply each request whose wait is over.
     fn apply_held(&mut self, now: u64) {
         loop {
@@ -1192,7 +1219,7 @@ impl Forest {
                 continue;
             }
             // One for a role further down goes to a supervisor that is back.
-            let ready = self.waiting.keys().find_map(|(node, path)| {
+            let ready = self.changed_requests().find_map(|(node, path)| {
                 let below = path.get(1..).filter(|below| !below.is_empty())?;
                 let child = self.takes_requests(*node, path[0], below)?;
                 Some((child, (*node, path.clone())))
@@ -1203,7 +1230,7 @@ impl Forest {
                 }
                 continue;
             }
-            let ready = self.waiting.keys().find(|(node, path)| {
+            let ready = self.changed_requests().find(|(node, path)| {
                 let [role] = path[..] else { return false };
                 self.delay_of(*node, role).is_some()
                     || (self
@@ -1224,8 +1251,7 @@ impl Forest {
     /// further up would hand that to its replacement.
     fn drop_spent_requests(&mut self) {
         let spent: Vec<_> = self
-            .waiting
-            .keys()
+            .changed_requests()
             .filter(|(node, path)| self.own_ruling(*node, path[0]) == Ruling::Gone)
             .cloned()
             .collect();

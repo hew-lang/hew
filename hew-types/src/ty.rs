@@ -820,13 +820,13 @@ impl Ty {
 /// A substitution mapping type variables to concrete types.
 ///
 /// Snapshots share immutable mappings. The first inference write after a
-/// snapshot copies only the recent ones, so speculative probes and checker
+/// snapshot copies only the index of the recent ones, so speculative probes and checker
 /// branches remain independent and cost the same in a program of any size.
 #[derive(Debug, Clone, Default)]
 pub struct Substitution {
     settled: Arc<HashMap<TypeVar, Ty>>,
     /// Takes precedence over `settled`.
-    recent: Arc<HashMap<TypeVar, Ty>>,
+    recent: Arc<HashMap<TypeVar, Arc<Ty>>>,
 }
 
 impl Substitution {
@@ -856,17 +856,25 @@ impl Substitution {
         }
         if self.recent.len() >= Self::RECENT {
             if let Some(settled) = Arc::get_mut(&mut self.settled) {
-                settled.extend(Arc::unwrap_or_clone(std::mem::take(&mut self.recent)));
+                let recent = Arc::unwrap_or_clone(std::mem::take(&mut self.recent));
+                settled.extend(
+                    recent
+                        .into_iter()
+                        .map(|(var, ty)| (var, Arc::unwrap_or_clone(ty))),
+                );
             }
         }
-        Arc::make_mut(&mut self.recent).insert(var, resolved);
+        Arc::make_mut(&mut self.recent).insert(var, Arc::new(resolved));
         Ok(())
     }
 
     /// Look up a type variable in the substitution.
     #[must_use]
     pub fn lookup(&self, var: TypeVar) -> Option<&Ty> {
-        self.recent.get(&var).or_else(|| self.settled.get(&var))
+        self.recent
+            .get(&var)
+            .map(AsRef::as_ref)
+            .or_else(|| self.settled.get(&var))
     }
 
     #[must_use]
@@ -878,7 +886,7 @@ impl Substitution {
     #[cfg(test)]
     pub(crate) fn mappings(&self) -> HashMap<TypeVar, Ty> {
         let mut mappings = (*self.settled).clone();
-        mappings.extend((*self.recent).clone());
+        mappings.extend(self.recent.iter().map(|(var, ty)| (*var, (**ty).clone())));
         mappings
     }
 

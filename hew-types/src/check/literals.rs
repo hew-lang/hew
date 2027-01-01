@@ -31,9 +31,17 @@ use solve::{Graph, Relation};
 pub(super) struct LiteralInference {
     pub(super) bindings: rustc_hash::FxHashSet<crate::env::TypeBindingId>,
     reads: std::collections::BTreeMap<SpanKey, Vec<LiteralRead>>,
-    relations: Vec<Relation>,
+    relations: crate::layered::Rows<Relation>,
     pub(super) methods: methods::DeferredMethods,
-    integer_uses: Vec<(Ty, SpanKey)>,
+    integer_uses: crate::layered::Rows<(Ty, SpanKey)>,
+}
+
+impl LiteralInference {
+    /// See [`Checker::fork`].
+    pub(super) fn freeze(&mut self) {
+        self.relations.freeze();
+        self.integer_uses.freeze();
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -487,7 +495,7 @@ impl Checker {
     /// on.
     pub(super) fn report_literal_misfits(&mut self) {
         let mut reported = rustc_hash::FxHashSet::default();
-        for literal in std::mem::take(&mut self.open_literals) {
+        for literal in self.open_literals.take_rows() {
             let ty = self
                 .subst
                 .resolve(&literal.ty)

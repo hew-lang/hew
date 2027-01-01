@@ -1098,7 +1098,6 @@ fn observe_series() -> &'static [(&'static str, &'static str, Collection)] {
         ("swim.dead", "gauge", Collection::Always),
         ("swim.quarantined", "gauge", Collection::Always),
         ("registry.names", "gauge", Collection::Always),
-        ("registry.conflicts_total", "counter", Collection::HotTier),
     ]
 }
 

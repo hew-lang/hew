@@ -1,0 +1,34 @@
+[[case]]
+id = "defer-uses-captures"
+intent = "A deferred action uses captured values when its task or closure returns, faults or is cancelled."
+source = "cases/defer-uses-captures.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = """
+returns
+list inner
+show r
+list: 2 7
+still list 2 r
+index ended
+index handled
+sleeper ended
+sleeper timed out
+nested
+inner one
+outer one
+early true
+1
+early false
+2
+1-closure ended
+9
+1-closure again
+9
+1-closure again
+9
+"""
+exit = 0

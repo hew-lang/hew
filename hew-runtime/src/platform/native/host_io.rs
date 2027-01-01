@@ -241,7 +241,6 @@ pub(crate) fn read_host_observe_u64(name: &str) -> Option<u64> {
         "scheduler.workers" => Some(crate::scheduler::hew_sched_metrics_worker_count()),
         "scheduler.queue_depth" => Some(crate::scheduler::hew_sched_metrics_queue_depth()),
         "scheduler.steals_total" => Some(crate::scheduler::hew_sched_metrics_steals()),
-        "registry.conflicts_total" => Some(crate::registry::metrics_snapshot().1),
         _ => crate::hew_node::observe_metric(name),
     }
 }

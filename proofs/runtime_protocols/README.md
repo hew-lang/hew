@@ -16,11 +16,9 @@ needs no proof tools. No verification code runs in Hew.
 ## Core contracts
 
 Kani compiles the production files, including private timer-wheel state through
-a proof-only child module. It replaces two pieces of production code: the
-timer index with a [stand-in](#timer-index) in the wheel and entry proofs, and
-the recycling caches in `recycle.rs` with direct allocation in the read-slot
-proofs. Semaphore
-conservation is checked with Loom. Supervisor, read-slot, and managed-budget
+a proof-only child module. It replaces one piece of production code: the
+timer index, with a [stand-in](#timer-index) in the wheel and entry proofs. Semaphore
+conservation is checked with Loom. Supervisor and managed-budget
 contracts combine Kani and Loom. A feature with no verified harness, an unreached cover property,
 an unsupported reachable operation, a timeout and a solver failure each fail
 the target.
@@ -29,25 +27,21 @@ the target.
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Retained wakers                          | Each owner holds one retained reference; clone/wake/drop cannot access a logically released target                                                                                                     | Every four-operation sequence over two owned slots, including creator release; an independent callback monitor supplies the reference-count contract                                                                                                                                           |
 | Cancellation publication                 | Zero normalizes to a nonzero reason; the first published reason survives; only one requester gains publication authority                                                                               | Every signed 32-bit token state, every existing signed 32-bit reason, two arbitrary signed 32-bit requests                                                                                                                                                                                     |
-| Await settlement                         | A pending await selects one terminal outcome and its cleanup/wake policy; later requests preserve it                                                                                                   | Every signed 32-bit await state, every signed 32-bit cancellation input, completion choice, and wake flag                                                                                                                                                                                      |
 | Timer registration and payload ownership | Registration preserves deadlines and bucket placement; consumes unique generations until exhaustion; removal respects generation and sibling links; removal and collection cannot both claim a payload | Production registration: two operations from an empty wheel, arbitrary 64-bit generation/cursor/clock/deadline/duration and absolute/relative choice. List removal: three nodes, every removal position and wrong generation. Handoff: one node, every 64-bit deadline/tick/nonzero generation |
 
 | Contract                       | Checked property                                                                                                                                                                                                                                                                                                                                                                                     | Quantification and bounds                                                                                                                                                                                                                                                                                                                                                                                  |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Semaphore permits              | Release, timeout, abandonment, and take conserve permits; abandoning a reserved permit hands it to a successor; operations retain backing after the original handle is freed; teardown detaches deadlines and releases wakers                                                                                                                                                                        | Two queued operations, one release, one optional timer, three workers, two preemptions; take/abandon and timed/untimed cases. Completed results are taken only after observing a terminal status                                                                                                                                                                                                           |
-| Read-slot lifecycle            | A retained registration survives creator teardown; terminal status cannot be replaced; competing producers and cancellation have one wake authority, including through the real shared await registration                                                                                                                                                                                            | Kani: both cancellation/deposit orders, every signed 32-bit cancellation reason and deposited status, two references. Loom: two depositors and cancellation, two preemptions; both standalone and shared-await attachment                                                                                                                                                                                  |
 | Supervisor reclamation gate    | Closure refuses new pins; live pins prevent a drained result; close and destructor admission have one winner; teardown handoff rollback does not reopen access                                                                                                                                                                                                                                       | Kani: every native-word admission state and every nonzero pin release count, including closure and final-pin notification. Loom: two pin workers and two closers, two preemptions, exact-once claim and rollback. Uses the production gate that `SupervisorControl` delegates to                                                                                                                           |
 | Managed-heap transactions      | Aliases charge once per account; refused admission leaves the account unchanged; acquisition and allocation/growth guard drops refund abandoned work; outstanding reservations count against quota                                                                                                                                                                                                   | Kani: every 64-bit live/reserved/request/optional limit. Loom: two concurrent alias acquisitions at sizes/limits (0,0), (8,8), (9,8), (MAX,MAX), (MAX,MAX−1); concurrent reservation/growth rollback at an 8-byte live / 16-byte capped account, two preemptions                                                                                                                                           |
 | Root/host frame ownership      | Readiness authorizes resume; completed owners are destroyed and cleared before result observation; later polls access no retired frame; invalid boundary states reject                                                                                                                                                                                                                               | Every public outcome, frame-presence/completion/readiness combination and signed 32-bit result; two consecutive polls with real modeled allocation/deallocation. Generated frame operations supply explicit boundary contracts                                                                                                                                                                             |
 | General heap realloc ownership | Allocation, reallocation and release ask the allocator for exactly each valid layout; an invalid one is refused without a request, and an unpaired free or an allocator without memory aborts; realloc preserves the prefix and transfers the exact owner; invalid growth leaves the old owner intact; shrink-to-empty frees; grow-from-null allocates; free/realloc use the original size/alignment | Kani: every native-word size/alignment a C ABI allocation, reallocation (old and new) or release is given, a null or a held block, and an allocator with or without memory; actual C ABI lifecycle with an eight-byte original block, every new size 0–16 and MAX, at alignments 1, 2, 4, and 8. An allocator monitor forces relocation, checks exact layout pairing, preserves bytes, and records release |
 
-The production kernels are `waker_target.rs`, `cancel_state.rs`,
-`await_state.rs` and `timer_entry.rs`. Kani checks the registration entry points
+The production kernels are `waker_target.rs`, `cancel_state.rs` and `timer_entry.rs`. Kani checks the registration entry points
 of `timer_wheel.rs`; Loom runs the whole wheel. The managed ledger moved intact
 from `owned_value_budget.rs` to `owned_value_budget/account.rs`; actor/context adapters retain the original
 public API. `SupervisorControl` uses `lifetime/pin_state.rs` for the original
-admission/closure atomics. Read slots use the original `BytesTriple` type,
-shared through `bytes_value.rs`. None of these is a copy kept for the verifier.
+admission/closure atomics. None of these is a copy kept for the verifier.
 
 The module extractions introduce no extra runtime locks, atomics, or
 allocations.
@@ -123,8 +117,8 @@ therefore remains open. No runtime instrumentation is added.
 
 ## Concurrent models
 
-The four new lifecycle models above supplement these three compositions.
-Loom executes the actual cancellation-tree, observer, await, sleep, readiness
+The lifecycle models above supplement these compositions.
+Loom executes the actual cancellation-tree, observer, sleep, readiness
 gate, and **complete production timer wheel**, including its bucket delegation,
 locks and callback pipeline. `runtime_sync` selects standard types in Hew and
 Loom mutex/publication atomics in the host. Standard `Arc`, `Weak`, and
@@ -135,8 +129,7 @@ Loom mutex/publication atomics in the host. Standard `Arc`, `Weak`, and
 | Hierarchical cancellation delivery          | Racing subscription/requesters cannot lose cancellation; detach releases its target; observers retain the parent chain after creator release; notification during a poll survives for another poll | Two tokens, three workers, two preemptions; attached and early-detached prefixes                                                                          |
 | Cancellation inherited by a new child       | A child made while an ancestor is cancelled finds the request or is found by its sweep; a lost race on the parent never masks the ancestor's reason; detach releases the target                    | Three tokens, three workers, two preemptions                                                                                                              |
 | Cancellation of a moved token               | A token that moves to a new parent while both parents are cancelled hears the new one, also through its descendants, and drops the former one's reason; detach releases the target                 | Four tokens, three workers, two preemptions                                                                                                               |
-| Completion/cancellation/timeout arbitration | One terminal authority for cleanup/wake; cleanup sees published status; reentrant completion loses; settled awaits detach timers, including cancellation without wake                              | One registration/token/timer, three workers, two preemptions; pending, precompleted, cancelled-without-wake prefixes                                      |
-| Deadline sleep teardown                     | Inherited deadline rounds to a future tick; drop racing firing releases the target once; drop after collection cannot notify cancelled work                                                        | One sleep, two workers, no preemption bound; an additional two-entry batch forces collection before drop before callback; inherited deadline 1,000,001 ns |
+| Deadline sleep teardown                     | Inherited deadline rounds to a future tick; drop racing firing releases the target once; drop after collection cannot notify cancelled work; a freed sleep leaves no timer armed                                                        | One sleep, two workers, no preemption bound; an additional two-entry batch forces collection before drop before callback; inherited deadline 1,000,001 ns |
 
 There is no permutation/time sampling cutoff or checkpoint resumption. These
 checks are exhaustive within the stated scenarios and bounds. The timer's
@@ -210,9 +203,9 @@ so one made under the channel's lock is a deadlock; the one scenario of two
 blocked senders at a closing stream leaves that to the others.
 
 Senders enter by a poll that retains its waker, a poll that lends it, a
-non-blocking call, a read-slot wait or a blocking call. Receivers take a message
+non-blocking call or a blocking call. Receivers take a message
 by either poll, a non-blocking poll, a pop or a blocking call, and wait by either
-poll, a readiness observer, a read slot, a blocking receive or a blocking
+poll, a readiness observer, a blocking receive or a blocking
 readiness wait. A channel ends when its last sink closes, when a sender's crash
 faults it, or when its stream closes.
 
@@ -222,17 +215,16 @@ faults it, or when its stream closes.
 | `least_capacity`                                                                           | A channel of capacity zero has room for one message                                                                                                                              | Each way to send with each way to receive                                                                      |
 | `two_senders`                                                                              | Two senders at a channel with room for one message: it accepts one                                                                                                               | Each way to send but the blocking one                                                                          |
 | `room`, `blocked_sender`                                                                   | A receive tells every poll waiting for room, and the room admits one; a blocking sender at a full channel waits until a receiver makes room                                      | Two polls, retained or lent, with each way to receive; one blocking sender with each                           |
-| `promotion`, `promotion_race`                                                              | Two senders parked on read slots at a full channel are promoted in arrival order, one for each message received, and woken once                                                  | Each way to receive; one thread, then a receiver beside both senders                                           |
 | `delivery`                                                                                 | A message sent as a receiver begins to wait reaches it, and an open channel answers neither an end nor a message that is not there                                               | Each way to send with each way to wait                                                                         |
-| `ended_drain`, `ended_promotion`                                                           | Messages queued when a channel ends are delivered in order and before the end, and no receiver waits for either; a sender parked as the last sink closes is promoted in its turn | Two messages; each way to send, to receive and to wait; the last sink's close, and a fault for queued messages |
+| `ended_drain`                                                           | Messages queued when a channel ends are delivered in order and before the end, and no receiver waits for either | Two messages; each way to send, to receive and to wait; the last sink's close, and a fault for queued messages |
 | `refused_send`                                                                             | A channel that ended accepts nothing and keeps no sender waiting                                                                                                                 | Each way to send after each end, with an empty and a full queue                                                |
 | `closed_reader`                                                                            | The last sink's close, or a fault, notifies every receiver that waits, once, and each then finds the end                                                                         | Each way to wait alone, and every two a channel keeps at once                                                  |
 | `closed_writer`                                                                            | The stream's close, or another sender's fault, notifies every sender that waits, once; their messages are released undelivered, as are those queued at the stream's close        | Every ordered pair of ways to wait for room                                                                    |
-| `detached_sender`, `detached_receiver`, `replaced_receiver`, `cancelled_wait`, `abandoned` | Detaching, replacing, cancelling or abandoning one waiter releases what it held once and leaves the others as they were                                                          | Two waiters; one thread, but for the cancelled wait                                                            |
-| The eight models of one message at a time, [`channels.rs`](src/channels.rs)                | Handoff, backpressure, close, fault, detach, observation, the last of two sinks and a reentrant wake keep one owner for each message                                             | Capacity one, two threads                                                                                      |
+| `replaced_receiver`, `cancelled_wait`, `abandoned` | Replacing, cancelling or abandoning one waiter releases what it held once and leaves the others as they were                                                          | Two waiters; one thread, but for the cancelled wait                                                            |
+| The seven models of one message at a time, [`channels.rs`](src/channels.rs)                | Handoff, backpressure, close, fault, observation, the last of two sinks and a reentrant wake keep one owner for each message                                             | Capacity one, two threads                                                                                      |
 
-The mutation runner requires a counterexample for each site that queues, takes
-or promotes a message, with its order reversed, for each send's capacity check
+The mutation runner requires a counterexample for each site that queues or takes
+a message, with its order reversed, for each send's capacity check
 and each of its checks for an end, for each receive that answers an end over a
 queued message, for an end that forgets queued messages or notifies only the
 first waiter of a kind, and for a send, a close or a fault that leaves one kind
@@ -351,9 +343,8 @@ their lifetime contracts, and wheels must outlive their operations.
 
 The host compiles the runtime's own trap codes (`failure_kinds.rs`), fault
 codes (`fault/codes.rs`) and coroutine status (`coro_state/status.rs`) rather
-than copies. The cancellation and await harnesses take every signed 32-bit
-value as the prior state, and the read-slot harness every `ReadStatus` but
-`Pending`, so a state added to the runtime is explored without an edit here.
+than copies. The cancellation harness takes every signed 32-bit
+value as the prior state, so a state added to the runtime is explored without an edit here.
 Kani ends a path
 that reaches C `abort` without reporting it, so the host resolves the vector
 code's `libc::abort` to `c_abort`, whose process abort fails any harness that
@@ -367,10 +358,7 @@ The general-heap monitor models a successful allocator primitive for blocks
 up to 32 bytes, enforcing the primitive's documented layout/lifetime contract.
 The wrappers under verification are unchanged. `handle_alloc_error` is a
 boundary: the proofs establish when it is called, not what it then does. The
-32-bit WASM conversion is not proved. The read-slot model carries readiness
-signals, with null byte payloads. Trying to drop a real bytes payload in this
-host fails explicitly. Bytes-buffer reclamation and external producer pointer
-validity are outside its claim.
+32-bit WASM conversion is not proved. 
 
 The supervisor proof establishes pin/close/drain authority. The OS wait loop,
 condition-variable timing, actual destructor body, and every caller's adherence
@@ -398,11 +386,11 @@ applicable and its Loom model. For a Loom counterexample, run:
 
 ```sh
 LOOM_LOG=trace cargo run --manifest-path proofs/runtime_protocols/Cargo.toml \
-  --locked --features loom --bin protocols -- await_race
+  --locked --features loom --bin protocols -- sleep_teardown
 ```
 
-Other model names are `cancellation_delivery`, `sleep_teardown`, `semaphore`,
-`supervisor`, `read_slot`, and `managed_budget`.
+Other model names are `cancellation_delivery`, `semaphore`,
+`supervisor`, and `managed_budget`.
 
 The mutation runner (`check_mutations.py`) applies each named implementation
 defect to a temporary copy of the runtime source, runs the harness that

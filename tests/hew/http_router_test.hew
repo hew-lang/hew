@@ -25,7 +25,7 @@ fn test_resolve_refuses_exactly_the_ascii_control_characters() {
         if !"/?#% ".contains(text) {
             for target in ["/" + text, "/a" + text, "/é" + text + "z"] {
                 let expected = if control {
-                    "invalid request path: unescaped whitespace or control character"
+                    "InvalidPath: unescaped whitespace or control character"
                 } else {
                     "ok:" + target[1..target.len()]
                 };
@@ -34,7 +34,7 @@ fn test_resolve_refuses_exactly_the_ascii_control_characters() {
         }
         if code < 128 {
             let expected = if control {
-                "invalid request path: decoded control character"
+                "InvalidPath: decoded control character"
             } else {
                 "ok:é" + text + "z"
             };
@@ -70,7 +70,7 @@ fn test_resolve_query_and_fragment_precedence() {
 
     // Fragments are rejected before whitespace or encoding errors.
     for target in ["/#frag", "/items/42?a=1#frag", "/a b#frag", "/%ZZ#frag", "/a%00b#frag"] {
-        assert(outcome_err(routes, "GET", target) == "invalid request path: expected an absolute path without a fragment");
+        assert(outcome_err(routes, "GET", target) == "InvalidPath: expected an absolute path without a fragment");
     }
 }
 
@@ -102,17 +102,17 @@ fn test_resolve_percent_encoding_and_error_precedence() {
 
     // Literal with encoded slash must not match two segments `/a/b`.
     assert(routes.resolve("GET", "/a%2Fb").expect("encoded slash route").value == "encoded_slash");
-    assert(outcome_err(routes, "GET", "/a/b") == "route not found");
+    assert(outcome_err(routes, "GET", "/a/b") == "NotFound: no route matches");
 
     // Per-segment validation precedence:
     // 1. Segment 1 invalid encoding wins over segment 2 whitespace.
-    assert(outcome_err(routes, "GET", "/%ZZ/a b").starts_with("invalid request path encoding:"));
+    assert(outcome_err(routes, "GET", "/%ZZ/a b").starts_with("InvalidEncoding:"));
     // 2. Segment 1 whitespace wins over segment 2 invalid encoding.
-    assert(outcome_err(routes, "GET", "/a b/%ZZ") == "invalid request path: unescaped whitespace or control character");
+    assert(outcome_err(routes, "GET", "/a b/%ZZ") == "InvalidPath: unescaped whitespace or control character");
     // 3. Within one segment, whitespace check runs before percent decoding.
-    assert(outcome_err(routes, "GET", "/a%ZZ b") == "invalid request path: unescaped whitespace or control character");
+    assert(outcome_err(routes, "GET", "/a%ZZ b") == "InvalidPath: unescaped whitespace or control character");
     // 4. Segment 1 decoded control wins over segment 2 invalid encoding.
-    assert(outcome_err(routes, "GET", "/a%00b/%ZZ") == "invalid request path: decoded control character");
+    assert(outcome_err(routes, "GET", "/a%00b/%ZZ") == "InvalidPath: decoded control character");
 }
 
 #[test]
@@ -131,10 +131,10 @@ fn test_resolve_specificity_and_method_not_allowed_order() {
 
     // MethodNotAllowed reports allowed methods in registration order for the
     // most specific matching path shape.
-    assert(outcome_err(routes, "PUT", "/items/featured") == "method not allowed; expected DELETE, GET");
-    assert(outcome_err(routes, "PUT", "/items/42") == "method not allowed; expected POST, GET");
+    assert(outcome_err(routes, "PUT", "/items/featured") == "MethodNotAllowed: expected DELETE, GET");
+    assert(outcome_err(routes, "PUT", "/items/42") == "MethodNotAllowed: expected POST, GET");
     // Empty segment does not match a parameter.
-    assert(outcome_err(routes, "GET", "/items/") == "route not found");
+    assert(outcome_err(routes, "GET", "/items/") == "NotFound: no route matches");
 }
 
 #[test]
@@ -153,17 +153,17 @@ fn test_resolve_empty_segments_invalid_utf8_and_backtracking() {
     // Empty segments, //, ///, trailing /, ? first, missing leading /.
     assert(routes.resolve("GET", "/").expect("root").value == "root");
     assert(routes.resolve("GET", "//").expect("double").value == "double");
-    assert(outcome_err(routes, "GET", "///") == "route not found");
+    assert(outcome_err(routes, "GET", "///") == "NotFound: no route matches");
     assert(routes.resolve("GET", "/a//b").expect("empty_mid").value == "empty_mid");
     assert(routes.resolve("GET", "/trail/").expect("trail").value == "trail");
-    assert(outcome_err(routes, "GET", "/trail") == "route not found");
+    assert(outcome_err(routes, "GET", "/trail") == "NotFound: no route matches");
     for bad in ["", "items", "?a=1", "?a=1#frag"] {
-        assert(outcome_err(routes, "GET", bad) == "invalid request path: expected an absolute path without a fragment");
+        assert(outcome_err(routes, "GET", bad) == "InvalidPath: expected an absolute path without a fragment");
     }
 
     // Invalid UTF-8 escapes and bad escapes on unmatched paths.
     for bad_enc in ["/%FF", "/items/%C3%28", "/items/%E2%82", "/items/%ED%A0%80", "/no/such/route/%ZZ", "/no/such/route/%FF"] {
-        assert(outcome_err(routes, "GET", bad_enc).starts_with("invalid request path encoding:"));
+        assert(outcome_err(routes, "GET", bad_enc).starts_with("InvalidEncoding:"));
     }
     assert(routes.resolve("GET", "/items/%E2%82%AC").expect("euro").param("id").expect("id") == "€");
     assert(routes.resolve("GET", "/items/日本語?q=1").expect("utf8").param("id").expect("id") == "日本語");
@@ -188,10 +188,10 @@ fn test_resolve_large_route_table() {
     assert(routes.resolve("POST", "/api/v2/orgs/acme/svc-24/42").expect("post match").value == 999);
     match routes.resolve("DELETE", "/api/v2/orgs/acme/svc-24/42") {
         .Ok(_) => assert(false),
-        .Err(error) => assert(f"{error}" == "method not allowed; expected GET, POST"),
+        .Err(error) => assert(f"{error}" == "MethodNotAllowed: expected GET, POST"),
     }
     match routes.resolve("GET", "/api/v2/orgs/acme/svc-99/42") {
         .Ok(_) => assert(false),
-        .Err(error) => assert(f"{error}" == "route not found"),
+        .Err(error) => assert(f"{error}" == "NotFound: no route matches"),
     }
 }

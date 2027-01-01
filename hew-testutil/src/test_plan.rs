@@ -175,6 +175,11 @@ const RULES: &[Rule] = &[
         BACKEND,
         Tests::OwnerExcept(&[TOOLS, COMPILER_STAGES]),
     ),
+    rule(
+        "hew-supervision/",
+        BACKEND,
+        Tests::OwnerExcept(&[TOOLS, COMPILER_STAGES]),
+    ),
     rule("hew-std/fuzz/", &[], Tests::None),
     rule("hew-std/", BACKEND, Tests::Owner),
     rule("hew-lib/", BACKEND, Tests::Filter("rdeps(hew-cli)")),
@@ -500,11 +505,14 @@ impl Plan {
             }
             return;
         }
-        // Changing one integration test file selects that binary alone.
+        // Changing one integration test file selects that binary alone. Nextest
+        // refuses the name of one that the change deleted.
         if let Some((package, binary)) = integration_test(path) {
-            self.filters
-                .insert(format!("binary_id({package}::{binary})").into());
-            return;
+            if repo_root().join(path).exists() {
+                self.filters
+                    .insert(format!("binary_id({package}::{binary})").into());
+                return;
+            }
         }
         // Fixtures and helpers beside a crate's tests serve that crate.
         if let Some((package, _)) = path.split_once("/tests/") {
@@ -772,7 +780,7 @@ mod tests {
     fn a_change_to_proven_code_runs_the_runtime_proofs() {
         for path in [
             // Included by a proof host, and declared by a file that is.
-            "hew-runtime/src/read_slot.rs",
+            "hew-runtime/src/channel_core.rs",
             "hew-runtime/src/vec/bounds.rs",
             "hew-runtime/src/timer_index.rs",
             "hew-cabi/src/mem.rs",
@@ -788,6 +796,12 @@ mod tests {
         ] {
             assert!(!Plan::for_paths([path]).runs_runtime_proofs(), "{path}");
         }
+    }
+
+    #[test]
+    fn a_deleted_test_program_is_not_named() {
+        let plan = Plan::for_paths(["hew-live/tests/no_longer_there.rs"]);
+        assert_eq!(plan.archive(), "(package(hew-live))");
     }
 
     #[test]
@@ -885,7 +899,7 @@ mod tests {
 
     #[test]
     fn a_changed_case_runs_under_wasi() {
-        let ids = core_cases::engine_cases(repo_root(), "wasi");
+        let ids = core_cases::engine_cases(repo_root(), core_cases::WASM_ENGINES);
         assert!(ids.len() > core_cases::WASI_SHARDS);
         let path = |id: &str| format!("tests/core-acceptance/cases/{id}.hew");
         let plan = Plan::for_paths([path(&ids[core_cases::WASI_SHARDS + 7]).as_str()]);

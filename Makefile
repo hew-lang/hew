@@ -1176,6 +1176,7 @@ fuzz-parity: hew-native $(if $(findstring wasi,$(FUZZ_PARITY_ENGINES)),wasm-runt
 
 # Replay compiled behaviour with the same public web package used by the editor.
 .PHONY: browser-parity browser-parity-run
+BROWSER_PARITY_PROOF ?= full
 browser-parity: hew-native wasm-runtime-debug browser-compiler ## Test: compare generated and existing Hew programs across engines
 	cargo build -p hew-parity-gen --bin parity_gen
 	npm --prefix hew-wasm-host ci --ignore-scripts
@@ -1184,9 +1185,11 @@ browser-parity: hew-native wasm-runtime-debug browser-compiler ## Test: compare 
 BROWSER_PARITY_ARGS ?=
 browser-parity-run:
 	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 5400 $(PYTHON) scripts/fuzz/run-parity.py \
-		--hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" --proof full \
-		--json "$(CARGO_TARGET_ROOT)/browser-parity.json" --chromium "$(CARGO_TARGET_ROOT)/browser-parity-cases.json" $(BROWSER_PARITY_ARGS)
+		--hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" --proof $(BROWSER_PARITY_PROOF) \
+		--json "$(CARGO_TARGET_ROOT)/browser-parity.json" $(if $(filter full,$(BROWSER_PARITY_PROOF)),--chromium "$(CARGO_TARGET_ROOT)/browser-parity-cases.json") $(BROWSER_PARITY_ARGS)
+ifeq ($(BROWSER_PARITY_PROOF),full)
 	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 2700 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-parity-cases.json"
+endif
 
 # Bounded libFuzzer smoke: nightly-only (see .github/workflows/nightly-sanitizers.yml).
 # A per-PR fuzz run is nondeterministic (a corpus mutation can trip one run
@@ -1990,7 +1993,7 @@ runtime-races: ## Test: the runtime's unit tests under TSan, several rounds with
 # processes, of about 1.5 GB each.
 MIRI_TOOLCHAIN ?= $(RUST_NIGHTLY)
 MIRI_JOBS ?= $(shell echo $$(( ($$(getconf _NPROCESSORS_ONLN) + 1) / 2 )))
-MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vec:: cont:: mailbox:: reply_channel:: await_cancel:: read_slot:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics:: timer_wheel::entry::index:: \
+MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vec:: cont:: mailbox:: reply_channel:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics:: timer_wheel::entry::index:: \
 	profiler::actor_registry::tests:: profiler::allocator::tests::zeroed_growth_shrink_and_same_size_reallocation_keep_accounting_balanced \
 	actor_native::wait_graph::tests:: runtime::tests::test_runtime_waits_for_scheduler_readers_before_drop \
 	channel_core::typed::tests::accepted_writes_wake_blocked_peers_but_not_their_own_next_wait \

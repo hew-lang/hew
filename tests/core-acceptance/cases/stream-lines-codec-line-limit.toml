@@ -8,5 +8,5 @@ engines = ["threads", "wasi"]
 # Scan lines of a mebibyte byte by byte.
 
 [case.expected]
-stdout = "exactly the limit\n  line of 1048576 bytes\n  line of 4 bytes\nthe limit across chunks\n  line of 1048576 bytes\nover the limit with its newline\n  error frame too large: declared 1048577 bytes exceeds maximum 1048576\nover the limit without a newline\n  error frame too large: declared 1048577 bytes exceeds maximum 1048576\n"
+stdout = "exactly the limit\n  line of 1048576 bytes\n  line of 4 bytes\nthe limit across chunks\n  line of 1048576 bytes\nover the limit with its newline\n  error FrameTooLarge: declared 1048577 bytes exceeds maximum 1048576\nover the limit without a newline\n  error FrameTooLarge: declared 1048577 bytes exceeds maximum 1048576\n"
 exit = 0

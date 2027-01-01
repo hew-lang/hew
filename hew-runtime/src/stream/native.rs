@@ -187,9 +187,9 @@ impl Drop for StreamState {
 
 /// Begin one receive without blocking a scheduler worker.
 ///
-/// Complete an immediately ready generator or untyped pipe receive without
-/// creating a parked operation. Other backings, pending generators and empty
-/// open pipes return pending (0).
+/// Complete an immediately ready generator or pipe receive without creating a
+/// parked operation. Other backings, pending generators and empty open pipes
+/// return pending (0).
 /// Returns 1 with an owned element in `out`, 2 at EOF, or 3 with an owned fault.
 ///
 /// # Safety
@@ -221,6 +221,9 @@ pub unsafe extern "C" fn hew_stream_read_ready_native(
         if source.exhausted() {
             return 2;
         }
+        if source.inner.watch_state().is_some() {
+            return 0;
+        }
         if let Some(generator) = source.inner.generator() {
             // A generator left pending wakes `parent`, which also withdraws
             // the wait its body registered. Without a frame to resume, only
@@ -249,9 +252,18 @@ pub unsafe extern "C" fn hew_stream_read_ready_native(
         let Some(core) = source.channel.as_ref() else {
             return 0;
         };
-        // Typed reads must retain their budget reservation and refund receipt.
         if core.is_typed() {
-            return 0;
+            // Only take the ready path when the caller supplies its own
+            // resumable frame, matching the generator invariant so stackful
+            // callers stay on the parked lifecycle.
+            if parent.is_null() {
+                return 0;
+            }
+            let status = core.try_recv_typed_ready(out, fault_out);
+            if status == 1 {
+                source.received();
+            }
+            return status;
         }
         let (status, item) = core.try_recv_native();
         if status == 1 {
@@ -365,6 +377,33 @@ pub unsafe extern "C" fn hew_stream_read_start_native(
         // SAFETY: the caller lends a live descriptor during header construction.
         unsafe { HewNativeStream::new(waker, state) }
     }
+}
+
+/// Complete an immediately ready typed pipe write without creating a parked
+/// operation. Returns 1 when ownership of `data` moved into the pipe, or 0
+/// (leaving `data` untouched) when the caller must proceed through
+/// [`hew_stream_write_start_native`].
+///
+/// # Safety
+/// `sink` is borrowed live, `layout` is its static element witness, `data`
+/// holds one owned element matching `layout`, and `parent` is null or the live
+/// invocation frame of a resumable caller.
+#[no_mangle]
+pub unsafe extern "C" fn hew_stream_write_ready_native(
+    sink: *mut HewSink,
+    data: *mut c_void,
+    layout: *const HewValueLayout,
+    parent: *const crate::coro_state::HewCoroState,
+) -> i32 {
+    cabi_guard!(sink.is_null() || layout.is_null() || parent.is_null(), 0);
+    // SAFETY: `layout` was verified non-null above.
+    if data.is_null() && unsafe { crate::vec::layout_needs_slot(&*layout) } {
+        return 0;
+    }
+    // SAFETY: the caller supplies the same static witness as a parked write.
+    let layout = unsafe { *move_elem_layout_witness(layout, "ready native stream write") };
+    // SAFETY: sink, data and parent remain live across this immediate attempt.
+    i32::from(unsafe { super::sender::try_write_typed_ready(sink, data, layout, parent) })
 }
 
 /// Begin one write, taking the value before parking on bounded capacity.
@@ -558,6 +597,14 @@ pub(super) unsafe fn start_underlying(
             let budget = WriteBudget::capture(core.is_delivery());
             (Backing::Pipe(core, budget), Some(envelope))
         }
+        #[cfg(target_arch = "wasm32")]
+        None => {
+            // SAFETY: sink is a live exclusive loan.
+            let written =
+                platform::host_io::StreamImmediate::write(unsafe { &mut *sink }, &envelope);
+            (Backing::Immediate(written), Some(envelope))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         None => platform::host_io::missing_stream_pipe_backing("write"),
     };
     Ok({
@@ -2030,6 +2077,414 @@ mod tests {
 
             super::super::hew_sink_close(sink);
             super::super::hew_stream_close(stream);
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "covers null-parent deferral, FIFO ready roundtrip, full, EOF and fault states in one lifecycle"
+    )]
+    fn ready_typed_pipe_read_and_write_roundtrip_eof_fault_and_null_parent() {
+        let (signal, _notifications) = mpsc::channel();
+        let signal = Arc::new(signal);
+        let wake = waker(&signal);
+        let metadata = hew_cabi::managed::HewManagedValueDescriptor {
+            slot_bytes: 8,
+            visit: None,
+        };
+        let layout = HewValueLayout {
+            size: 8,
+            align: 8,
+            ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
+            clone_fn: None,
+            drop_fn: None,
+            release_start: None,
+            code_owner: std::ptr::null(),
+            managed: &raw const metadata,
+        };
+        let mut sink = std::ptr::null_mut();
+        // SAFETY: fresh pipe, frame state, and disjoint element/fault slots.
+        unsafe {
+            let state =
+                crate::coro_state::hew_coro_state_new(&raw const wake, std::ptr::null_mut());
+            let stream = super::super::hew_stream_pipe_native(2, &raw const layout, &raw mut sink);
+
+            // Null parent stays on the parked path for both read and write.
+            let mut v1 = 10_i64;
+            assert_eq!(
+                hew_stream_write_ready_native(
+                    sink,
+                    (&raw mut v1).cast(),
+                    &raw const layout,
+                    std::ptr::null(),
+                ),
+                0
+            );
+
+            // Ready writes succeed up to capacity, then return 0 when full.
+            assert_eq!(
+                hew_stream_write_ready_native(sink, (&raw mut v1).cast(), &raw const layout, state),
+                1
+            );
+            let mut v2 = 20_i64;
+            assert_eq!(
+                hew_stream_write_ready_native(sink, (&raw mut v2).cast(), &raw const layout, state),
+                1
+            );
+            let mut v3 = 30_i64;
+            assert_eq!(
+                hew_stream_write_ready_native(sink, (&raw mut v3).cast(), &raw const layout, state),
+                0
+            );
+
+            // Null parent still defers reads even when items are queued.
+            let mut out = -1_i64;
+            let mut fault = std::ptr::null_mut();
+            assert_eq!(
+                hew_stream_read_ready_native(
+                    stream,
+                    &raw const layout,
+                    (&raw mut out).cast(),
+                    &raw mut fault,
+                    std::ptr::null_mut(),
+                ),
+                0
+            );
+            assert_eq!(out, -1);
+
+            // Ready reads drain FIFO, then return 0 when open and empty.
+            assert_eq!(
+                hew_stream_read_ready_native(
+                    stream,
+                    &raw const layout,
+                    (&raw mut out).cast(),
+                    &raw mut fault,
+                    state,
+                ),
+                1
+            );
+            assert_eq!(out, 10);
+            assert_eq!(
+                hew_stream_read_ready_native(
+                    stream,
+                    &raw const layout,
+                    (&raw mut out).cast(),
+                    &raw mut fault,
+                    state,
+                ),
+                1
+            );
+            assert_eq!(out, 20);
+            assert_eq!(
+                hew_stream_read_ready_native(
+                    stream,
+                    &raw const layout,
+                    (&raw mut out).cast(),
+                    &raw mut fault,
+                    state,
+                ),
+                0
+            );
+
+            // Finishing the sink reports EOF (2) on ready read and rejects ready write (0).
+            (*sink).finish();
+            assert_eq!(
+                hew_stream_write_ready_native(sink, (&raw mut v3).cast(), &raw const layout, state),
+                0
+            );
+            assert_eq!(
+                hew_stream_read_ready_native(
+                    stream,
+                    &raw const layout,
+                    (&raw mut out).cast(),
+                    &raw mut fault,
+                    state,
+                ),
+                2
+            );
+            assert!(fault.is_null());
+            super::super::hew_sink_close(sink);
+            super::super::hew_stream_close(stream);
+
+            // Fault-closed typed pipe reports fault (3) with an owned HewFault.
+            let mut fault_sink = std::ptr::null_mut();
+            let fault_stream =
+                super::super::hew_stream_pipe_native(2, &raw const layout, &raw mut fault_sink);
+            let core = super::super::clone_sink_channel_core(fault_sink).unwrap();
+            core.fault_close(77);
+            let mut fault = std::ptr::null_mut();
+            assert_eq!(
+                hew_stream_read_ready_native(
+                    fault_stream,
+                    &raw const layout,
+                    (&raw mut out).cast(),
+                    &raw mut fault,
+                    state,
+                ),
+                3
+            );
+            assert!(!fault.is_null());
+            crate::fault::hew_fault_drop(fault);
+            super::super::hew_sink_close(fault_sink);
+            super::super::hew_stream_close(fault_stream);
+            crate::coro_state::hew_coro_state_free(state);
+        }
+    }
+
+    #[test]
+    fn ready_typed_pipe_exact_budget_reservation_refund_and_refusal() {
+        let (signal, _notifications) = mpsc::channel();
+        let signal = Arc::new(signal);
+        let wake = waker(&signal);
+        let metadata = hew_cabi::managed::HewManagedValueDescriptor {
+            slot_bytes: 8,
+            visit: None,
+        };
+        let layout = HewValueLayout {
+            size: 8,
+            align: 8,
+            ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
+            clone_fn: None,
+            drop_fn: None,
+            release_start: None,
+            code_owner: std::ptr::null(),
+            managed: &raw const metadata,
+        };
+        let owner = crate::owned_value_budget::ValueOwner::new(Some(24));
+        let mut sink = std::ptr::null_mut();
+        // SAFETY: bounded owner pins the pipe and invocation across ready operations.
+        unsafe {
+            let state =
+                crate::coro_state::hew_coro_state_new(&raw const wake, std::ptr::null_mut());
+            (*state).execution_mut().value_owner = Some(owner.clone());
+            let stream = crate::owned_value_budget::with_value_owner(&Some(owner.clone()), || {
+                super::super::hew_stream_pipe_native(4, &raw const layout, &raw mut sink)
+            });
+            assert_eq!(owner.live_bytes(), 0);
+
+            let mut a = 1_i64;
+            let mut b = 2_i64;
+            let mut c = 3_i64;
+            assert_eq!(
+                hew_stream_write_ready_native(sink, (&raw mut a).cast(), &raw const layout, state),
+                1
+            );
+            assert_eq!(owner.live_bytes(), 8);
+            assert_eq!(
+                hew_stream_write_ready_native(sink, (&raw mut b).cast(), &raw const layout, state),
+                1
+            );
+            assert_eq!(owner.live_bytes(), 16);
+
+            // A write holds its item and the pipe's slot for it at once. The
+            // third exceeds the cap: it returns 0 without a change, and the
+            // parked path reports the refusal.
+            assert_eq!(
+                hew_stream_write_ready_native(sink, (&raw mut c).cast(), &raw const layout, state),
+                0
+            );
+            assert_eq!(owner.live_bytes(), 16);
+
+            // Reading both items refunds the exact backing bytes back to 0.
+            let mut out = 0_i64;
+            let mut fault = std::ptr::null_mut();
+            assert_eq!(
+                hew_stream_read_ready_native(
+                    stream,
+                    &raw const layout,
+                    (&raw mut out).cast(),
+                    &raw mut fault,
+                    state,
+                ),
+                1
+            );
+            assert_eq!(out, 1);
+            assert_eq!(owner.live_bytes(), 8);
+            assert_eq!(
+                hew_stream_read_ready_native(
+                    stream,
+                    &raw const layout,
+                    (&raw mut out).cast(),
+                    &raw mut fault,
+                    state,
+                ),
+                1
+            );
+            assert_eq!(out, 2);
+            assert_eq!(owner.live_bytes(), 0);
+
+            // After refund, another ready write and read succeed cleanly.
+            assert_eq!(
+                hew_stream_write_ready_native(sink, (&raw mut c).cast(), &raw const layout, state),
+                1
+            );
+            assert_eq!(owner.live_bytes(), 8);
+            assert_eq!(
+                hew_stream_read_ready_native(
+                    stream,
+                    &raw const layout,
+                    (&raw mut out).cast(),
+                    &raw mut fault,
+                    state,
+                ),
+                1
+            );
+            assert_eq!(out, 3);
+            assert_eq!(owner.live_bytes(), 0);
+
+            super::super::hew_sink_close(sink);
+            crate::owned_value_budget::with_value_owner(&Some(owner.clone()), || {
+                super::super::hew_stream_close(stream);
+            });
+            assert_eq!(owner.live_bytes(), 0);
+            crate::coro_state::hew_coro_state_free(state);
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises backpressure wrapping into SharedSender, gate contention on cloned sink, and post-drain ready writes"
+    )]
+    fn ready_typed_pipe_shared_sender_works_after_backpressure_and_respects_gate_queue() {
+        let (signal, _notifications) = mpsc::channel();
+        let signal = Arc::new(signal);
+        let wake = waker(&signal);
+        let metadata = hew_cabi::managed::HewManagedValueDescriptor {
+            slot_bytes: 8,
+            visit: None,
+        };
+        let layout = HewValueLayout {
+            size: 8,
+            align: 8,
+            ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
+            clone_fn: None,
+            drop_fn: None,
+            release_start: None,
+            code_owner: std::ptr::null(),
+            managed: &raw const metadata,
+        };
+        let sink_metadata = hew_cabi::managed::HewManagedValueDescriptor {
+            slot_bytes: 8,
+            visit: Some(super::super::sender::hew_managed_visit_sink),
+        };
+        let sink_layout = HewValueLayout {
+            size: size_of::<*mut super::super::HewSink>(),
+            align: align_of::<*mut super::super::HewSink>(),
+            ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
+            clone_fn: None,
+            drop_fn: None,
+            release_start: None,
+            code_owner: std::ptr::null(),
+            managed: &raw const sink_metadata,
+        };
+        let mut sink = std::ptr::null_mut();
+        // SAFETY: fresh pipe, cloned endpoint, and invocation live through cleanup.
+        unsafe {
+            let state =
+                crate::coro_state::hew_coro_state_new(&raw const wake, std::ptr::null_mut());
+            let stream = super::super::hew_stream_pipe_native(1, &raw const layout, &raw mut sink);
+
+            // Fill capacity 1, then hit backpressure via hew_stream_write_start_native
+            // so `sink` becomes wrapped in `SharedSender`.
+            let mut first = 11_i64;
+            assert_eq!(
+                hew_stream_write_ready_native(
+                    sink,
+                    (&raw mut first).cast(),
+                    &raw const layout,
+                    state
+                ),
+                1
+            );
+            let mut blocked = 22_i64;
+            let mut status = 0_i32;
+            let op = hew_stream_write_start_native(
+                sink,
+                &raw const wake,
+                (&raw mut blocked).cast(),
+                &raw const layout,
+                state,
+                true,
+                &raw const sink_layout,
+                &raw mut status,
+            );
+            assert!(!op.is_null());
+            assert_eq!(status, 0);
+            assert_eq!(hew_stream_write_poll_native(op), 0);
+            // While `op` holds the WriteGate busy, a ready write on a cloned sink must defer.
+            let clone_sink = super::super::sender::hew_sink_clone(sink, &raw const sink_layout);
+            let mut third = 33_i64;
+            assert_eq!(
+                hew_stream_write_ready_native(
+                    clone_sink,
+                    (&raw mut third).cast(),
+                    &raw const layout,
+                    state
+                ),
+                0
+            );
+            // Drain `first` and let `op` complete and release the gate.
+            let mut out = 0_i64;
+            let mut fault = std::ptr::null_mut();
+            assert_eq!(
+                hew_stream_read_ready_native(
+                    stream,
+                    &raw const layout,
+                    (&raw mut out).cast(),
+                    &raw mut fault,
+                    state,
+                ),
+                1
+            );
+            assert_eq!(out, 11);
+            assert_eq!(hew_stream_write_poll_native(op), 1);
+            assert_eq!(hew_stream_cleanup_status_native(op, &raw const wake), 1);
+            crate::release_walker::hew_release_sync(hew_stream_operation_release_begin(op));
+            assert_eq!(
+                hew_stream_read_ready_native(
+                    stream,
+                    &raw const layout,
+                    (&raw mut out).cast(),
+                    &raw mut fault,
+                    state,
+                ),
+                1
+            );
+            assert_eq!(out, 22);
+
+            // Now `sink` is wrapped in `SharedSender` with an idle gate: ready writes work again!
+            assert!(!(*sink).runtime_adapter().is_null());
+            assert_eq!(
+                hew_stream_write_ready_native(
+                    sink,
+                    (&raw mut third).cast(),
+                    &raw const layout,
+                    state
+                ),
+                1
+            );
+            assert_eq!(
+                hew_stream_read_ready_native(
+                    stream,
+                    &raw const layout,
+                    (&raw mut out).cast(),
+                    &raw mut fault,
+                    state,
+                ),
+                1
+            );
+            assert_eq!(out, 33);
+
+            super::super::hew_sink_close(clone_sink);
+            super::super::hew_sink_close(sink);
+            super::super::hew_stream_close(stream);
+            crate::coro_state::hew_coro_state_free(state);
         }
     }
 }

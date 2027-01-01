@@ -282,6 +282,9 @@ struct ModulePlan<'a> {
     types: Types,
     helpers: HashMap<String, u32>,
     callback: u32,
+    max_locals: usize,
+    /// The program runs on a stack that the host's probe cannot see.
+    suspends: bool,
 }
 fn reserve(p: &mut u32, n: u32, align: u32) -> EmitResult<u32> {
     if align > 16 || !align.is_power_of_two() {
@@ -350,6 +353,8 @@ impl Module<'_> {
             types,
             helpers: HashMap::default(),
             callback,
+            max_locals: 0,
+            suspends: false,
         };
         let mut m = w::Module::new();
         let mut imports = w::ImportSection::new();
@@ -479,6 +484,10 @@ impl Module<'_> {
             p.helpers.insert(name, count);
             count += 1;
         }
+        p.suspends = p
+            .helpers
+            .keys()
+            .any(|name| hew_cabi::wasm_side::uses_net(name));
         let mut definitions = vec![];
         let mut table = vec![];
         let mut entry = false;
@@ -613,6 +622,12 @@ impl Module<'_> {
         let mut d = w::DataSection::new();
         d.active(0, &w::ConstExpr::global_get(DATA), data);
         m.section(&d);
+        // Large bodies can use far more engine stack than their linear
+        // marker suggests. Let a browser shorten its probe interval.
+        m.section(&w::CustomSection {
+            name: hew_cabi::wasm_side::STACK_SECTION.into(),
+            data: (p.max_locals as u32).to_le_bytes().as_slice().into(),
+        });
         Ok(with_custom_section(
             m.finish(),
             RUNTIME_SECTION,

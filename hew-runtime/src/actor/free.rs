@@ -1662,18 +1662,8 @@ pub(crate) unsafe fn actor_send_pinned_reply(
     // policy-drop, must stay caller-visible — a silently dropped ask would
     // leave the caller waiting forever for a reply that will never arrive.
     // SAFETY: the pin keeps the mailbox live; reply_channel is non-null and valid.
-    // Suspending asks must not park a scheduler worker while waiting for
-    // bounded `Block` capacity. A pending ask stays suspended on its reply
-    // channel; mailbox admission transfers its queued node to the actor FIFO.
     let result = unsafe {
-        mailbox::mailbox_send_with_reply_cooperative(
-            mb,
-            msg_type,
-            data,
-            size,
-            reply_channel,
-            caller,
-        )
+        mailbox::mailbox_send_with_reply(mb, msg_type, data, size, reply_channel, caller)
     };
     if result != 0 {
         return result;

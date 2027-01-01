@@ -60,8 +60,10 @@ def load(pattern: str = "") -> list[Case]:
                     env=case.get("env", {}),
                     # Host-clock cases specifically exercise execution outside
                     # the virtual clock, even on the single-thread WASI driver.
+                    # What only a module host supplies has no virtual clock.
                     schedule=None
                     if case["id"].endswith(("-host-clock", "-realtime"))
+                    or "module" in case.get("engines", [])
                     else case.get("deterministic", "schedule=fifo"),
                     fixtures=fixtures,
                     timeout=case["timeout_seconds"],
@@ -271,10 +273,15 @@ def worker_packages(work: Path, hew: Path) -> dict[Path, Path]:
     }
 
 
+SERVES_HTTP = re.compile(r"\bhttp\.listen\(")
+
+
 def standalone(name: str, path: Path, work: Path) -> Case:
     """Supply the files and arguments that the example or fixture consumes."""
     # The benchmarks run at full size, and the slowest needs half a minute.
-    case = Case(name, path, None, None, timeout=180)
+    # A server waits for requests until the time limit.
+    serves = SERVES_HTTP.search(path.read_text())
+    case = Case(name, path, None, None, timeout=10 if serves else 180)
 
     def data(file, content):
         target = work / "inputs" / file
@@ -318,6 +325,16 @@ def standalone(name: str, path: Path, work: Path) -> Case:
     return case
 
 
+# This recursion alternates between nest and the closure passed to map.
+# Even native O0 and O2 exhaust the stack at different entries.
+OVERFLOW_REPORTS = {
+    "stack-overflow-callback": [
+        f"hew: failure: StackOverflow (215) at stack-overflow-callback.hew:{position}\n"
+        for position in ("3:1", "5:29")
+    ]
+}
+
+
 def chromium(case: Case, stderr: str | None = None):
     entry, files = project(case.source)
     env = {"HEW_SEED": "42", **case.env}
@@ -334,6 +351,7 @@ def chromium(case: Case, stderr: str | None = None):
         },
         stdout=case.stdout,
         stderr=stderr,
+        overflowReports=OVERFLOW_REPORTS.get(case.id),
         exit=case.exit,
         timeLimitMs=case.timeout * 1000,
     )

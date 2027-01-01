@@ -55,6 +55,7 @@ FORBIDDEN_CRATE_DEPS: dict[str, set[str]] = {
     "hew-signature": _COMPILER_AND_ABOVE,
     "hew-calendar": _COMPILER_AND_ABOVE,
     "hew-observe-protocol": _COMPILER_AND_ABOVE,
+    "hew-supervision": _COMPILER_AND_ABOVE,
     "hew-capability-gen": _COMPILER_AND_ABOVE,
     "hew-parity-gen": _COMPILER_AND_ABOVE,
     "hew-testutil": _COMPILER_AND_ABOVE,

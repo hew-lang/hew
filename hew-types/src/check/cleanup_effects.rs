@@ -1071,15 +1071,13 @@ impl CleanupModel for OutputCleanup<'_> {
     }
 }
 
-/// A declaration that reaches itself at a growing instantiation has no class
-/// at any arguments, and `E_LIMIT_CLASS_RECURSION` refuses it. The walk stops
-/// there even when the arguments are not settled enough to classify, because
-/// expanding its members never repeats a type.
+/// Whether releasing `ty` runs no code by its class. A type refused with
+/// `E_LIMIT_CLASS_RECURSION` counts, because its members have no end.
 fn cleanup_is_trivial(ty: &Ty, facts: &crate::TypeFactService) -> bool {
     // An open literal settles to a scalar of its kind, and every width has
     // the same class, so it classifies at its default.
-    match crate::ResolvedTy::from_ty(&ty.materialize_literal_defaults()) {
-        Ok(ty) => matches!(
+    crate::ResolvedTy::from_ty(&ty.materialize_literal_defaults()).is_ok_and(|ty| {
+        matches!(
             facts.classify(&ty),
             Ok((
                 crate::ValueClass::BitCopy
@@ -1088,12 +1086,8 @@ fn cleanup_is_trivial(ty: &Ty, facts: &crate::TypeFactService) -> bool {
                     | crate::ValueClass::Linear,
                 _
             )) | Err(crate::ClassError::RecursiveInstantiation { .. })
-        ),
-        Err(_) => match ty {
-            Ty::Named { head, .. } => head.nominal().is_some_and(|id| facts.declaration_grows(id)),
-            _ => false,
-        },
-    }
+        )
+    })
 }
 
 impl super::TypeCheckOutput {
@@ -1149,6 +1143,8 @@ struct CleanupPlace {
     own_close: bool,
     /// Slice of the current depth-first path since the last heap boundary.
     inline_ancestors: std::ops::Range<usize>,
+    /// Declaration instances on the current depth-first path.
+    depth: usize,
     candidates: super::IndirectCallCandidates,
 }
 
@@ -1168,10 +1164,12 @@ fn cleanup_targets(
         path: Vec::new(),
         own_close: value.own_close,
         inline_ancestors: 0..0,
+        depth: 0,
         candidates: value.candidates.clone(),
     }];
     let mut seen = HashSet::default();
     let mut ancestors = Vec::new();
+    let mut instances: Vec<Ty> = Vec::new();
     // Whether the walk met a part whose type is not settled.
     let mut open = false;
 
@@ -1180,6 +1178,7 @@ fn cleanup_targets(
         path,
         own_close,
         inline_ancestors,
+        depth,
         candidates,
     }) = pending.pop()
     {
@@ -1234,6 +1233,16 @@ fn cleanup_targets(
         if cleanup_is_trivial(&ty, model.facts()) {
             continue;
         }
+        // A type with parts inference has not settled has no class yet, so
+        // the walk needs the limit that refuses an endless one itself.
+        instances.truncate(depth);
+        if super::admissibility::StructuralTypeWalk::outgrows(instances.iter(), &ty) {
+            open = true;
+            break;
+        }
+        if matches!(&ty, Ty::Named { head, .. } if head.nominal().is_some()) {
+            instances.push(ty.clone());
+        }
         let inline = match ty.callable_body() {
             Ty::Tuple(_) => true,
             Ty::Named { head, .. } => match head.builtin() {
@@ -1260,6 +1269,7 @@ fn cleanup_targets(
                 path: child_path,
                 own_close: false,
                 inline_ancestors: child_ancestors.clone(),
+                depth: instances.len(),
                 candidates,
             });
         };

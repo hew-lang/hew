@@ -41,7 +41,7 @@ pub(crate) fn missing_module(
     let segments = import_segments(path);
     let module = segments.join(".");
     if segments.first() == Some(&"std") {
-        return missing_std_module(&module, &segments, std_roots);
+        return missing_std_module(&module, &segments, std_roots, ctx.documents);
     }
     if let ModuleAnchor::Package {
         dir,
@@ -154,7 +154,12 @@ pub(crate) fn missing_file(
     MissingModule::new(format!("imported file `{file_path}` not found"), help)
 }
 
-fn missing_std_module(module: &str, segments: &[&str], std_roots: &[PathBuf]) -> MissingModule {
+fn missing_std_module(
+    module: &str,
+    segments: &[&str],
+    std_roots: &[PathBuf],
+    documents: &SourceSet,
+) -> MissingModule {
     if std_roots.is_empty() {
         // The toolchain's whole standard library is missing, not this module.
         let probed = hew_types::module_registry::compiler_stdlib_root_candidates()
@@ -172,7 +177,7 @@ fn missing_std_module(module: &str, segments: &[&str], std_roots: &[PathBuf]) ->
     }
     let help = misnamed_hew_std_cause()
         .or_else(|| {
-            let inside = std_modules(std_roots)
+            let inside = std_modules(std_roots, documents)
                 .iter()
                 .map(ModulePath::dotted)
                 .filter_map(|name| Some(name.strip_prefix(module)?.strip_prefix('.')?.to_string()))
@@ -181,7 +186,7 @@ fn missing_std_module(module: &str, segments: &[&str], std_roots: &[PathBuf]) ->
             folder_help(module, inside)
         })
         .or_else(|| {
-            nearest_std_module(segments.last()?, std_roots)
+            nearest_std_module(segments.last()?, std_roots, documents)
                 .map(|nearest| format!("did you mean `{nearest}`?"))
         });
     MissingModule::new(
@@ -266,7 +271,7 @@ fn similar_module(
 ) -> Option<String> {
     // `import json;` for `std.encoding.json`.
     if let [name] = segments {
-        if let Some(module) = std_module_named(name, std_roots) {
+        if let Some(module) = std_module_named(name, std_roots, ctx.documents) {
             return Some(module);
         }
     }
@@ -320,10 +325,7 @@ fn nearest_module(base: &Path, segments: &[&str], documents: &SourceSet) -> Opti
 
 /// The modules directly in `dir`: its files, and directories with an entry.
 fn modules_in(dir: &Path, documents: &SourceSet) -> Vec<String> {
-    let files = source_files_in(dir, documents);
-    files
-        .iter()
-        .filter_map(|path| Some(path.file_stem()?.to_str()?.to_string()))
+    hew_files_in(dir, documents)
         .filter(|name| !name.ends_with("_test"))
         .chain(directories_in(dir, documents).into_iter().filter(|name| {
             let entry = dir.join(name).join(name).with_extension("hew");
@@ -332,9 +334,17 @@ fn modules_in(dir: &Path, documents: &SourceSet) -> Vec<String> {
         .collect()
 }
 
+/// The names of the Hew files in `dir`, without their extension.
+fn hew_files_in(dir: &Path, documents: &SourceSet) -> impl Iterator<Item = String> {
+    source_files_in(dir, documents)
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "hew"))
+        .filter_map(|path| Some(path.file_stem()?.to_str()?.to_string()))
+}
+
 fn directories_in(dir: &Path, documents: &SourceSet) -> Vec<String> {
     if !documents.uses_filesystem() {
-        return Vec::new();
+        return documents.directories_in(dir);
     }
     std::fs::read_dir(dir)
         .into_iter()
@@ -354,8 +364,12 @@ fn directories_in(dir: &Path, documents: &SourceSet) -> Vec<String> {
 /// Near-miss matching compares leaf names, since whole dotted paths differ by
 /// more than [`find_similar`]'s threshold. The exact leaf match is checked
 /// first because `find_similar` filters exact matches out.
-pub(crate) fn nearest_std_module(leaf: &str, search_paths: &[PathBuf]) -> Option<String> {
-    let modules = std_modules(search_paths);
+fn nearest_std_module(
+    leaf: &str,
+    search_paths: &[PathBuf],
+    documents: &SourceSet,
+) -> Option<String> {
+    let modules = std_modules(search_paths, documents);
     if let Some(exact) = modules.iter().find(|module| module_leaf(module) == leaf) {
         return Some(exact.dotted());
     }
@@ -370,11 +384,11 @@ pub(crate) fn nearest_std_module(leaf: &str, search_paths: &[PathBuf]) -> Option
 
 /// The `std` module that a bare name stands for, preferring the ones that
 /// newcomers reach for when several share it.
-fn std_module_named(name: &str, search_paths: &[PathBuf]) -> Option<String> {
+fn std_module_named(name: &str, search_paths: &[PathBuf], documents: &SourceSet) -> Option<String> {
     hew_types::error::unimported_std_module(name)
         .map(str::to_string)
         .or_else(|| {
-            std_modules(search_paths)
+            std_modules(search_paths, documents)
                 .iter()
                 .find(|module| module_leaf(module) == name)
                 .map(ModulePath::dotted)
@@ -387,11 +401,12 @@ fn module_leaf(module: &ModulePath) -> &str {
 
 /// Suggested `std.…` module paths below the roots. Runs only on a failed import, so
 /// it is not cached.
-fn std_modules(search_paths: &[PathBuf]) -> Vec<ModulePath> {
+fn std_modules(search_paths: &[PathBuf], documents: &SourceSet) -> Vec<ModulePath> {
     let mut modules = Vec::new();
     for root in search_paths {
         collect_module_names_at(
             &root.join("std"),
+            documents,
             &mut vec!["std".to_string()],
             &mut modules,
         );
@@ -404,32 +419,27 @@ fn std_modules(search_paths: &[PathBuf]) -> Vec<ModulePath> {
 
 /// Recognizes the same two entry-file shapes as the import resolver
 /// (`<dir>/<dir-name>.hew` and flat `<name>.hew`).
-fn collect_module_names_at(dir: &Path, segments: &mut Vec<String>, out: &mut Vec<ModulePath>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
-                continue;
-            };
-            segments.push(name.to_string());
-            collect_module_names_at(&path, segments, out);
+fn collect_module_names_at(
+    dir: &Path,
+    documents: &SourceSet,
+    segments: &mut Vec<String>,
+    out: &mut Vec<ModulePath>,
+) {
+    for name in directories_in(dir, documents) {
+        let inside = dir.join(&name);
+        segments.push(name);
+        collect_module_names_at(&inside, documents, segments, out);
+        segments.pop();
+    }
+    for stem in hew_files_in(dir, documents) {
+        if segments.last() == Some(&stem) {
+            // `<dir>/<dir-name>.hew` — the directory's own canonical entry.
+            out.push(ModulePath::new(segments.iter()));
+        } else {
+            // A flat file: its own name is the trailing path segment.
+            segments.push(stem);
+            out.push(ModulePath::new(segments.iter()));
             segments.pop();
-        } else if path.extension().is_some_and(|ext| ext == "hew") {
-            let Some(stem) = path.file_stem().and_then(std::ffi::OsStr::to_str) else {
-                continue;
-            };
-            if segments.last().map(String::as_str) == Some(stem) {
-                // `<dir>/<dir-name>.hew` — the directory's own canonical entry.
-                out.push(ModulePath::new(segments.iter()));
-            } else {
-                // A flat file: its own name is the trailing path segment.
-                segments.push(stem.to_string());
-                out.push(ModulePath::new(segments.iter()));
-                segments.pop();
-            }
         }
     }
 }

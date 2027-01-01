@@ -456,3 +456,126 @@ fn main() {{
         }
     }
 }
+
+/// `Grow<T>` next to a `Step` whose associated type names the next instance.
+fn stepping(next: &str, main: &str) -> crate::check::TypeCheckOutput {
+    check_source(&format!(
+        "trait Step {{ type Next; }}
+         type Grow<T: Step> {{ value: T; rest: Vec<T.Next>; more: Vec<T.Next>; }}
+         impl<T: Step> Step for Vec<T> {{ type Next = {next}; }}
+         impl<A: Step, B: Step> Step for (A, B) {{ type Next = i64; }}
+         impl Step for i64 {{ type Next = i64; }}
+         fn crosses<T: Send>(value: T) {{ let _ = value; }}
+         {main}"
+    ))
+}
+
+/// The next instance need not contain the last one, so no walk can read off
+/// the declarations that it grows. Each walk over members has to stop by
+/// itself; reaching the assertion is the proof that it did.
+#[test]
+fn every_member_walk_ends_on_growth_through_an_associated_type() {
+    const VALUE: &str = "Grow { value: [1], rest: [], more: [] }";
+    for next in ["Grow<Vec<Vec<T>>>", "Grow<Vec<(T, T)>>"] {
+        for (main, kind) in [
+            ("println(g.value.len());", TypeErrorKind::ClassRecursion),
+            ("crosses(g);", TypeErrorKind::BoundsNotSatisfied),
+            ("println(g == g);", TypeErrorKind::NotComparable),
+            ("let h = g.clone();", TypeErrorKind::NotCloneable),
+            ("println(f\"{g:?}\");", TypeErrorKind::ClassRecursion),
+        ] {
+            let output = stepping(
+                next,
+                &format!("fn main() {{ let g: Grow<Vec<i64>> = {VALUE}; {main} }}"),
+            );
+            assert!(
+                output.errors.iter().any(|error| error.kind == kind),
+                "{next}: {main}: {:#?}",
+                output.errors
+            );
+        }
+        let output = stepping(next, &format!("fn main() {{ let g = {VALUE}; }}"));
+        assert!(!output.errors.is_empty(), "{next}: open literal");
+    }
+}
+
+#[test]
+fn an_associated_type_that_reaches_an_end_keeps_every_capability() {
+    let output = stepping(
+        "Vec<(T, T)>",
+        "fn main() {
+             let g: Grow<Vec<Vec<i64>>> = Grow { value: [[1]], rest: [], more: [] };
+             println(g == g);
+             println(f\"{g.rest:?}\");
+             let h = g.clone();
+             crosses(h);
+         }",
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+}
+
+#[test]
+fn an_impls_associated_type_may_rely_on_that_impl() {
+    let output = check_source(
+        "trait Step { type Next; }
+         type Wrap<T: Step> { value: T; }
+         type P { n: i64; }
+         impl Step for P { type Next = Wrap<P>; }
+         impl<T: Step> Step for Vec<T> { type Next = Wrap<Vec<T>>; }",
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+
+    let output = check_source(
+        "trait Step { type Next; }
+         type Wrap<T: Step> { value: T; }
+         type P { n: i64; }
+         impl Step for P { type Next = Wrap<bool>; }",
+    );
+    let [error] = output.errors.as_slice() else {
+        panic!("expected one error, got: {:#?}", output.errors);
+    };
+    assert_eq!(error.kind, TypeErrorKind::BoundsNotSatisfied);
+}
+
+#[test]
+fn a_declaration_meets_the_bounds_of_the_types_it_names() {
+    let check = |declaration: &str| {
+        check_source(&format!(
+            "trait Step {{ type Next; }}
+             {declaration}
+             type Wrap<T: Step> {{ value: T; }}
+             type Both<T: Step> = (Wrap<T>, Wrap<T>);
+             impl Step for i64 {{ type Next = string; }}"
+        ))
+    };
+    for refused in [
+        "type D { a: Option<Wrap<bool>>; }",
+        "type D(i64, Wrap<bool>);",
+        "enum D { A(i64, Wrap<bool>); B; }",
+        "enum D { A { n: i64; w: Wrap<bool>; } B; }",
+        "type D<U> { a: Vec<Wrap<U>>; }",
+        "indirect enum D<U: Step> { Leaf(U); Node(D<U.Next>); }",
+        "type D = Vec<Wrap<bool>>;",
+        "type D { a: Both<bool>; }",
+    ] {
+        let output = check(refused);
+        assert!(
+            !output.errors.is_empty()
+                && output
+                    .errors
+                    .iter()
+                    .all(|error| error.kind == TypeErrorKind::BoundsNotSatisfied),
+            "{refused}: {:#?}",
+            output.errors
+        );
+    }
+    for accepted in [
+        "type D { a: Option<Wrap<i64>>; b: Both<i64>; }",
+        "type D<U: Step>(i64, Wrap<U>);",
+        "enum D<U: Step> { A(Wrap<U>); B { w: Wrap<i64>; } }",
+        "type D<U: Step> = Vec<Wrap<U>>;",
+    ] {
+        let output = check(accepted);
+        assert!(output.errors.is_empty(), "{accepted}: {:#?}", output.errors);
+    }
+}

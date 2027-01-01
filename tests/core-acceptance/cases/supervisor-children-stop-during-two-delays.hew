@@ -1,0 +1,43 @@
+// A sibling's restart is ready and takes a crashed member along, but waits for
+// a slow `init`. A stop of the member still ends its own delay: it is gone at
+// once, and its supervisor charges no restart for it.
+import std.restart;
+
+actor First {
+    receive fn boom() { panic("first"); }
+}
+
+actor Worker {
+    receive fn boom() { panic("worker"); }
+}
+
+actor Last {
+    init() { sleep(1s); }
+    receive fn boom() { panic("last"); }
+    receive fn ping() -> i64 { 1 }
+}
+
+supervisor Pool {
+    strategy: rest_for_one;
+    intensity: 2 within 60s;
+    child first: First backoff: restart.exponential(initial: 200ms, maximum: 200ms);
+    children crew: Worker restart: transient backoff: restart.exponential(initial: 4s, maximum: 4s);
+    child last: Last;
+}
+
+fn main() {
+    let pool = spawn Pool;
+    let worker = spawn pool.crew {}.expect("a place in the crew");
+    let _ = pool.first.boom();
+    let _ = worker.boom();
+    let _ = pool.last.boom();
+    sleep(500ms);
+    let began = instant.now();
+    stop(worker);
+    restarted(worker);
+    println(f"gone after {began.elapsed() / 1ms} ms, {pool.crew.len()} left");
+    sleep(6s);
+    println(f"last answers {pool.last.ping().expect("last runs")}");
+    stop(pool);
+    stopped(pool);
+}

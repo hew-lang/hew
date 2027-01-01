@@ -221,8 +221,11 @@ class NodeHost:
     def _start(self) -> None:
         env = _env()
         env["HEWPATH"] = str(ROOT)
+        # Programs that use HTTP pause inside the host's calls, which Node
+        # puts behind a flag until version 25.
+        node = ["node", "--experimental-wasm-jspi", str(NODE_HOSTS[self.engine])]
         self.proc = subprocess.Popen(
-            ["timeout", "-k", "10", "86400", "node", str(NODE_HOSTS[self.engine])],
+            ["timeout", "-k", "10", "86400", *node],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -359,12 +362,18 @@ def disposition(case, result):
             and "does not export usleep" in web.detail
         ):
             return "platform: POSIX usleep"
+        if (
+            case.id == "http-server-incoming"
+            and "env.getpid, env.kill" in side.detail
+            and "does not export getpid" in web.detail
+        ):
+            return "platform: POSIX signals"
         if cli != browser:
             return None
         errors = [d for d in cli if d[1] == "error"]
         if not errors:
             return None
-        if "wasi" not in case.engines and all(
+        if not {"wasi", "module"} & set(case.engines) and all(
             d[0] == "E_TARGET_UNSUPPORTED" and d[4] in REFUSALS for d in errors
         ):
             return "capability refusal"
@@ -379,6 +388,14 @@ def disposition(case, result):
         ) and all(d[0] in ("E_MACHINE_DECLARATION", "E_MUST_CONSUME") for d in errors):
             return "harness: negative source"
         return None
+    if (
+        (side.kind, side.detail)
+        == (web.kind, web.detail)
+        == ("host-error", "cancelled")
+        and not case.tests
+        and acceptance_programs.SERVES_HTTP.search(case.source.read_text())
+    ):
+        return "service: waits for requests"
     if (
         side.kind == "host-error"
         and web.kind == "compile-reject"
@@ -502,11 +519,18 @@ def compare(result: Result) -> None:
         if outcome.key()[:fixed] != reference.key()[:fixed]:
             result.mismatch = f"{outcome.engine} differs from {reference.engine}"
             return
-    sites = [m[2:] for m in _FAILURE_RE.findall(reference.stderr)]
-    for outcome in result.outcomes[1:]:
-        if [m[2:] for m in _FAILURE_RE.findall(outcome.stderr)] != sites:
-            result.mismatch = f"{outcome.engine} differs from {reference.engine} on failure position"
-            return
+    entries = acceptance_programs.OVERFLOW_REPORTS.get(result.name)
+    if entries:
+        for outcome in result.outcomes:
+            if outcome.stderr not in entries:
+                result.mismatch = f"{outcome.engine} did not report a recursive entry"
+                return
+    else:
+        sites = [m[2:] for m in _FAILURE_RE.findall(reference.stderr)]
+        for outcome in result.outcomes[1:]:
+            if [m[2:] for m in _FAILURE_RE.findall(outcome.stderr)] != sites:
+                result.mismatch = f"{outcome.engine} differs from {reference.engine} on failure position"
+                return
     expected = result.expected
     if expected is not None:
         kinds = failure_kinds(reference.stderr)
@@ -564,9 +588,11 @@ def evaluate(case, compiler, wasmtime, engines, hosts, work, timeout, cap):
             ):
                 break
         if engine.startswith("native") and not generated:
-            # Never launch a native service to confirm a browser refusal.
+            # Never launch a native service to confirm a browser refusal, nor
+            # reach a site that the page kept the program from.
             if any(
                 o.kind not in ("ok", "trap")
+                or "this page does not let programs reach" in o.stdout + o.stderr
                 for o in next(iter(results.values())).outcomes
                 if o.engine in ("side", "browser")
             ):
@@ -619,7 +645,10 @@ def evaluate(case, compiler, wasmtime, engines, hosts, work, timeout, cap):
         compare(result)
         pair = {o.engine: o for o in result.outcomes}
         if not result.mismatch and "side" in pair and "browser" in pair:
-            if pair["side"].stderr != pair["browser"].stderr:
+            if (
+                result.name not in acceptance_programs.OVERFLOW_REPORTS
+                and pair["side"].stderr != pair["browser"].stderr
+            ):
                 result.mismatch = "browser differs from side on stderr"
         for outcome in result.outcomes:
             if result.mismatch:

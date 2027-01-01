@@ -1,9 +1,10 @@
 //! How a role reads to a caller, worked out from the state (spec 5.10.1).
 
-use super::{ArmingId, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, RoleIx, State};
+use super::roles::Role;
+use super::{ArmingId, End, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, RoleIx, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Ruling {
+pub enum Ruling {
     Live,
     /// Coming back, now or after a delay.
     Returning {
@@ -13,7 +14,8 @@ pub(crate) enum Ruling {
 }
 
 impl Forest {
-    pub(crate) fn ruling(&self, node: NodeId, role: RoleIx) -> Ruling {
+    #[must_use]
+    pub fn ruling(&self, node: NodeId, role: RoleIx) -> Ruling {
         let own = self.own_ruling(node, role);
         // A set's member belongs to the supervisor that started it, so it is
         // gone with that one, though another takes its place.
@@ -68,19 +70,22 @@ impl Forest {
     }
 
     /// The outermost supervisor at or above `node` that has begun to end.
-    pub(crate) fn outermost_ending(&self, node: NodeId) -> Option<NodeId> {
+    #[must_use]
+    pub fn outermost_ending(&self, node: NodeId) -> Option<NodeId> {
         self.upward(node)
             .filter(|at| self.nodes.get(at).is_some_and(|node| node.end.is_some()))
             .last()
     }
 
-    pub(crate) fn contains(&self, node: NodeId) -> bool {
+    #[must_use]
+    pub fn contains(&self, node: NodeId) -> bool {
         self.nodes.contains_key(&node)
     }
 
     /// Whether the occupant of `role` has begun to end or is about to be
     /// stopped.
-    pub(crate) fn is_leaving(&self, node: NodeId, role: RoleIx) -> bool {
+    #[must_use]
+    pub fn is_leaving(&self, node: NodeId, role: RoleIx) -> bool {
         self.role(node, role)
             .is_some_and(|slot| slot.occupant.is_some() && slot.state != State::Up)
     }
@@ -96,7 +101,8 @@ impl Forest {
 
     /// Whether a request for the role that `path` reaches from `node` waits
     /// for an incarnation that returns.
-    pub(crate) fn holds_request_for(&self, node: NodeId, path: &[RoleIx]) -> bool {
+    #[must_use]
+    pub fn holds_request_for(&self, node: NodeId, path: &[RoleIx]) -> bool {
         match path {
             [] => false,
             [role] => self.holds_request(node, *role) && self.ruling(node, *role) != Ruling::Gone,
@@ -121,26 +127,29 @@ impl Forest {
     }
 
     /// Whether `role` holds `occupant`.
-    pub(crate) fn holds(&self, node: NodeId, role: RoleIx, occupant: Occupant) -> bool {
+    #[must_use]
+    pub fn holds(&self, node: NodeId, role: RoleIx, occupant: Occupant) -> bool {
         self.role(node, role)
             .is_some_and(|slot| slot.occupant == Some(occupant))
     }
 
     /// Whether `recovery` still waits for `role` to be built.
-    pub(crate) fn builds(&self, recovery: RecoveryId, role: RoleIx) -> bool {
+    #[must_use]
+    pub fn builds(&self, recovery: RecoveryId, role: RoleIx) -> bool {
         self.recoveries
             .get(recovery)
             .is_some_and(|recovery| recovery.phase == Phase::Building { role })
     }
 
     /// Whether a role of `node` still waits out the delay `arming`.
-    pub(crate) fn awaits(&self, node: NodeId, arming: ArmingId) -> bool {
+    #[must_use]
+    pub fn awaits(&self, node: NodeId, arming: ArmingId) -> bool {
         self.recoveries.delayed_by(node, arming).is_some()
     }
 
     /// The crashes a restart under way answers, with whether that restart waits
     /// out a delay.
-    pub(crate) fn restarting_faults(&self) -> impl Iterator<Item = (FaultId, bool)> + '_ {
+    pub fn restarting_faults(&self) -> impl Iterator<Item = (FaultId, bool)> + '_ {
         self.faults.walk().filter_map(|(fault, state)| {
             let recovery = self.recoveries.get(state.owner?)?;
             Some((fault, matches!(recovery.phase, Phase::Delayed { .. })))
@@ -148,7 +157,7 @@ impl Forest {
     }
 
     /// The roles that wait out a delay after an end that was no crash.
-    pub(crate) fn delayed_returns(&self) -> impl Iterator<Item = (NodeId, RoleIx)> + '_ {
+    pub fn delayed_returns(&self) -> impl Iterator<Item = (NodeId, RoleIx)> + '_ {
         self.recoveries.walk().filter_map(|(id, recovery)| {
             let Phase::Delayed { role, .. } = recovery.phase else {
                 return None;
@@ -161,7 +170,7 @@ impl Forest {
     /// Whether a restart is under way: any, or one that is not waiting out a
     /// delay.
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn is_restarting(&self, delayed: bool) -> bool {
+    pub fn is_restarting(&self, delayed: bool) -> bool {
         self.recoveries
             .walk()
             .any(|(_, recovery)| delayed || !matches!(recovery.phase, Phase::Delayed { .. }))
@@ -171,7 +180,8 @@ impl Forest {
     /// stopped by a restart that also takes `target` or a role above it, or
     /// that `target` waits for because it runs below: `target` returns only
     /// once `waiter` has ended.
-    pub(crate) fn waits_on_own_stop(
+    #[must_use]
+    pub fn waits_on_own_stop(
         &self,
         waiter: (NodeId, RoleIx),
         target: &(NodeId, Vec<RoleIx>),
@@ -198,7 +208,8 @@ impl Forest {
     /// Whether something below the supervisor in `role` still has to settle: a
     /// crash, a restart, or the end of a role that comes back. Each can end
     /// with that supervisor replaced.
-    pub(crate) fn is_settling(&self, role: &(NodeId, Vec<RoleIx>)) -> bool {
+    #[must_use]
+    pub fn is_settling(&self, role: &(NodeId, Vec<RoleIx>)) -> bool {
         self.supervisor_at(role).is_some_and(|within| {
             let below = |node: NodeId| self.is_below(node, within);
             self.faults.walk().any(|(_, fault)| below(fault.node))
@@ -230,12 +241,18 @@ impl Forest {
 
     /// Whether a restart that waits out a delay will take `role`, or a role
     /// above it.
-    pub(crate) fn waits_for_group(&self, role: &(NodeId, Vec<RoleIx>)) -> bool {
-        self.way(role).into_iter().any(|(node, role)| {
-            self.takers(node, role).any(|failed| {
-                self.recoveries.of(node, failed).any(|(_, recovery)| {
-                    matches!(recovery.phase, Phase::Delayed { role, .. } if role == failed)
-                })
+    #[must_use]
+    pub fn waits_for_group(&self, role: &(NodeId, Vec<RoleIx>)) -> bool {
+        self.way(role)
+            .into_iter()
+            .any(|(node, role)| self.waits_for_delay(node, role))
+    }
+
+    /// Whether a restart of `node` that waits out a delay will take `role`.
+    fn waits_for_delay(&self, node: NodeId, role: RoleIx) -> bool {
+        self.takers(node, role).any(|failed| {
+            self.recoveries.of(node, failed).any(|(_, recovery)| {
+                matches!(recovery.phase, Phase::Delayed { role, .. } if role == failed)
             })
         })
     }
@@ -257,20 +274,31 @@ impl Forest {
     }
 
     /// `role`, and the role of each supervisor above it.
-    fn path(&self, role: (NodeId, RoleIx)) -> impl Iterator<Item = (NodeId, RoleIx)> + '_ {
+    pub(super) fn path(
+        &self,
+        role: (NodeId, RoleIx),
+    ) -> impl Iterator<Item = (NodeId, RoleIx)> + '_ {
         std::iter::successors(Some(role), |at| self.nodes.get(&at.0)?.parent)
     }
 
-    /// Whether `role` still stands for `child`, or waits for its replacement.
+    /// Whether `role` still stands for `child`, which ends, or waits for its
+    /// replacement. For one that gave up during the first construction of
+    /// `parent`, only a restart makes that.
     fn replaces(&self, parent: NodeId, role: RoleIx, child: NodeId) -> bool {
-        self.role(parent, role).is_some_and(|slot| {
-            slot.occupant
-                .is_none_or(|held| held == Occupant::Supervisor(child))
-        })
+        self.role(parent, role)
+            .is_some_and(|slot| match slot.occupant {
+                Some(held) => held == Occupant::Supervisor(child),
+                None => {
+                    !self.nodes[&parent].starting
+                        || self.nodes[&child].end != Some(End::GaveUp)
+                        || self.returns_by_restart(parent, role)
+                }
+            })
     }
 
     /// The members of `set` that run or come back.
-    pub(crate) fn member_count(&self, node: NodeId, set: u32) -> usize {
+    #[must_use]
+    pub fn member_count(&self, node: NodeId, set: u32) -> usize {
         self.nodes
             .get(&node)
             .and_then(|state| state.roles.members(set))
@@ -282,7 +310,8 @@ impl Forest {
 
     /// Whether `set` has `count` members or more. It looks at those that come
     /// back only if they decide.
-    pub(crate) fn has_members(&self, node: NodeId, set: u32, count: usize) -> bool {
+    #[must_use]
+    pub fn has_members(&self, node: NodeId, set: u32, count: usize) -> bool {
         let members = self
             .nodes
             .get(&node)
@@ -293,7 +322,37 @@ impl Forest {
             })
     }
 
-    pub(crate) fn own_ruling(&self, node: NodeId, role: RoleIx) -> Ruling {
+    /// Whether a restart brings `role` back, which it does for no `temporary`
+    /// one. One that its supervisor has no budget for does so only through the
+    /// replacement of that supervisor.
+    pub(super) fn returns_by_restart(&self, node: NodeId, role: RoleIx) -> bool {
+        self.role(node, role)
+            .is_some_and(|slot| slot.declared.returns.crashed)
+            && self.recoveries.of(node, role).any(|(_, recovery)| {
+                recovery.taken.contains(&role)
+                    && (recovery.phase != Phase::Waiting { granted: false }
+                        || self.returns_from_crash(node))
+            })
+    }
+
+    /// Whether the role of the supervisor `node` returns if `node` gives up.
+    fn returns_from_crash(&self, node: NodeId) -> bool {
+        let parent = self.nodes.get(&node).and_then(|state| state.parent);
+        let slot = parent.and_then(|(parent, role)| self.role(parent, role));
+        slot.is_some_and(|slot| {
+            let returns = slot.declared.returns;
+            !self.cut
+                && returns.crashed
+                && match slot.state {
+                    State::Gone => false,
+                    State::Requested(request) => returns.after(request),
+                    _ => true,
+                }
+        })
+    }
+
+    #[must_use]
+    pub fn own_ruling(&self, node: NodeId, role: RoleIx) -> Ruling {
         let Some(slot) = self.role(node, role) else {
             return Ruling::Gone;
         };
@@ -305,6 +364,14 @@ impl Forest {
                 Ruling::Gone
             }
         };
+        // Its supervisor is certain to give up, and so returns or not.
+        let given_up =
+            matches!(slot.state, State::GaveUp | State::Vacant) && self.is_refused(node, role);
+        if given_up {
+            return returning(
+                returns.crashed && !slot.declared.set && self.returns_from_crash(node),
+            );
+        }
         if self.delay_of(node, role).is_some() {
             return Ruling::Returning { delayed: true };
         }
@@ -317,32 +384,41 @@ impl Forest {
             }
             State::Crashing => returning(returns.crashed && self.can_return(node, role)),
             State::Taken => returning(returns.crashed && self.is_awaited(node, role)),
-            State::GaveUp | State::Vacant => {
-                let refused = self.recoveries.of(node, role).any(|(_, recovery)| {
-                    recovery.phase == Phase::Waiting { granted: false }
-                        && recovery.failed.contains(&role)
-                });
-                let starting = self.nodes[&node].starting;
-                returning(
-                    (starting || self.is_awaited(node, role))
-                        && (self.nodes[&node].parent.is_some() || !refused),
-                )
+            State::GaveUp => returning(self.returns_by_restart(node, role)),
+            State::Vacant => {
+                returning(self.nodes[&node].starting || self.returns_by_restart(node, role))
             }
         }
     }
 
     /// Whether the supervisor could still bring `role` back after a failure:
-    /// a delay, a parent or a restart already granted takes over from a spent
-    /// budget.
-    fn can_return(&self, node: NodeId, role: RoleIx) -> bool {
+    /// a delay, also that of a sibling whose restart takes it, a parent, a restart
+    /// already granted or one that another crash is certain of takes over from
+    /// a spent budget.
+    pub(super) fn can_return(&self, node: NodeId, role: RoleIx) -> bool {
         let state = &self.nodes[&node];
         let Some(slot) = state.roles.get(role) else {
             return false;
         };
+        if state.failing.get(&role).is_some_and(|at| at.beyond) {
+            return false;
+        }
+        let affordable = |since: u64| self.spent(node, since) < state.intensity;
+        // One that crashed before it was reported is judged once it is. A delay
+        // is charged as it ends, so it always begins.
+        let is_certain = |other: RoleIx| {
+            let delays = |at: &Role| at.declared.backoff.is_some();
+            let failing = state.failing.get(&other);
+            failing.is_some_and(|at| affordable(at.since))
+                || state.roles.get(other).is_some_and(delays)
+        };
         state.parent.is_some()
             || slot.declared.backoff.is_some()
-            || self.spent(node, state.failing.get(&role).copied().unwrap_or(0)) < state.intensity
+            || affordable(state.failing.get(&role).map_or(0, |at| at.since))
             || self.taker(node, role).is_some()
+            || slot.declared.returns.crashed
+                && (self.unruled_takers(node, role).any(is_certain)
+                    || self.waits_for_delay(node, role))
     }
 
     /// Whether a running role is about to be replaced: a restart takes it, or
@@ -367,12 +443,16 @@ impl Forest {
         }
         self.recoveries.of(node, role).any(|(_, recovery)| {
             !matches!(recovery.phase, Phase::Delayed { .. }) && recovery.taken.contains(&role)
-        }) || self.takers(node, role).any(|failed| {
-            failed != role
-                && self.faults.waits_for_ruling(node, failed)
-                && self
-                    .role(node, failed)
-                    .is_some_and(|failed| failed.declared.returns.crashed)
+        }) || self.unruled_takers(node, role).next().is_some()
+    }
+
+    /// The other roles whose crash is not ruled on yet and will take `role`.
+    fn unruled_takers(&self, node: NodeId, role: RoleIx) -> impl Iterator<Item = RoleIx> + '_ {
+        let crashed = |at: &Role| at.declared.returns.crashed;
+        self.takers(node, role).filter(move |failed| {
+            *failed != role
+                && self.faults.waits_for_ruling(node, *failed)
+                && self.role(node, *failed).is_some_and(crashed)
         })
     }
 }

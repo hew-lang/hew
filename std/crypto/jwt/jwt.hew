@@ -68,13 +68,13 @@ impl Error for JwtError {}
 impl Display for JwtError {
     fn fmt(self) -> string {
         match self {
-            .AlgorithmUnsupported(detail) => format_jwt_error("JWT algorithm is not supported", detail),
-            .InvalidKey(detail) => format_jwt_error("JWT key input is invalid", detail),
-            .TokenMalformed(detail) => format_jwt_error("JWT payload or token is malformed", detail),
-            .SignatureInvalid(detail) => format_jwt_error("JWT signature verification failed", detail),
-            .ClaimsExpired(detail) => format_jwt_error("JWT claims have expired", detail),
-            .AllocationFailure => "JWT native allocation failed",
-            .ClaimsInvalid(detail) => format_jwt_error("JWT required claims are missing or invalid", detail),
+            .AlgorithmUnsupported(detail) => format_jwt_error("AlgorithmUnsupported", detail),
+            .InvalidKey(detail) => format_jwt_error("InvalidKey", detail),
+            .TokenMalformed(detail) => format_jwt_error("TokenMalformed", detail),
+            .SignatureInvalid(detail) => format_jwt_error("SignatureInvalid", detail),
+            .ClaimsExpired(detail) => format_jwt_error("ClaimsExpired", detail),
+            .AllocationFailure => "AllocationFailure: out of memory",
+            .ClaimsInvalid(detail) => format_jwt_error("ClaimsInvalid", detail),
         }
     }
 }

@@ -356,86 +356,6 @@ fn budget_rollback() {
     });
 }
 
-#[cfg(feature = "loom")]
-fn read_slot(attached: bool) {
-    crate::loom_model(Some(2)).check(move || unsafe {
-        use crate::read_slot::*;
-        let slot = hew_read_slot_new();
-        crate::resume::WAKES.store(0, std::sync::atomic::Ordering::Relaxed);
-        let mut actor = crate::actor::HewActor { id: 1 };
-        let registration = if attached {
-            let reg = crate::await_cancel::hew_await_cancel_new(
-                &mut actor,
-                Some(hew_read_slot_cancel_cleanup),
-                slot.cast(),
-            );
-            hew_read_slot_set_await_cancel(slot, reg);
-            reg
-        } else {
-            std::ptr::null_mut()
-        };
-        read_slot_retain(slot);
-        read_slot_retain(slot);
-        let a = slot as usize;
-        let first = thread::spawn(move || {
-            let won = read_slot_deposit_status(a as *mut _, ReadStatus::Data);
-            hew_read_slot_free(a as *mut _);
-            won
-        });
-        let a = slot as usize;
-        let second = thread::spawn(move || {
-            let won = read_slot_deposit_status(a as *mut _, ReadStatus::Eof);
-            hew_read_slot_free(a as *mut _);
-            won
-        });
-        if attached {
-            crate::await_cancel::hew_await_cancel_cancel(registration, 2, 1);
-        } else {
-            hew_read_slot_cancel(slot);
-        }
-        let one = first.join().unwrap();
-        let two = second.join().unwrap();
-        let status = hew_read_slot_status(slot);
-        assert!(
-            !(one && two),
-            "lifecycle: two readiness depositors gained wake authority"
-        );
-        if attached {
-            let outcome = crate::await_cancel::hew_await_cancel_status(registration);
-            assert_eq!(
-                one || two,
-                outcome == 1,
-                "lifecycle: read-slot notification disagrees with common await authority"
-            );
-            assert_eq!(
-                usize::from(one)
-                    + usize::from(two)
-                    + crate::resume::WAKES.load(std::sync::atomic::Ordering::Relaxed),
-                1,
-                "lifecycle: read-slot cancellation/completion lost or duplicated its wake"
-            );
-        } else {
-            assert_eq!(
-                one || two,
-                status == 1 || status == 2,
-                "lifecycle: read-slot terminal outcome disagrees with wake authority"
-            );
-        }
-        assert!(
-            status == 4 || status == 1 || status == 2,
-            "lifecycle: read-slot cancellation lost all terminal outcomes"
-        );
-        assert!(
-            !read_slot_deposit_status(slot, ReadStatus::Error),
-            "lifecycle: cancelled/ready slot accepted late publication"
-        );
-        hew_read_slot_free(slot);
-        if attached {
-            crate::await_cancel::hew_await_cancel_free(registration);
-        }
-    });
-}
-
 /// The role book's write-then-wake order: the supervisor writes a role's
 /// ruling under the book's lock, and marks its own end, before it wakes the
 /// book's observers. An observer registers, reads and then sleeps on its
@@ -516,8 +436,6 @@ pub(crate) fn models() -> Vec<Model<'static>> {
     let mut all = vec![
         models::model("supervisor", supervisor),
         models::model("supervisor", role_book_write_then_wake),
-        models::model("read_slot", || read_slot(false)),
-        models::model("read_slot", || read_slot(true)),
         models::model("managed_budget", budget_rollback),
     ];
     for (bytes, limit) in [

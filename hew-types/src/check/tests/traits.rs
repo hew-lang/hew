@@ -1730,6 +1730,7 @@ fn cyclic_trait_hierarchy_bound_check_surfaces_diagnostic() {
         Vec::new(),
         crate::check::ParamBounds::default(),
     );
+    checker.impls_registered = true;
 
     let param = crate::ParamHead::for_test("T");
     let mut bounds = crate::check::ParamBounds::default();

@@ -99,6 +99,18 @@ impl Live {
         }
     }
 
+    /// The line containing `printed` from a program that then ended. The
+    /// program's output and `hew live`'s report are different streams, so
+    /// either can arrive first.
+    fn wait_for_end(&mut self, printed: &str) -> String {
+        const ENDED: &str = "hew live: the program ended";
+        let line = self.wait(printed);
+        if !self.seen.iter().any(|seen| seen.contains(ENDED)) {
+            self.wait(ENDED);
+        }
+        line
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.directory.path().join(name)
     }
@@ -477,8 +489,7 @@ fn a_program_that_ended_runs_again_on_the_next_change() {
         &[("app.hew", "fn main() {\n    println(\"one\");\n}\n")],
         &[],
     );
-    live.wait("one");
-    live.wait("hew live: the program ended");
+    live.wait_for_end("one");
     live.edit("app.hew", "one", "two");
     live.wait("two");
 }
@@ -875,8 +886,7 @@ fn main() {
 }
 "#;
     let mut live = Live::start(&[("app.hew", app)], &[]);
-    let helper = count(&live.wait("helper "));
-    live.wait("hew live: the program ended");
+    let helper = count(&live.wait_for_end("helper "));
     let helper = libc::pid_t::try_from(helper).expect("a process identifier");
     // Whoever adopted the killed process may take a moment to reap it.
     let limit = Instant::now() + LIMIT;

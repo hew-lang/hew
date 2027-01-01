@@ -18,9 +18,7 @@ mod recovery;
 mod roles;
 mod view;
 
-// Deciding uses no unsafe code and no thread, so a sanitizer finds nothing in
-// it that the ordinary run does not.
-#[cfg(all(test, not(hew_sanitized)))]
+#[cfg(test)]
 mod explore;
 #[cfg(test)]
 mod growth;
@@ -29,46 +27,46 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use faults::{Fault, Faults};
-pub(crate) use recoveries::{Phase, RecoveryId};
+pub use recoveries::{Phase, RecoveryId};
 use recoveries::{Plan, Recoveries, Recovery, Stage};
-#[cfg(test)]
-pub(crate) use roles::LOOKS;
+#[cfg(any(test, feature = "count-looks"))]
+pub use roles::LOOKS;
 use roles::{Role, Roles};
-pub(crate) use view::Ruling;
+pub use view::Ruling;
 
 /// One supervisor incarnation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct NodeId(pub(crate) u64);
+pub struct NodeId(pub u64);
 
 /// A role of one supervisor, never given to another role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct RoleIx(pub(crate) u64);
+pub struct RoleIx(pub u64);
 
 /// One armed delay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct ArmingId(pub(crate) u64);
+pub struct ArmingId(pub u64);
 
 /// The record of one supervised crash. A crash whose record could not be
 /// reserved has none, and the process already counts it as unrecovered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct FaultId(pub(crate) NonZeroU64);
+pub struct FaultId(pub NonZeroU64);
 
 impl FaultId {
     /// The record numbered `raw`, or `None` for a crash that has none.
-    pub(crate) fn new(raw: u64) -> Option<Self> {
+    pub fn new(raw: u64) -> Option<Self> {
         NonZeroU64::new(raw).map(Self)
     }
 }
 
 /// What holds a role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum Occupant {
+pub enum Occupant {
     Actor(u64),
     Supervisor(NodeId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum Request {
+pub enum Request {
     Stop,
     Terminate,
 }
@@ -76,7 +74,7 @@ pub(crate) enum Request {
 /// What an `#[on(crash)]` hook answered; a child without one answers
 /// `Restart`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Answer {
+pub enum Answer {
     Restart,
     GiveUp,
     Escalate,
@@ -84,7 +82,7 @@ pub(crate) enum Answer {
 
 /// How a crash settles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     Recovered,
     /// The program declared that the child stays down.
     Accepted,
@@ -92,7 +90,7 @@ pub(crate) enum Outcome {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Strategy {
+pub enum Strategy {
     OneForOne,
     OneForAll,
     RestForOne,
@@ -100,10 +98,10 @@ pub(crate) enum Strategy {
 
 /// The ends a role comes back from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Returns {
-    pub(crate) stopped: bool,
-    pub(crate) terminated: bool,
-    pub(crate) crashed: bool,
+pub struct Returns {
+    pub stopped: bool,
+    pub terminated: bool,
+    pub crashed: bool,
 }
 
 impl Returns {
@@ -117,26 +115,27 @@ impl Returns {
 
 /// A role as its supervisor declares it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Declared {
-    pub(crate) returns: Returns,
+pub struct Declared {
+    pub returns: Returns,
     /// The declaration the role belongs to; every member of a set shares one.
-    pub(crate) declaration: u32,
-    pub(crate) set: bool,
+    pub declaration: u32,
+    pub set: bool,
     /// The role's place in start order.
-    pub(crate) start: u32,
-    pub(crate) backoff: Option<Backoff>,
+    pub start: u32,
+    pub backoff: Option<Backoff>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Backoff {
-    pub(crate) initial: u64,
-    pub(crate) maximum: u64,
+pub struct Backoff {
+    pub initial: u64,
+    pub maximum: u64,
     delay: u64,
     installed: Option<u64>,
 }
 
 impl Backoff {
-    pub(crate) fn new(initial: u64, maximum: u64) -> Self {
+    #[must_use]
+    pub fn new(initial: u64, maximum: u64) -> Self {
         Self {
             initial,
             maximum,
@@ -218,6 +217,15 @@ enum Heir {
     Settled(Outcome),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Failing {
+    /// When it began, which is when its restart counts.
+    since: u64,
+    /// The budget was spent before its turn, and no restart was about to take
+    /// the role. It reads as gone since, so no later restart brings it back.
+    beyond: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Node {
     /// The role this supervisor was made for. Known before its construction
@@ -228,8 +236,8 @@ struct Node {
     window: u64,
     /// When each restart it still counts was charged, in order.
     restarts: Vec<u64>,
-    /// When each role that fails began to, which is when its restart counts.
-    failing: BTreeMap<RoleIx, u64>,
+    /// The roles that fail and have yet to return.
+    failing: BTreeMap<RoleIx, Failing>,
     /// The first role its budget could not restart, and the restarts it had
     /// made. It gives up once no construction is under way.
     refused: Option<(RoleIx, u64)>,
@@ -242,7 +250,8 @@ struct Node {
     roles: Roles,
 }
 
-pub(crate) enum Event {
+#[derive(Clone, Debug)]
+pub enum Event {
     /// A supervisor exists and is about to start its children.
     Created {
         node: NodeId,
@@ -331,7 +340,7 @@ pub(crate) enum Event {
 
 /// What a restart's construction made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Built {
+pub enum Built {
     Up(Occupant),
     /// The replacement faulted in its `init`, which is a crash of its role
     /// (spec 5.5).
@@ -341,7 +350,7 @@ pub(crate) enum Built {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Command {
+pub enum Command {
     /// End an actor. A later command for the same actor raises the request.
     EndActor {
         node: NodeId,
@@ -411,7 +420,7 @@ pub(crate) enum Command {
 
 /// The answer to a set member that a program starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Admission {
+pub enum Admission {
     Joined,
     /// A restart is under way, and the member joins what it leaves.
     Wait,
@@ -421,8 +430,10 @@ pub(crate) enum Admission {
 
 /// The supervisors of one tree.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) struct Forest {
+pub struct Forest {
     nodes: BTreeMap<NodeId, Node>,
+    /// The top-level supervisor.
+    root: Option<NodeId>,
     faults: Faults,
     recoveries: Recoveries,
     /// The requests that wait for a role to return, by its path from the
@@ -434,10 +445,17 @@ pub(crate) struct Forest {
     commands: Vec<Command>,
 }
 
+impl Node {
+    fn has_spent_budget(&self) -> bool {
+        self.restarts.len() as u64 >= self.intensity
+    }
+}
+
 impl Forest {
     /// Apply one event at time `now`, and return what it leaves to do.
     #[must_use]
-    pub(crate) fn apply(&mut self, event: Event, now: u64) -> Vec<Command> {
+    pub fn apply(&mut self, event: Event, now: u64) -> Vec<Command> {
+        let member = self.member_of(&event);
         match event {
             Event::Created {
                 node,
@@ -446,6 +464,9 @@ impl Forest {
                 intensity,
                 window,
             } => {
+                if parent.is_none() {
+                    self.root = Some(node);
+                }
                 self.nodes.insert(
                     node,
                     Node {
@@ -523,25 +544,62 @@ impl Forest {
             Event::RequestNode { node, request } => self.request_node(node, request, now),
             Event::Ending { node } => self.begin_end(node, End::Asked(Request::Stop)),
             Event::ProgramEnd => self.program_end(now),
-            Event::Cut => {
-                self.cut = true;
-                let all: Vec<_> = self.recoveries.walk().map(|(id, _)| id).collect();
-                for recovery in all {
-                    self.abandon(recovery);
-                }
-            }
+            Event::Cut => self.cut_all(),
             Event::CutNothing => self.cut = false,
             Event::Released { node } => self.forget(node),
         }
+        self.follow_up(member, now);
+        std::mem::take(&mut self.commands)
+    }
+
+    fn cut_all(&mut self) {
+        self.cut = true;
+        let all: Vec<_> = self.recoveries.walk().map(|(id, _)| id).collect();
+        for recovery in all {
+            self.abandon(recovery);
+        }
+    }
+
+    /// The set member that `event` is about and nothing else.
+    fn member_of(&self, event: &Event) -> Option<(NodeId, RoleIx)> {
+        let (node, role) = match event {
+            Event::Crashed { node, role, .. }
+            | Event::Ended { node, role, .. }
+            | Event::Built { node, role, .. }
+            | Event::EndBegun { node, role, .. } => (*node, *role),
+            Event::RequestRole { node, path, .. } => match path[..] {
+                [role] => (*node, role),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let slot = self.role(node, role)?;
+        slot.declared.set.then_some((node, role))
+    }
+
+    /// What an event can change besides what it says. It is about `member`
+    /// alone, if there is one.
+    fn follow_up(&mut self, member: Option<(NodeId, RoleIx)>, now: u64) {
         self.apply_held(now);
         self.drop_spent_requests();
-        std::mem::take(&mut self.commands)
+        // An event can take away what was to bring a role back. No parent
+        // takes over from the top-level supervisor alone, and once that ends,
+        // no role returns.
+        let root = self.root.filter(|root| !self.is_ending(*root));
+        let Some(root) = root else {
+            return;
+        };
+        match member {
+            // No other role returns because of a member.
+            Some((node, role)) if node == root => self.rule_out_failing(root, [role]),
+            _ => self.rule_out_all_failing(root),
+        }
     }
 
     /// Take in a set member whose `init` returned, as the occupant of a new
     /// `role`. The answer and the member's place are one step, so no stop
     /// comes between them.
-    pub(crate) fn admit(
+    pub fn admit(
         &mut self,
         node: NodeId,
         role: RoleIx,
@@ -568,16 +626,27 @@ impl Forest {
 
     /// Whether `node` takes in no more members: it, or a supervisor above it,
     /// ends or was asked to (spec 5.1). A stop held behind a restart counts,
-    /// because that restart may wait on the start.
-    pub(crate) fn refuses_starts(&self, node: NodeId) -> bool {
+    /// because that restart may wait on the start. So does a construction whose
+    /// restart was cut.
+    #[must_use]
+    pub fn refuses_starts(&self, node: NodeId) -> bool {
         self.upward(node).any(|at| {
             self.nodes.get(&at).is_none_or(|state| {
                 state.end.is_some()
                     || state.held
                     || state.parent.is_some_and(|(parent, role)| {
-                        self.waiting.contains_key(&(parent, vec![role]))
+                        self.waiting.contains_key(&(parent, vec![role])) || self.is_orphaned(at)
                     })
             })
+        })
+    }
+
+    /// Whether no role waits for `node`, which is under construction.
+    fn is_orphaned(&self, node: NodeId) -> bool {
+        let parent = self.nodes.get(&node).and_then(|state| state.parent);
+        parent.is_some_and(|(parent, role)| {
+            !self.holds(parent, role, Occupant::Supervisor(node))
+                && self.own_ruling(parent, role) == Ruling::Gone
         })
     }
 
@@ -602,12 +671,14 @@ impl Forest {
         std::iter::successors(Some(node), |at| Some(self.nodes.get(at)?.parent?.0))
     }
 
-    pub(crate) fn is_below(&self, node: NodeId, above: NodeId) -> bool {
+    #[must_use]
+    pub fn is_below(&self, node: NodeId, above: NodeId) -> bool {
         self.upward(node).any(|at| at == above)
     }
 
     /// Whether `node` or a supervisor above it has begun to end.
-    pub(crate) fn is_ending(&self, node: NodeId) -> bool {
+    #[must_use]
+    pub fn is_ending(&self, node: NodeId) -> bool {
         self.upward(node)
             .any(|at| self.nodes.get(&at).is_none_or(|node| node.end.is_some()))
     }
@@ -691,10 +762,24 @@ impl Forest {
         }
     }
 
+    /// From here on `role` stays gone, if it reads so.
+    fn rule_out(&mut self, node: NodeId, role: RoleIx) {
+        let beyond = !self.can_return(node, role);
+        let state = self.nodes.get_mut(&node);
+        if let Some(failing) = state.and_then(|state| state.failing.get_mut(&role)) {
+            failing.beyond = beyond;
+        }
+    }
+
     fn begin_failing(&mut self, node: NodeId, role: RoleIx, now: u64) {
         if let Some(state) = self.nodes.get_mut(&node) {
-            state.failing.insert(role, now);
+            let failing = Failing {
+                since: now,
+                beyond: false,
+            };
+            state.failing.insert(role, failing);
         }
+        self.rule_out(node, role);
     }
 
     fn ended(
@@ -738,7 +823,10 @@ impl Forest {
         }
         match was {
             // Its restart was cut while it still ended.
-            State::GaveUp | State::Taken if fault.is_none() && !self.is_awaited(node, role) => {
+            State::Taken if fault.is_none() && !self.is_awaited(node, role) => {
+                self.spend(node, role);
+            }
+            State::GaveUp if fault.is_none() && !self.returns_by_restart(node, role) => {
                 self.spend(node, role);
             }
             // A restart does not start it again.
@@ -804,7 +892,7 @@ impl Forest {
             return;
         }
         match self.heir(node) {
-            Some(Heir::Recovery(recovery)) => self.faults.assign(fault, recovery),
+            Some(Heir::Recovery(recovery)) => self.assign(fault, recovery),
             Some(Heir::Settled(outcome)) => self.settle(fault, outcome),
             None => {
                 let outcome = if answer == Answer::Escalate && self.stays_down(node) {
@@ -827,10 +915,12 @@ impl Forest {
     }
 
     /// Who answers for `node`: the nearest supervisor at or above it whose
-    /// place a restart took.
+    /// place a restart took, or that a restart is constructing.
     fn heir(&self, node: NodeId) -> Option<Heir> {
-        self.upward(node)
-            .find_map(|at| self.nodes.get(&at).and_then(|node| node.heir))
+        self.upward(node).find_map(|at| {
+            let heir = self.nodes.get(&at)?.heir;
+            heir.or_else(|| self.builder(at).map(Heir::Recovery))
+        })
     }
 
     fn settle(&mut self, fault: FaultId, outcome: Outcome) {
@@ -1014,7 +1104,8 @@ impl Forest {
     /// The supervisor in `role`, or under construction for it, unless it is
     /// being replaced or ends.
     fn next_holder(&self, node: NodeId, role: RoleIx) -> Option<NodeId> {
-        if self.is_taken(node, role) && self.role(node, role)?.occupant.is_some() {
+        let taken = self.is_taken(node, role) && self.role(node, role)?.occupant.is_some();
+        if taken || self.own_ruling(node, role) == Ruling::Gone {
             return None;
         }
         self.nodes
@@ -1097,7 +1188,7 @@ impl Forest {
                 .find(|(id, node)| node.held && !self.waits_for_crash(**id))
                 .map(|(id, _)| *id);
             if let Some(node) = ready {
-                self.release_stop(node);
+                self.release_stop(node, now);
                 continue;
             }
             // One for a role further down goes to a supervisor that is back.
@@ -1144,13 +1235,14 @@ impl Forest {
     }
 
     /// Carry out the stop `node` holds.
-    fn release_stop(&mut self, node: NodeId) {
+    fn release_stop(&mut self, node: NodeId, now: u64) {
         let Some(state) = self.nodes.get_mut(&node) else {
             return;
         };
         state.held = false;
         match state.parent {
             Some((parent, role)) => {
+                self.begin_failing(parent, role, now);
                 self.end_occupant(parent, role, State::Requested(Request::Stop), Request::Stop);
             }
             None => self.begin_end(node, End::Asked(Request::Stop)),
@@ -1165,10 +1257,28 @@ impl Forest {
             .map(|(id, _)| id)
             .collect();
         for recovery in building {
-            let node = self.recoveries[&recovery].node;
+            // It may be gone with its supervisor, which one further up took.
+            let Some(state) = self.recoveries.get(recovery) else {
+                continue;
+            };
+            let node = state.node;
+            if let Phase::Building { role } = state.phase {
+                // Its last replacement may have failed already, for a restart
+                // that is yet to run.
+                let others = self.recoveries.of(node, role);
+                let failed: Vec<_> = others
+                    .filter(|(id, other)| *id != recovery && other.failed.contains(&role))
+                    .map(|(id, _)| id)
+                    .collect();
+                for failed in failed {
+                    self.decline_delayed(failed, role, now);
+                }
+            }
             self.abandon(recovery);
             self.resume_waiting(node, now);
         }
+        // What waited for these restarts is now a supervisor's to hold.
+        self.apply_held(now);
         let held: Vec<_> = self
             .nodes
             .iter()
@@ -1176,12 +1286,12 @@ impl Forest {
             .map(|(id, _)| *id)
             .collect();
         for node in held {
-            self.release_stop(node);
+            self.release_stop(node, now);
         }
     }
 
     /// Forget a set member's role, whose slot another member can use now.
-    pub(crate) fn retire(&mut self, node: NodeId, role: RoleIx) {
+    pub fn retire(&mut self, node: NodeId, role: RoleIx) {
         if let Some(state) = self.nodes.get_mut(&node) {
             state.roles.remove(role);
             state.failing.remove(&role);
@@ -1204,7 +1314,7 @@ impl Forest {
 
 impl Returns {
     /// A `temporary` role.
-    pub(crate) const NEVER: Self = Self {
+    pub const NEVER: Self = Self {
         stopped: false,
         terminated: false,
         crashed: false,

@@ -67,13 +67,13 @@ impl Error for HttpError {}
 impl Display for HttpError {
     fn fmt(self) -> string {
         match self {
-            .InvalidRequest(detail) => f"HTTP invalid request: {detail}",
-            .Connect(detail) => f"HTTP connect failed: {detail}",
-            .TimedOut(detail) => f"HTTP request timed out: {detail}",
-            .Protocol(detail) => f"HTTP protocol error: {detail}",
-            .BodyTooLarge(limit) => f"HTTP response body exceeds {limit} bytes",
-            .InvalidUtf8(detail) => f"HTTP invalid UTF-8: {detail}",
-            .Cancelled => "HTTP request: cancelled by a shutdown request",
+            .InvalidRequest(detail) => f"InvalidRequest: {detail}",
+            .Connect(detail) => f"Connect: {detail}",
+            .TimedOut(detail) => f"TimedOut: {detail}",
+            .Protocol(detail) => f"Protocol: {detail}",
+            .BodyTooLarge(limit) => f"BodyTooLarge: the response body passes {limit} bytes",
+            .InvalidUtf8(detail) => f"InvalidUtf8: {detail}",
+            .Cancelled => "Cancelled: cancelled by a shutdown request",
         }
     }
 }

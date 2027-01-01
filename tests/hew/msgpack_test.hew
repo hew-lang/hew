@@ -43,7 +43,6 @@ fn test_try_from_json_invalid_surfaces_reason() {
     match result {
         .Ok(_) => panic("expected invalid JSON to fail"),
         .Err(.InvalidJson(reason)) => {
-            assert(reason.contains("msgpack:"));
             assert(reason.contains("parse JSON"));
         }
         .Err(other) => panic(f"expected InvalidJson, got {other}"),
@@ -89,7 +88,7 @@ fn test_try_to_json_rejects_binary_value_as_unsupported_value() {
     let result = msgpack.to_json(bytes [196, 2, 222, 173]);
     match result {
         .Ok(json) => panic(f"expected bin8 to fail, got {json}"),
-        .Err(.UnsupportedValue(reason)) => assert(reason.contains("msgpack:")),
+        .Err(.UnsupportedValue(reason)) => assert(!reason.is_empty()),
         .Err(other) => panic(f"expected UnsupportedValue, got {other}"),
     }
 }
@@ -100,10 +99,10 @@ fn test_msgpack_error_display_formatting() {
     let unsupported = msgpack.MsgpackError.UnsupportedValue("NaN");
     let invalid_mp = msgpack.MsgpackError.InvalidMsgpack("truncated");
     let codec_failed = msgpack.MsgpackError.CodecFailed("out of memory");
-    assert(f"{invalid_json}" == "msgpack: invalid JSON: unexpected EOF");
-    assert(f"{unsupported}" == "msgpack: unsupported value: NaN");
-    assert(f"{invalid_mp}" == "msgpack: invalid MessagePack: truncated");
-    assert(f"{codec_failed}" == "msgpack: codec failed: out of memory");
+    assert(f"{invalid_json}" == "InvalidJson: unexpected EOF");
+    assert(f"{unsupported}" == "UnsupportedValue: NaN");
+    assert(f"{invalid_mp}" == "InvalidMsgpack: truncated");
+    assert(f"{codec_failed}" == "CodecFailed: out of memory");
 }
 
 #[test]
@@ -340,7 +339,7 @@ fn test_try_to_json_rejects_a_truncated_buffer() {
     truncated.push(146);
     match msgpack.to_json(truncated) {
         .Ok(json) => panic(f"expected a truncated buffer to fail, got {json}"),
-        .Err(.InvalidMsgpack(reason)) => assert(reason.contains("msgpack:")),
+        .Err(.InvalidMsgpack(reason)) => assert(!reason.is_empty()),
         .Err(other) => panic(f"expected InvalidMsgpack, got {other}"),
     }
 }

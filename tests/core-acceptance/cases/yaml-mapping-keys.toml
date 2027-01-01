@@ -7,5 +7,5 @@ timeout_seconds = 15
 engines = ["threads", "wasi"]
 
 [case.expected]
-stdout = "0\n[a, b]\ntrue\nOk([c])\n2 3\ntrue\nOk([1.5, 2, null, true])\nvalue: expected Object, found Null\nvalue: expected Object, found Array\nvalue: expected Object, found Integer\ntrue\ntrue\ntrue\ntrue\n"
+stdout = "0\n[a, b]\ntrue\nOk([c])\n2 3\ntrue\nOk([1.5, 2, null, true])\nWrongKind: expected Object, found Null\nWrongKind: expected Object, found Array\nWrongKind: expected Object, found Integer\ntrue\ntrue\ntrue\ntrue\n"
 exit = 0

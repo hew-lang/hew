@@ -448,9 +448,6 @@ impl StreamBacking for ChannelStream {
         self.core.is_typed().then(|| self.core.clone())
     }
     fn next(&mut self) -> Option<Item> {
-        // Default (non-suspending) callers block the foreign thread on the core
-        // condvar. Suspending callers never reach here — they go through
-        // `hew_stream_await_next` + `hew_stream_pop_bytes`.
         if self.core.is_typed() {
             self.core.typed_content_recv(true)
         } else {
@@ -2103,65 +2100,6 @@ pub unsafe extern "C" fn hew_stream_next_view(
 
 // ── Deadline-cancel cleanup callback ────────────────────────────────────────
 
-/// Per-suspend cancel context for `await stream.recv()`: holds both the read
-/// slot and the stream handle so the cleanup callback can cancel + detach.
-///
-/// Allocated as an alloca in the coroutine frame (codegen side) so its lifetime
-/// spans the coro.suspend — the spilling pass moves it into the frame object.
-#[repr(C)]
-#[allow(
-    dead_code,
-    reason = "fields accessed via FFI from codegen-emitted LLVM IR, not from Rust"
-)]
-pub struct HewStreamRecvCancelCtx {
-    /// The `HewReadSlot` this recv registered against.
-    pub slot: *mut crate::read_slot::HewReadSlot,
-    /// The `HewStream` handle the recv is registered against.
-    pub stream: *mut HewStream,
-}
-
-impl std::fmt::Debug for HewStreamRecvCancelCtx {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HewStreamRecvCancelCtx")
-            .field("slot", &self.slot)
-            .field("stream", &self.stream)
-            .finish()
-    }
-}
-
-/// Await-cancel cleanup callback for a suspending `await stream.recv()`.
-///
-/// Fires when the deadline timer wins the one-shot CAS (`TimedOut`) or an
-/// explicit cancel wins (`Cancelled`).  Cancels the read slot and detaches the
-/// stream core's in-flight consumer reference so the core never tries to wake
-/// a freed slot.
-///
-/// # Safety
-///
-/// `source` must be a `*mut HewStreamRecvCancelCtx` allocated in the caller's
-/// coroutine frame.  The underlying slot and stream must still be alive.
-pub unsafe extern "C" fn hew_stream_recv_cancel_cleanup(
-    source: *mut std::ffi::c_void,
-    _status: i32,
-) {
-    let ctx = source.cast::<HewStreamRecvCancelCtx>();
-    if ctx.is_null() {
-        return;
-    }
-    // SAFETY: ctx is a valid frame-alloca; slot and stream pointers are alive.
-    let slot = unsafe { (*ctx).slot };
-    // SAFETY: same frame-alloca guarantee as slot above.
-    let stream = unsafe { (*ctx).stream };
-    if !slot.is_null() {
-        // SAFETY: slot is alive (frame alloca).
-        unsafe { crate::read_slot::hew_read_slot_cancel(slot) };
-    }
-    if !stream.is_null() {
-        // SAFETY: stream is alive and core still holds a reference to the slot.
-        unsafe { hew_stream_detach_await(stream, slot) };
-    }
-}
-
 /// Close (discard) a stream.
 ///
 /// # Safety
@@ -2358,7 +2296,7 @@ pub unsafe extern "C" fn hew_sink_release_begin(
         // SAFETY: cleanup retains the endpoint after its active producer drains.
         unsafe { leave_unfinished(sink) };
     }
-    let (layout, discarded) = if let Some(actor) = owner.filter(|_| !sink.is_null()) {
+    if let Some(actor) = owner.filter(|_| !sink.is_null()) {
         // SAFETY: a live channel sink retains its core through cursor completion.
         let shared = unsafe { sender::shared(sink) };
         // SAFETY: an unfinished endpoint pins its underlying core until native finish.
@@ -2371,11 +2309,11 @@ pub unsafe extern "C" fn hew_sink_release_begin(
                 sink_channel_core(sink)
             }
         };
-        channel.map_or_else(|| (None, Vec::new()), |core| core.fault_close_take(actor))
-    } else {
-        (None, Vec::new())
-    };
-    HewReleaseCursor::envelopes(discarded, layout, ReleaseItem::Sink { sink })
+        if let Some(core) = channel {
+            core.fault_close(actor);
+        }
+    }
+    HewReleaseCursor::envelopes(Vec::new(), None, ReleaseItem::Sink { sink })
 }
 
 /// End the content a native library delivers where it stands: `sink` is
@@ -2633,36 +2571,6 @@ pub unsafe extern "C" fn hew_sink_write_bytes(
 // the existing blocking FFI. See `crate::channel_core` for the wake discipline.
 // the existing blocking FFI. See `crate::channel_core` for the wake discipline.
 
-/// Register a suspending consumer for `await stream.recv()`.
-///
-/// Returns [`crate::channel_core::STREAM_AWAIT_READY`] when the bind can proceed
-/// immediately (an item is queued, the producer closed, or this is a
-/// non-channel backing), or [`crate::channel_core::STREAM_AWAIT_SUSPEND`] after
-/// parking the consumer's continuation on `slot`.
-///
-/// # Safety
-///
-/// `stream` is a live stream handle; `actor` is the awaiting actor
-/// (`hew_actor_self`); `slot` is a live read slot the caller created.
-pub unsafe extern "C" fn hew_stream_await_next(
-    stream: *mut HewStream,
-    actor: *mut crate::actor::HewActor,
-    slot: *mut crate::read_slot::HewReadSlot,
-) -> i32 {
-    // SAFETY: the caller retains this optional stream until the wait drains.
-    if stream.is_null() || unsafe { (*stream).exhausted() } {
-        return crate::channel_core::STREAM_AWAIT_READY;
-    }
-    // SAFETY: stream is a valid HewStream per caller contract.
-    let channel = unsafe { (*stream).channel.as_ref() };
-    match channel {
-        // SAFETY: the core is alive (the stream holds an Arc clone); `actor` /
-        // `slot` validity is the caller's contract.
-        Some(core) => unsafe { core.await_next(actor, slot) },
-        None => crate::channel_core::STREAM_AWAIT_READY,
-    }
-}
-
 // ── Layout-witness element path (generic Stream<T> width) ────────────────────
 //
 // The `*_layout` entries carry ANY element type the compiler can describe
@@ -2901,51 +2809,6 @@ pub unsafe extern "C" fn hew_stream_try_next_layout(
     unsafe {
         crate::channel_common::decode_elem_envelope(item, out, layout, "hew_stream_try_next_layout")
     }
-}
-
-/// Detach an abandoned suspending consumer (the codegen abandon edge). Releases
-/// the channel core's in-flight ref on `slot` if it is still registered.
-///
-/// # Safety
-///
-/// `stream` is a valid stream handle; `slot` is the consumer's read slot.
-pub unsafe extern "C" fn hew_stream_detach_await(
-    stream: *mut HewStream,
-    slot: *mut crate::read_slot::HewReadSlot,
-) {
-    if stream.is_null() {
-        return;
-    }
-    // SAFETY: stream is valid per caller contract.
-    if let Some(core) = unsafe { (*stream).channel.as_ref() } {
-        // SAFETY: the core is alive (stream holds an Arc clone); slot is the
-        // consumer's read slot.
-        unsafe { core.detach_consumer(slot) };
-    }
-}
-
-/// Detach an abandoned suspending producer (the codegen abandon edge). Releases
-/// the channel core's in-flight ref on `slot` and drops the parked item.
-///
-/// # Safety
-///
-/// `sink` is a valid sink handle; `slot` is the producer's read slot.
-pub unsafe extern "C" fn hew_sink_detach_await(
-    sink: *mut HewSink,
-    slot: *mut crate::read_slot::HewReadSlot,
-) {
-    if sink.is_null() {
-        return;
-    }
-    // SAFETY: sink is valid per caller contract.
-    let core_raw = unsafe { (*sink).channel_core_ptr() };
-    if core_raw.is_null() {
-        return;
-    }
-    // SAFETY: core_raw borrows the sink's live `Arc<ChannelCore>`.
-    let core = unsafe { &*core_raw.cast::<crate::channel_core::ChannelCore>() };
-    // SAFETY: slot is the producer's read slot.
-    unsafe { core.detach_producer(slot) };
 }
 
 // ── Non-blocking stream read / sink write ─────────────────────────────────────
@@ -5054,6 +4917,15 @@ mod tests {
                     ptr::null_mut(),
                 ),
                 2
+            );
+            assert_eq!(
+                crate::stream::native::hew_stream_write_ready_native(
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null(),
+                    ptr::null(),
+                ),
+                0
             );
             assert!(crate::stream::native::hew_stream_read_start_native(
                 ptr::null_mut(),

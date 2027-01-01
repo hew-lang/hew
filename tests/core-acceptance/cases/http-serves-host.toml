@@ -1,0 +1,11 @@
+[[case]]
+id = "http-serves-host"
+intent = "A server answers whole, streamed and unknown requests, and a server error for a request it dropped. The browser host test sends the same requests from the page."
+source = "cases/http-serves-host.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "module"]
+
+[case.expected]
+stdout = "/ 200 <h1>Visit 1</h1>\n/ 200 <h1>Visit 2</h1>\n/stream 200 chunk 0;chunk 1;chunk 2;\ndropped\n/drop 500 \n/missing 404 not found\n/stop 200 bye\nstopped\n"
+exit = 0

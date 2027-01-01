@@ -1,0 +1,70 @@
+// The item that an actor sends counts toward its heap limit until the pipe takes
+// it, whether or not the pipe has room at once.
+import std.stream;
+
+type Big {
+    a: i64;
+    b: i64;
+    c: i64;
+    d: i64;
+    e: i64;
+    f: i64;
+    g: i64;
+    h: i64;
+}
+
+fn big(i: i64) -> Big {
+    Big { a: i, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }
+}
+
+#[max_heap(63)]
+actor Hand {
+    receive fn run(tx: Sink<Big>) {
+        let _ = tx.send(big(1));
+    }
+}
+
+#[max_heap(63)]
+actor Forks {
+    receive fn run(tx: Sink<Big>) {
+        let sends = fork {
+            let _ = tx.send(big(2));
+        };
+        await sends;
+    }
+}
+
+#[max_heap(256)]
+actor Fits {
+    receive fn run(tx: Sink<Big>) {
+        for i in 0..20 {
+            let _ = tx.send(big(i));
+        }
+    }
+}
+
+fn show(label: string, result: Result<(), ActorError>) {
+    match result {
+        .Ok(_) => println(f"{label}: sent"),
+        .Err(.Trapped(info)) => println(f"{label}: {info.kind:?}"),
+        .Err(_) => println(f"{label}: no reply"),
+    }
+}
+
+fn pipe() -> (Sink<Big>, Stream<Big>) {
+    stream.pipe(32).expect("pipe")
+}
+
+fn main() {
+    let (hand, _from_hand) = pipe();
+    show("hand", (spawn Hand).run(hand));
+    let (forks, _from_forks) = pipe();
+    show("forks", (spawn Forks).run(forks));
+    let (fits, items) = pipe();
+    show("fits", (spawn Fits).run(fits));
+    var n = 0;
+    for item in items {
+        n += item.a;
+    }
+    println(n);
+}

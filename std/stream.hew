@@ -76,8 +76,8 @@ pub enum PipeError {
 impl Display for PipeError {
     fn fmt(self) -> string {
         match self {
-            PipeError.InvalidCapacity(capacity) => f"stream.pipe: invalid capacity {capacity} (must be >= 0)",
-            PipeError.AllocationFailed(detail) => f"stream.pipe: allocation failed: {detail}",
+            PipeError.InvalidCapacity(capacity) => f"InvalidCapacity: {capacity} (must be >= 0)",
+            PipeError.AllocationFailed(detail) => f"AllocationFailed: {detail}",
         }
     }
 }
@@ -186,11 +186,11 @@ pub enum CodecError {
 impl Display for CodecError {
     fn fmt(self) -> string {
         match self {
-            CodecError.InvalidConfig(detail) => f"invalid codec configuration: {detail}",
-            CodecError.FrameTooLarge { declared, max } => f"frame too large: declared {declared} bytes exceeds maximum {max}",
-            CodecError.UnexpectedEof => "unexpected end of stream: incomplete frame",
-            CodecError.Malformed(detail) => f"malformed frame: {detail}",
-            CodecError.Io(error) => f"frame read failed: {error}",
+            CodecError.InvalidConfig(detail) => f"InvalidConfig: {detail}",
+            CodecError.FrameTooLarge { declared, max } => f"FrameTooLarge: declared {declared} bytes exceeds maximum {max}",
+            CodecError.UnexpectedEof => "UnexpectedEof: the stream ended inside a frame",
+            CodecError.Malformed(detail) => f"Malformed: {detail}",
+            CodecError.Io(error) => f"Io: {error}",
         }
     }
 }

@@ -981,16 +981,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// The fault-site id of `block`'s terminator: its index in the module's
     /// site table.
     fn terminator_site(&self, block: &PhysicalBlock) -> Option<u32> {
-        let index = u32::try_from(block.ops.len())
-            .expect("verified physical operation count fits a u32 index");
-        let attribution = self.module.debug.functions.get(&self.function.callable)?;
-        let offset = attribution.sites.get(&(block.id, index))?.offset;
-        self.module
-            .debug
-            .fault_site_id(hew_mir::physical::SemSourceSite {
-                file: attribution.file,
-                offset,
-            })
+        let debug = &self.module.debug;
+        let attribution = debug.functions.get(&self.function.callable)?;
+        debug.fault_site_id(attribution.terminator_fault_site(block)?)
     }
 
     /// Record fault-site id `site` on the active fault.

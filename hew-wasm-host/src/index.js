@@ -2,9 +2,11 @@
 // --link=dynamic`: a side module of a few KB, linked at load time against the
 // release's shared runtime module (`hew_runtime.wasm`, runtime plus std).
 
+import { createNet, noNet, supportsHttp } from "./net.js";
+import { stackCheck } from "./stack.js";
 import { BudgetExceeded, createWasi, Exit } from "./wasi.js";
 
-export { BudgetExceeded, createWasi, Exit };
+export { BudgetExceeded, createWasi, Exit, supportsHttp };
 
 const IDENTITY_SECTION = "hew.runtime";
 const MAX_TIMEOUT_MS = 0x7fffffff;
@@ -120,7 +122,10 @@ async function link(runtime, program, runGuest) {
       if (!Object.hasOwn(ex, name) || typeof ex[name] !== "function") {
         throw new RuntimeMismatch(`the runtime does not provide ${name}`);
       }
-      env[name] = ex[name];
+      env[name] =
+        name === "hew_stack_check"
+          ? stackCheck(ex, program, isStackOverflow)
+          : ex[name];
     } else if (Object.hasOwn(got, module) && kind === "global") {
       got[module][name] = new WebAssembly.Global(
         { value: "i32", mutable: true },
@@ -218,11 +223,24 @@ export async function runWithStart(options, onStart) {
     );
   }
 
+  if (usesNet(programModule) && !supportsHttp) {
+    throw new Error(
+      "this browser is too old to run programs that use HTTP; they need Chrome or Edge 137, Firefox 153, or Safari 27",
+    );
+  }
+
   return takeTurn(() => {
     onStart?.();
     return execute(options, runtimeModule, programModule);
   });
 }
+
+/** Whether a program can wait for the network, which has to pause it. */
+const usesNet = (module) =>
+  WebAssembly.Module.imports(module).some(
+    ({ name }) =>
+      name.startsWith("hew_http_server_new") || name === "hew_async_http_send",
+  );
 
 async function execute(options, runtimeModule, programModule) {
   let sinkError = null;
@@ -248,34 +266,55 @@ async function execute(options, runtimeModule, programModule) {
     stderr: wrapSink(options.stderr),
     deadline,
   });
+  const net = usesNet(programModule)
+    ? createNet({
+        outside: options.outside === true,
+        fetch: globalThis.fetch?.bind(globalThis),
+        onListen: options.onListen,
+        onWait: options.onWait,
+        elapse: wasi.elapse,
+      })
+    : null;
+  if (net) options.onNet?.(net);
   const replayable = wasi.replayable;
   const files = () => wasi.files();
   let inGuest = false;
   let failure;
+  const guestFailed = (error) => {
+    if (error === sinkError || !isStackOverflow(error)) throw error;
+    // The engine already unwound the guest. Never re-enter it.
+    failure = "StackOverflow (215)";
+    wasi.writeStderr(`hew: failure: ${failure}\n`);
+    throw new Exit(1);
+  };
   const runGuest = (fn) => {
     inGuest = true;
     try {
       fn();
     } catch (error) {
-      if (error === sinkError || !isStackOverflow(error)) throw error;
-      // The engine already unwound the guest. Never re-enter it.
-      failure = "StackOverflow (215)";
-      wasi.writeStderr(`hew: failure: ${failure}\n`);
-      throw new Exit(1);
+      guestFailed(error);
     }
     inGuest = false;
   };
   try {
     const runtime = await WebAssembly.instantiate(runtimeModule, {
       wasi_snapshot_preview1: wasi.imports,
+      hew_net: net?.imports ?? noNet,
     });
     wasi.bind(runtime.exports.memory);
+    net?.bind(runtime.exports.memory);
     runGuest(() => runtime.exports.__wasm_call_ctors?.());
     const program = await link(runtime, programModule, runGuest);
     if (typeof program.exports._start !== "function") {
       throw new RuntimeMismatch("side module has no _start export");
     }
-    runGuest(() => program.exports._start());
+    if (net) {
+      inGuest = true;
+      await WebAssembly.promising(program.exports._start)().catch(guestFailed);
+      inGuest = false;
+    } else {
+      runGuest(() => program.exports._start());
+    }
     return { status: "exited", exitCode: 0, files: files(), replayable };
   } catch (error) {
     if (error === sinkError) throw error;
@@ -307,6 +346,8 @@ async function execute(options, runtimeModule, programModule) {
       };
     }
     throw error;
+  } finally {
+    net?.end();
   }
 }
 
@@ -316,16 +357,18 @@ const pendingRuns = new WeakMap();
 
 export function runInWorker(worker, options, sinks = {}) {
   const replayable = options.live !== true;
+  const refuse = (error) => ({
+    result: Promise.reject(error),
+    request: () => Promise.reject(new Error("the program is not running")),
+    cancel: () => {},
+  });
   if (terminatedWorkers.has(worker)) {
-    return {
-      result: Promise.reject(new Error("worker has been terminated")),
-      cancel: () => {},
-    };
+    return refuse(new Error("worker has been terminated"));
   }
   try {
     validateTimeLimit(options.timeLimitMs);
   } catch (error) {
-    return { result: Promise.reject(error), cancel: () => {} };
+    return refuse(error);
   }
 
   const pending = pendingRuns.get(worker) ?? new Set();
@@ -350,14 +393,21 @@ export function runInWorker(worker, options, sinks = {}) {
     listeners.length = 0;
   };
 
+  const asked = new Map();
+  let nextAsk = 1;
   let settled = false;
   let settle;
   let timer;
+  let timerFrom;
   const result = new Promise((resolve, reject) => {
     settle = (outcome, failed) => {
       if (settled) return;
       settled = true;
       cleanup();
+      for (const { reject } of asked.values()) {
+        reject(new Error("the program ended before it answered"));
+      }
+      asked.clear();
       (failed ? reject : resolve)(outcome);
     };
   });
@@ -394,16 +444,36 @@ export function runInWorker(worker, options, sinks = {}) {
       kill();
     }
   };
-  const { timeLimitMs } = options;
+  // The time budget, which stands still while the program waits for HTTP.
+  // The WASI deadline reports first if the guest makes a host call.
+  let budgetMs = (options.timeLimitMs ?? Infinity) + 50;
+  const resume = () => {
+    if (budgetMs > MAX_TIMEOUT_MS) return;
+    timerFrom = performance.now();
+    timer = setTimeout(() => stop("budget"), budgetMs);
+  };
+  const pause = () => {
+    clearTimeout(timer);
+    if (timerFrom !== undefined) budgetMs -= performance.now() - timerFrom;
+    timerFrom = undefined;
+  };
   add("message", (message) => {
     if (!message || message.runId !== runId) return;
-    if (message.started) {
-      // Worker startup, loading and earlier runs on this worker precede the
-      // guest's time budget. Allow the WASI deadline to report first if the guest makes a host call.
-      if (Number.isFinite(timeLimitMs) && timeLimitMs + 50 <= MAX_TIMEOUT_MS) {
-        timer = setTimeout(() => stop("budget"), timeLimitMs + 50);
-      }
-    } else if (message.stdout) deliver(sinks.stdout, message.stdout);
+    if (message.listen) return sinks.onListen?.(...message.listen);
+    if ("waiting" in message) return message.waiting ? pause() : resume();
+    if (message.head) return asked.get(message.ask)?.onHead?.(message.head);
+    if (message.chunk) return asked.get(message.ask)?.onChunk?.(message.chunk);
+    if (message.answer || message.refused) {
+      const ask = asked.get(message.ask);
+      asked.delete(message.ask);
+      if (message.answer) ask?.resolve(message.answer);
+      else ask?.reject(new Error(message.refused));
+      return;
+    }
+    // Worker startup, loading and earlier runs on this worker precede the
+    // guest's time budget.
+    if (message.started) resume();
+    else if (message.stdout) deliver(sinks.stdout, message.stdout);
     else if (message.stderr) deliver(sinks.stderr, message.stderr);
     else if (message.result) settle(message.result);
     else if (message.failure) {
@@ -438,5 +508,20 @@ export function runInWorker(worker, options, sinks = {}) {
   } catch (error) {
     settle(error instanceof Error ? error : new Error(String(error)), true);
   }
-  return { result, cancel: () => stop("cancelled") };
+  /** Send an HTTP request to a port the program listens on. */
+  const request = (message, { onHead, onChunk, signal } = {}) =>
+    new Promise((resolve, reject) => {
+      if (settled) return reject(new Error("the program is not running"));
+      const ask = nextAsk++;
+      const leave = () => {
+        if (!asked.delete(ask)) return;
+        worker.postMessage({ runId, ask, leave: true });
+        reject(new Error("the request was cancelled"));
+      };
+      asked.set(ask, { resolve, reject, onHead, onChunk });
+      if (signal?.aborted) return leave();
+      signal?.addEventListener("abort", leave, { once: true });
+      worker.postMessage({ runId, ask, request: message, stream: !!onChunk });
+    });
+  return { result, request, cancel: () => stop("cancelled") };
 }

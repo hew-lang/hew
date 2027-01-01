@@ -30,7 +30,7 @@ mod deadline;
 mod file;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) mod file_wasi;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(target_arch = "wasm32", path = "async_io/host_library.rs")]
 pub mod library;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod net;
@@ -183,7 +183,6 @@ pub(crate) enum IoValue {
     StdinLine(stdin::Line),
     /// An `#[offload]` call's environment holding its result.
     Offload(offload::OffloadEnv),
-    #[cfg(not(target_arch = "wasm32"))]
     Library(Box<dyn std::any::Any + Send>),
 }
 

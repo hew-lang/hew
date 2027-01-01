@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { BudgetExceeded, createWasi, Exit, identity, run, runInWorker, RuntimeMismatch } from '../src/index.js';
+import { stackCheck } from '../src/stack.js';
 
 const ALL_RIGHTS = 0x1fffffffn;
 const RIGHT_FD_READ = 1n << 1n;
@@ -114,6 +115,38 @@ function customSection(name, payloadBytes) {
 function identified(id) {
   return new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...customSection('hew.runtime', new TextEncoder().encode(id))]);
 }
+
+test('the engine probe preserves legacy modules and the runtime cleanup reserve', () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const runtime = {
+    memory,
+    hew_stack_check(slot, sp) {
+      memory.grow(1);
+      new DataView(memory.buffer).setUint32(slot, 1024, true);
+      return Number(sp < 512);
+    },
+  };
+  const module = (...sections) => new WebAssembly.Module(new Uint8Array([...identified('test'), ...sections.flat()]));
+  const guard = (m) => stackCheck(runtime, m, () => false);
+  const slot = 8;
+  const limit = () => new DataView(memory.buffer).getUint32(slot, true);
+  assert.equal(guard(module())(slot, 32000), 0);
+  assert.equal(limit(), 1024);
+
+  const checked = guard(module(customSection('hew.stack', [16, 0, 0, 0])));
+  assert.equal(checked(slot, 32000), 0);
+  const mark = limit();
+  assert.ok(mark > 1024 && mark < 32000);
+  assert.equal(checked(slot, 768), 0);
+  assert.equal(limit(), mark);
+  assert.equal(checked(slot, 400), 1);
+  assert.equal(limit(), mark);
+
+  const wide = guard(module(customSection('hew.stack', [0, 8, 0, 0])));
+  assert.equal(wide(slot, 32000), 0);
+  assert.ok(limit() > mark);
+});
+
 function buildFakeRuntime({ id, mallocReturn, dirtyMemory = false }) {
   // Exports: memory (1 page), __indirect_function_table (0..), __stack_pointer (mut i32),
   // malloc(i32)->i32, __wasm_call_ctors(), trigger_write() (writes "hi\n" via fd_write).
@@ -864,11 +897,11 @@ test('runInWorker cleans up listeners on reuse, isolates stale cancel(), and pre
   }
 });
 
-test('what a page downloads stays within 10 KB brotli', async () => {
+test('what a page downloads stays within 16 KB brotli', async () => {
   const { readFileSync } = await import('node:fs');
   const { brotliCompressSync } = await import('node:zlib');
-  const sources = ['index.js', 'wasi.js', 'worker.js'].map((f) => readFileSync(new URL(`../src/${f}`, import.meta.url)));
-  assert.ok(brotliCompressSync(Buffer.concat(sources)).length <= 10 * 1024);
+  const sources = ['index.js', 'net.js', 'stack.js', 'wasi.js', 'worker.js'].map((f) => readFileSync(new URL(`../src/${f}`, import.meta.url)));
+  assert.ok(brotliCompressSync(Buffer.concat(sources)).length <= 16 * 1024);
 });
 
 test('a virtual monotonic sleep leaves the live wall clock on host time', () => {

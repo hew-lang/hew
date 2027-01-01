@@ -589,7 +589,6 @@ fn outside_critical_sections() -> bool {
         && !crate::cont::crash_cleanup_draining()
         && !crate::signal::finalizing()
         && !crate::release_walker::walking()
-        && !crate::machine_emit::thread_queue_busy()
         && !crate::tracing::remote_source_active()
         && !crate::actor_native::wait_graph::selecting()
 }

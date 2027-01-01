@@ -6,7 +6,14 @@
 
 pub mod client;
 pub mod headers_vec;
+#[cfg_attr(target_family = "wasm", path = "http/host_server.rs")]
 pub mod server;
+mod server_entries;
+
+#[cfg(target_family = "wasm")]
+mod host;
+#[cfg(target_family = "wasm")]
+mod host_client;
 
 mod runtime;
 

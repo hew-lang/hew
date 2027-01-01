@@ -233,7 +233,6 @@ fn build_spawned_actor(
     init_state: *mut c_void,
 ) -> Box<HewActor> {
     Box::new(HewActor {
-        sched_link_next: AtomicPtr::new(ptr::null_mut()),
         id: identity.id,
         state: config.state,
         state_size: config.state_size,
@@ -318,10 +317,6 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
             // Initialize the complete semantic identity before publishing liveness.
             // SAFETY: raw is owned by this unpublished spawn and fully initialized.
             (*raw).local_pid_id = token;
-            // A cancellation or rollback can admit a parked sender while
-            // the receiver is idle, even before its first capacity poll.
-            let mailbox = &*(*raw).mailbox.cast::<HewMailbox>();
-            mailbox.bind_wait_receiver(live_actors::ActorIncarnation::of(raw));
             #[cfg(all(test, not(target_arch = "wasm32")))]
             run_spawn_publication_hook();
             // The reserved slot belongs to this spawn, so tracking cannot collide.

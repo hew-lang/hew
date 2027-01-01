@@ -4,6 +4,7 @@ use super::types::VecIterationMode;
     reason = "submodules mirror the legacy check namespace during the split"
 )]
 use super::*;
+use crate::capability_walk::outgrows;
 use crate::type_facts::CloneKind;
 use crate::value_class::{ClassError, ValueClass};
 use crate::BuiltinType;
@@ -13,6 +14,9 @@ use crate::BuiltinType;
 pub(in crate::check) struct StructuralTypeWalk {
     pub(in crate::check) explored: HashSet<Ty>,
     pub(in crate::check) active: Vec<Ty>,
+    /// A path outgrew its limit. Every declaration below it may branch into as
+    /// many again, and the class rule refuses the type, so the walk ends.
+    endless: bool,
     demands: HashMap<StructuralDemand, HashMap<crate::NominalId, HashSet<usize>>>,
 }
 
@@ -38,10 +42,28 @@ pub(in crate::check) fn builtin_carries_handle_contents(builtin: BuiltinType) ->
 }
 
 impl StructuralTypeWalk {
-    pub(in crate::check) fn growing(&self, ty: &Ty) -> bool {
-        self.active
-            .iter()
-            .any(|ancestor| Self::grows_from(ancestor, ty))
+    pub(in crate::check) fn growing(&mut self, ty: &Ty) -> bool {
+        self.endless = self.endless || Self::outgrows(self.active.iter(), ty);
+        self.endless
+            || self
+                .active
+                .iter()
+                .any(|ancestor| Self::grows_from(ancestor, ty))
+    }
+
+    /// Whether `ty` passes the shared limit on ever larger instances of one
+    /// declaration below `active`.
+    pub(in crate::check) fn outgrows<'a>(active: impl Iterator<Item = &'a Ty>, ty: &Ty) -> bool {
+        let Ty::Named { head, args } = ty else {
+            return false;
+        };
+        let mut around = active
+            .filter(
+                |ancestor| matches!(ancestor, Ty::Named { head: previous, .. } if previous == head),
+            )
+            .map(Ty::size)
+            .peekable();
+        !args.is_empty() && around.peek().is_some() && outgrows(ty.size(), around)
     }
 
     pub(in crate::check) fn grows_from(ancestor: &Ty, ty: &Ty) -> bool {
@@ -1135,16 +1157,12 @@ impl Checker {
         // and a set hands no element back, so a value that must be consumed
         // cannot be a key at all.
         if matches!(self.element_value_facts(ty), Ok((ValueClass::Linear, _))) {
-            let role = if collection == "Set" {
-                "an element of a `HashSet`"
-            } else {
-                "a `HashMap` key"
-            };
             let message = format!(
-                "`{}` is linear and cannot be {role}: an equal entry would release it \
+                "`{}` is linear and cannot be {}: an equal entry would release it \
                  implicitly; key the collection by an identifier and keep the linear \
                  value in a `HashMap` value or a `Vec`",
-                ty.user_facing()
+                ty.user_facing(),
+                Self::key_role(collection)
             );
             if !self.errors.iter().any(|error| error.message == message) {
                 self.report_error(TypeErrorKind::LinearElementRelease, span, message);
@@ -1154,24 +1172,61 @@ impl Checker {
         let mut missing = Vec::new();
         for marker in [MarkerTrait::Hash, MarkerTrait::Eq] {
             if !self.collection_key_marker_available(ty, marker) {
-                missing.push(marker.to_string());
+                missing.push(marker);
             }
         }
         if missing.is_empty() {
             return true;
         }
-        if !self.has_bounds_not_satisfied_at(span) {
-            self.report_error(
-                TypeErrorKind::BoundsNotSatisfied,
-                span,
-                format!(
-                    "`{}` does not satisfy the required bounds for `{collection}` ({})",
-                    ty.user_facing(),
-                    missing.join(" + ")
-                ),
-            );
-        }
+        self.report_unusable_key(ty, collection, &missing, span);
         false
+    }
+
+    fn key_role(collection: &str) -> &'static str {
+        if collection == "Set" {
+            "an element of a `HashSet`"
+        } else {
+            "a `HashMap` key"
+        }
+    }
+
+    /// Say once per type and collection, at its first place in the file, that the
+    /// type cannot be a key: every annotation, constructor and method call of the
+    /// collection meets it.
+    pub(super) fn report_unusable_key(
+        &mut self,
+        ty: &Ty,
+        collection: &str,
+        missing: &[MarkerTrait],
+        span: &Span,
+    ) {
+        let lead = format!(
+            "`{}` cannot be {}: ",
+            ty.user_facing(),
+            Self::key_role(collection)
+        );
+        let module = &self.current_module;
+        if let Some(reported) = self
+            .errors
+            .iter_mut()
+            .find(|error| error.message.starts_with(&lead))
+        {
+            // An annotation can settle after the uses below it.
+            if reported.source_module == *module && span.start < reported.span.start {
+                reported.span = span.clone();
+            }
+            return;
+        }
+        let missing = missing
+            .iter()
+            .map(|marker| format!("`{marker}`"))
+            .collect::<Vec<_>>()
+            .join(" or ");
+        self.report_error(
+            TypeErrorKind::BoundsNotSatisfied,
+            span,
+            format!("{lead}it does not implement {missing}"),
+        );
     }
 
     /// Opaque declarations are nominal. Imported uses must carry the exact
@@ -1702,20 +1757,6 @@ impl Checker {
             return true;
         }
         self.validate_collection_key_capabilities(&resolved, "Set", span)
-    }
-
-    /// Returns true if a `BoundsNotSatisfied` diagnostic has already been
-    /// recorded at the exact span. Used by the collection-admissibility
-    /// fail-closed paths to suppress duplicate emissions when the same
-    /// type annotation is validated via multiple call sites (e.g. once
-    /// from `validate_concrete_hashmap_type` and again from the
-    /// right-hand-side expression's inferred-type validation).
-    fn has_bounds_not_satisfied_at(&self, span: &Span) -> bool {
-        let key = SpanKey::in_module(span, self.current_module_idx);
-        self.errors.iter().any(|e| {
-            matches!(e.kind, TypeErrorKind::BoundsNotSatisfied)
-                && SpanKey::in_module(&e.span, self.current_module_idx) == key
-        })
     }
 
     pub(super) fn validate_hashset_owned_element_type(

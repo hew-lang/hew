@@ -122,8 +122,8 @@ pub enum EnvError {
 impl Display for EnvError {
     fn fmt(self) -> string {
         match self {
-            EnvError.InvalidName(name) => f"invalid environment variable name: `{name}`",
-            EnvError.InvalidValue(name) => f"invalid environment variable value for `{name}`: contains NUL",
+            EnvError.InvalidName(name) => f"InvalidName: `{name}`",
+            EnvError.InvalidValue(name) => f"InvalidValue: the value for `{name}` contains NUL",
         }
     }
 }

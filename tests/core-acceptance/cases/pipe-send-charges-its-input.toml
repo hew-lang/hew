@@ -1,0 +1,11 @@
+[[case]]
+id = "pipe-send-charges-its-input"
+intent = "A send into free pipe space charges the sender's heap limit for the item, as a send that waits does."
+source = "cases/pipe-send-charges-its-input.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "hand: HeapExceeded\nforks: HeapExceeded\nfits: sent\n190\n"
+exit = 1

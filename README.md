@@ -344,6 +344,7 @@ source.hew → Lexer → Parser → Macro expansion → Type Checker → HIR →
 - **hew-compile/** — Runs the frontend pipeline
 - **hew-codegen-rs/** — LLVM-backed code generation via inkwell (the compiler backend, embedded in the `hew` binary)
 - **hew-runtime/** — Pure Rust actor runtime (`libhew_runtime.a`) with node mesh networking, QUIC transport, SWIM cluster membership, and cross-node actor registry; also compiles for WASM targets
+- **hew-supervision/** — Decides what supervisors do after a crash, a stop or a program end; `hew-runtime` carries it out
 - **hew-cabi/** — C ABI bridge for stdlib FFI bindings
 
 ### Package Manager & Tooling

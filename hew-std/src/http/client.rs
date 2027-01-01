@@ -6,6 +6,7 @@
 
 use super::headers_vec::{string_pair_elem_layout, HewStringPair};
 use super::runtime::record_failure;
+#[cfg(not(target_family = "wasm"))]
 use crate::network_runtime::runtime;
 use hew_cabi::{
     cabi::{free_cstring, str_to_malloc},
@@ -19,11 +20,15 @@ use hew_runtime::async_io::library::{start_operation, take_library_result, Opera
 use hew_runtime::async_io::HewAsyncIo;
 use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use hew_runtime::wake::HewWaker;
+#[cfg(not(target_family = "wasm"))]
 use reqwest::Client;
 use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
+#[cfg(not(target_family = "wasm"))]
 use std::sync::{mpsc, Arc, OnceLock};
+#[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
+#[cfg(not(target_family = "wasm"))]
 use tokio::sync::Notify;
 
 /// Structured error-kind tags for [`hew_http_last_error_kind`].
@@ -166,14 +171,14 @@ pub struct HewHttpResponse {
 
 /// Structured client failure carried from the async executor to the caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct HttpFailure {
-    kind: i32,
-    limit: i64,
-    message: String,
+pub(super) struct HttpFailure {
+    pub kind: i32,
+    pub limit: i64,
+    pub message: String,
 }
 
 impl HttpFailure {
-    fn invalid_request(msg: impl Into<String>) -> Self {
+    pub fn invalid_request(msg: impl Into<String>) -> Self {
         Self {
             kind: HTTP_ERR_INVALID_REQUEST,
             limit: 0,
@@ -205,7 +210,7 @@ impl HttpFailure {
         }
     }
 
-    fn invalid_utf8(msg: impl Into<String>) -> Self {
+    pub fn invalid_utf8(msg: impl Into<String>) -> Self {
         Self {
             kind: HTTP_ERR_INVALID_UTF8,
             limit: 0,
@@ -213,6 +218,7 @@ impl HttpFailure {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn from_reqwest(error: &reqwest::Error, message: String) -> Self {
         Self {
             kind: classify_reqwest_error(error),
@@ -222,6 +228,7 @@ impl HttpFailure {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn has_connect_source(error: &(dyn std::error::Error + 'static)) -> bool {
     let mut source = error.source();
     while let Some(err) = source {
@@ -244,6 +251,7 @@ fn has_connect_source(error: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Classify a `reqwest::Error` into one of the `HTTP_ERR_*` constants.
 fn classify_reqwest_error(error: &reqwest::Error) -> i32 {
     if error.is_timeout() {
@@ -258,6 +266,7 @@ fn classify_reqwest_error(error: &reqwest::Error) -> i32 {
     HTTP_ERR_PROTOCOL
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Collect all response headers without silently dropping non-UTF-8 values.
 fn capture_headers(map: &reqwest::header::HeaderMap) -> Result<Vec<(String, String)>, HttpFailure> {
     let mut pairs = Vec::with_capacity(map.len());
@@ -294,6 +303,7 @@ fn error_response(msg: &str) -> *mut HewHttpResponse {
     build_response(-1, msg, std::ptr::null_mut())
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Parse a `"Header-Name: value"` line into an owned `(name, value)` pair.
 fn parse_header_line(header: &str) -> Option<(String, String)> {
     let (name, value) = header.split_once(':')?;
@@ -308,6 +318,7 @@ fn parse_header_line(header: &str) -> Option<(String, String)> {
 ///
 /// Fails closed if `header_count` is negative, an entry pointer is null, an
 /// entry is not valid UTF-8, or a line does not have `Name: Value` syntax.
+#[cfg(not(target_family = "wasm"))]
 unsafe fn parse_headers_from_c_array(
     headers: *const *const c_char,
     header_count: i32,
@@ -399,9 +410,12 @@ unsafe fn parse_headers_from_hew_tuple_vec(
     Ok(parsed_headers)
 }
 
+#[cfg(not(target_family = "wasm"))]
 const MAX_REDIRECTS: usize = 10;
+#[cfg(not(target_family = "wasm"))]
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[cfg(not(target_family = "wasm"))]
 fn redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() > MAX_REDIRECTS {
@@ -419,6 +433,7 @@ fn redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// The process's client, which keeps its connections between requests.
 fn http_client() -> Result<Client, String> {
     static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
@@ -432,21 +447,23 @@ fn http_client() -> Result<Client, String> {
         .clone()
 }
 
+#[cfg(not(target_family = "wasm"))]
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
-struct Outbound {
-    method: String,
-    url: String,
-    body: Option<Vec<u8>>,
-    headers: Vec<(String, String)>,
+pub(super) struct Outbound {
+    pub method: String,
+    pub url: String,
+    pub body: Option<Vec<u8>>,
+    pub headers: Vec<(String, String)>,
 }
 
-struct Reply {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: String,
+pub(super) struct Reply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn execute_request(
     outbound: Outbound,
     max_body_bytes: usize,
@@ -533,6 +550,7 @@ fn response_of(result: Result<Reply, HttpFailure>) -> *mut HewHttpResponse {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Send a request for an embedding application and block until its answer.
 fn send_request(
     method: &str,
@@ -563,6 +581,7 @@ fn send_request(
     )
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Parse C ABI request inputs and execute them through [`send_request`].
 unsafe fn request_from_c_parts(
     method: *const c_char,
@@ -601,6 +620,7 @@ unsafe fn request_from_c_parts(
     send_request(method_str, url_str, body_bytes, headers)
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Make an HTTP GET request.
 ///
 /// Returns a heap-allocated [`HewHttpResponse`]. The caller must free it with
@@ -627,6 +647,7 @@ pub unsafe extern "C" fn hew_http_get(url: *const c_char) -> *mut HewHttpRespons
     send_request("GET", url_str, None, &[])
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Make an HTTP POST request with a body.
 ///
 /// Returns a heap-allocated [`HewHttpResponse`]. The caller must free it with
@@ -670,6 +691,7 @@ pub unsafe extern "C" fn hew_http_post(
     send_request("POST", url_str, Some(body_bytes), &headers)
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Perform an HTTP request with a configurable method, URL, optional body,
 /// and optional headers.
 ///
@@ -713,7 +735,7 @@ pub unsafe extern "C" fn hew_http_request(
 /// `method`, `url`, and `body` borrow managed strings (null means empty).
 /// `headers` must be null or a valid `Vec<(String, String)>` handle
 /// (Plain-kind `HewVec` with element size matching two pointer-width fields).
-unsafe fn outbound_from_hew(
+pub(super) unsafe fn outbound_from_hew(
     method: *const HewString,
     url: *const HewString,
     body: *const HewString,
@@ -742,6 +764,7 @@ unsafe fn outbound_from_hew(
     })
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Send a request and wait for its whole response. The request is dropped when
 /// its caller gives up.
 ///
@@ -946,7 +969,7 @@ pub unsafe extern "C" fn hew_http_response_header(
         );
         return std::ptr::null_mut();
     }
-    if reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err() {
+    if http::HeaderName::from_bytes(name.as_bytes()).is_err() {
         set_http_last_error_classified(
             HTTP_ERR_INVALID_REQUEST,
             0,

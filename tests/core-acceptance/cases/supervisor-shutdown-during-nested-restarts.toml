@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-shutdown-during-nested-restarts"
+intent = "A shutdown request that arrives while a one_for_all supervisor and a supervisor below it both rebuild, with one more crash waiting, cancels both replacements in their init. The restart for the last crash still runs and the program ends. The first crash, whose restart was cancelled, makes the run exit 1."
+source = "cases/supervisor-shutdown-during-nested-restarts.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["driver", "wasi"]
+
+[case.expected]
+stdout = "the outer supervisor rebuilds\nthe inner one too\nmain returns\n"
+exit = 1

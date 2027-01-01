@@ -59,13 +59,13 @@ Commonly used functions:
 | `std.net.http.server` | `http.listen`, server `.incoming()`/`.accept()`/`.port()`, `.stop_accepting()`, `.cancel_connections()`, request accessors and consuming `.respond()`/`.respond_stream()` methods |
 | `std.fs`           | `fs.read`, `fs.write`, `fs.append`, `fs.exists`, `fs.delete`, `fs.size`                                                                                     |
 | `std.io`           | `io.read_line`, `io.lines`, `io.write`, `io.write_err`, `io.read_all`                                                                                       |
-| `std.os`           | `os.args_count`, `os.args`, `os.env`, `os.set_env`, `os.has_env`, `os.cwd`, `os.home_dir`, `os.hostname`, `os.pid`                                          |
+| `std.os`           | `os.args`, `os.env`, `os.set_env`, `os.has_env`, `os.cwd`, `os.home_dir`, `os.hostname`, `os.pid`                                          |
 | `std.net`          | `net.listen`, `net.connect`, `net.parse_endpoint`; `Connection.recv/send/finish/split/close` (§4.5)                               |
-| `std.text.regex`   | `regex.new`, `regex.is_match`, `regex.find`, `regex.replace`                                                                                                |
+| `std.text.regex`   | `regex.new`; `Pattern.is_match/find/replace/captures`                                                                                               |
 | `std.net.mime`     | `mime.from_path`, `mime.from_ext`, `mime.kind`                                                                                                              |
 | `std.process`      | `process.run`, `process.run_argv`, `process.command`, `process.start`                                                                                        |
 
-Predicate functions (`fs.exists`, `regex.is_match`,
+Predicate functions (`fs.exists`, `Pattern.is_match`,
 `os.has_env`) return `bool`.
 
 ## 2. Conventions
@@ -132,7 +132,13 @@ its variant first, then the detail, separated by `": "` — for example
 `Partition: the route to the monitored peer is unavailable or the peer is suspect`.
 A log line or a JSON error body is then searchable by the same name the
 program matches on in a `match`. Prose-only text that omits the variant name
-is not conforming.
+is not conforming. The `Display` the compiler supplies for an enum (language
+spec §3.10.2) already has this form, so an error writes its own only to add
+detail.
+
+One kind of error is exempt: one whose text a program shows to the people who
+run it, who never see its variants. `cli.ParseError` is the only one in `std`;
+it prints ``unknown option `--colour` ``.
 
 Each module defines its own error enum, as `std.fs` does:
 

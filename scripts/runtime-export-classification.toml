@@ -1384,6 +1384,7 @@ non-declarable = [
   "hew_stream_try_read_native",
   "hew_stream_write_committed_native",
   "hew_stream_write_poll_native",
+  "hew_stream_write_ready_native",
   "hew_stream_write_start_native",
   "hew_string_append_bool_checked",
   "hew_string_append_checked",

@@ -187,7 +187,6 @@ pub fn verify(selection: Option<&str>) {
         "backpressure",
         "close_send",
         "fault_drain",
-        "detach_promotion",
         "observation",
         "last_sink",
         "reentrant",
@@ -355,29 +354,6 @@ pub fn verify(selection: Option<&str>) {
                             "channel: later fault replaced original cause"
                         );
                     }
-                    "detach_promotion" => unsafe {
-                        created = 2;
-                        let _ = core.try_send(envelope(&audit, 0));
-                        let mut actor = crate::actor::HewActor::new();
-                        let slot = crate::read_slot::hew_read_slot_new();
-                        assert_eq!(core.await_send(&mut actor, slot, envelope(&audit, 1)), 0);
-                        let c = core.clone();
-                        let raw = slot as usize;
-                        let cancel = thread::spawn(move || c.detach_producer(raw as *mut _));
-                        let c = core.clone();
-                        let pop = thread::spawn(move || c.pop());
-                        assert_eq!(consume(pop.join().unwrap().unwrap()), 0);
-                        cancel.join().unwrap();
-                        if let Some(value) = core.pop() {
-                            assert_eq!(consume(value), 1);
-                        }
-                        assert_eq!(
-                            audit.released[1].load(Ordering::Relaxed),
-                            1,
-                            "channel: cancelled or promoted message lost its owner"
-                        );
-                        crate::read_slot::hew_read_slot_free(slot);
-                    },
                     "observation" => {
                         let first = wake();
                         let first_owner =

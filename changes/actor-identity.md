@@ -22,3 +22,7 @@
   that actor.
 - A fault of the runtime on a worker thread ends the program with a message
   instead of leaving it waiting.
+- A supervisor's arguments, and the keys of its members, no longer count
+  against the `#[max_heap]` limit of the actor that started it. Starting
+  several supervisors could end that actor with `HeapExceeded`, or stop the
+  program when a child changed an argument.

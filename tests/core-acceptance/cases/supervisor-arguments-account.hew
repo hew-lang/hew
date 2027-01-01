@@ -1,0 +1,156 @@
+// What a supervisor keeps belongs to no actor's memory account. An actor with
+// a limit can start any number of trees, and ends with nothing charged, and a
+// tree restarts from its arguments after that actor is gone. Another actor
+// with its own account may release them.
+#[max_heap(40000)]
+actor Child {
+    var text: string;
+    var names: Vec<string>;
+
+    init(how: string, text0: string, names0: Vec<string>) {
+        if how == "fails" {
+            panic(how);
+        }
+        text = text0;
+        names = names0;
+        if how == "is cancelled" {
+            sleep(10s);
+        }
+    }
+
+    // Changes, and so copies, what the supervisor still keeps.
+    receive fn change() -> i64 {
+        text += "!";
+        names.push("new");
+        text.len() + names.len()
+    }
+
+    receive fn fail() {
+        panic("restart");
+    }
+}
+
+supervisor Inner(how: string, text: string, names: Vec<string>) {
+    intensity: 0 within 60s;
+    child last: Child { how: how, text0: text + "i", names0: names };
+}
+
+supervisor Tree(how: string, text: string, names: Vec<string>) {
+    intensity: 50 within 60s;
+    child first: Child { how: "", text0: text, names0: names };
+    child inner: Inner { how: how, text: text, names: names };
+    children fixed: Child { how: "", text0: text, names0: names } count: 1;
+    children kept: Child restart: permanent;
+    children passing: Child max: 1;
+}
+
+fn text() -> string {
+    "t".repeat(2000)
+}
+
+fn names() -> Vec<string> {
+    ["a".repeat(1000), "b".repeat(1000)]
+}
+
+#[max_heap(30000)]
+actor Starter {
+    receive fn make() -> (Tree, Child) {
+        let tree = spawn Tree { how: "", text: text(), names: names() };
+        let kept = spawn tree.kept { how: "", text0: text(), names0: names() }.expect("kept");
+        (tree, kept)
+    }
+
+    // Each tree that ends here leaves room for the next.
+    receive fn ending(how: string) -> string {
+        var told = "";
+        var mine = names();
+        scope {
+            if how == "is cancelled" {
+                fork {
+                    sleep(3ms);
+                    panic(how);
+                };
+            }
+            let tree = spawn Tree { how: how, text: text(), names: mine };
+            stop(tree);
+            stopped(tree);
+            told = "was made";
+        } handle failure {
+            match failure {
+                .Fault { message } => {
+                    told = message;
+                }
+                .Deadline { message } => panic(message),
+            }
+        };
+        mine.push("mine");
+        told
+    }
+
+    // A refused start gives its keys back, to retry or to drop.
+    receive fn members(tree: Tree) -> i64 {
+        let first = spawn tree.passing { how: "", text0: text(), names0: names() }.expect("first");
+        match spawn tree.passing { how: "", text0: text(), names0: names() } {
+            .Err(.Full(_keys)) => {}
+            _ => panic("the set is full"),
+        }
+        match spawn tree.passing { how: "", text0: text(), names0: names() } {
+            .Err(.Full(keys)) => {
+                stop(first);
+                stopped(first);
+                let second = keys.retry().expect("second");
+                let size = second.change().expect("change");
+                stop(second);
+                stopped(second);
+                size
+            }
+            _ => panic("the set is full"),
+        }
+    }
+}
+
+#[max_heap(20000)]
+actor Ender {
+    receive fn end(tree: Tree) -> i64 {
+        let mine = names();
+        stop(tree);
+        stopped(tree);
+        mine.len()
+    }
+}
+
+fn restart(child: Child) -> i64 {
+    let _ = child.fail();
+    restarted(child);
+    child.change().expect("change")
+}
+
+fn main() {
+    let ender = spawn Ender;
+    let busy = spawn Starter;
+    for how in ["", "fails", "is cancelled"] {
+        var told = "";
+        for _ in 0..12 {
+            told = busy.ending(how).expect("ending");
+        }
+        println(told);
+    }
+    for _ in 0..4 {
+        let starter = spawn Starter;
+        let (tree, kept) = starter.make().expect("make");
+        stop(starter);
+        stopped(starter);
+        var sizes: Vec<i64> = [];
+        for _ in 0..3 {
+            sizes.push(restart(tree.first));
+            sizes.push(restart(tree.inner.last));
+            sizes.push(restart(kept));
+        }
+        sizes.push(busy.members(tree).expect("members"));
+        println(f"{sizes:?} {ender.end(tree).expect("end")}");
+    }
+    stop(busy);
+    stopped(busy);
+    stop(ender);
+    stopped(ender);
+}

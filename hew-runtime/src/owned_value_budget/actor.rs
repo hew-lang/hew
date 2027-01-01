@@ -9,12 +9,12 @@ use hew_cabi::managed::{
 };
 use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
 
-/// Everything a spawn hands to the new actor: the fields it sets, and the
-/// arguments that `init` will consume. They move as one value, so a refusal
-/// leaves all of them with the spawner.
+/// Everything a spawn hands over: the fields it sets in the state of a new
+/// actor, and the arguments that `init` or a supervisor will consume. They move
+/// as one value, so a refusal leaves all of them with the spawner.
 #[derive(Debug)]
 struct Inputs {
-    state: HewManagedFrameOperation,
+    state: Option<HewManagedFrameOperation>,
     arguments: *const HewManagedFrameOperation,
     count: usize,
 }
@@ -23,7 +23,7 @@ unsafe extern "C" fn visit_inputs(
     slot: *const c_void,
     visitor: *const HewManagedStorageVisitor,
 ) -> i32 {
-    // SAFETY: `ConstructionBudget` pins these inputs, and its constructor the
+    // SAFETY: the transfer's owner pins these inputs, and the constructor the
     // rows they name, until the transfer ends.
     unsafe {
         let inputs = &*slot.cast::<Inputs>();
@@ -32,7 +32,7 @@ unsafe extern "C" fn visit_inputs(
         } else {
             core::slice::from_raw_parts(inputs.arguments, inputs.count)
         };
-        for input in core::iter::once(&inputs.state).chain(arguments) {
+        for input in inputs.state.iter().chain(arguments) {
             let status = visit_value(&*input.layout, input.slot, visitor);
             if status != 0 {
                 return status;
@@ -132,10 +132,10 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
             // arguments.
             let inputs = (count != 0).then(|| {
                 Box::new(Inputs {
-                    state: HewManagedFrameOperation {
+                    state: Some(HewManagedFrameOperation {
                         layout: layout_pointer,
                         slot: actor.state,
-                    },
+                    }),
                     arguments,
                     count,
                 })
@@ -186,6 +186,79 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
                 *fault = heap_exceeded(actor.id);
                 2
             }
+        }
+    }
+}
+
+/// The arguments of a supervisor or of a member of its `children` set, on
+/// their way out of the starter's account.
+#[derive(Debug)]
+pub struct HewSupervisorHandoff {
+    // The transfer ends before the inputs that it walks.
+    transfer: ValueTransfer,
+    _inputs: Box<Inputs>,
+}
+
+/// Take what a supervisor will keep out of the account of the code that starts
+/// it. The supervisor outlives that code, hands its arguments to every
+/// incarnation of a child, and releases them on any thread, so they belong to
+/// no actor: [`crate::supervisor`] reads and releases them outside every
+/// account, and each child takes its own copy into its own account.
+///
+/// Returns 0 while a value is busy and 1 when the arguments have left.
+/// # Safety
+/// `state` is the live invocation that owns the `count` initialized values of
+/// `arguments`. The rows and the values stay live and unchanged, and `pending`
+/// keeps what this call stores in it, until the result is 1. `pending` is null
+/// at the first call.
+/// # Panics
+/// Panics if a value does not describe its storage, or its account does not
+/// hold it: either is a fault in its layout.
+#[no_mangle]
+pub unsafe extern "C" fn hew_supervisor_handoff_poll(
+    state: *const HewCoroState,
+    arguments: *const HewManagedFrameOperation,
+    count: usize,
+    pending: *mut *mut HewSupervisorHandoff,
+) -> i32 {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        if (*pending).is_null() {
+            let source = super::materialize::invocation_owner(state);
+            if source.is_none() || count == 0 {
+                return 1;
+            }
+            let inputs = Box::new(Inputs {
+                state: None,
+                arguments,
+                count,
+            });
+            let inputs_layout = INPUTS_LAYOUT;
+            let mut transfer = ValueTransfer::begin(
+                source,
+                None,
+                &raw const inputs_layout,
+                (&raw const *inputs).cast(),
+            );
+            transfer.set_waker(crate::wake::OwnedWaker::retain(
+                &*crate::coro_state::hew_coro_state_waker(state),
+            ));
+            pending.write(Box::into_raw(Box::new(HewSupervisorHandoff {
+                transfer,
+                _inputs: inputs,
+            })));
+        }
+        match (**pending).transfer.poll_prepare() {
+            Ok(false) => 0,
+            Ok(true) => {
+                let handoff = *Box::from_raw(pending.replace(core::ptr::null_mut()));
+                handoff
+                    .transfer
+                    .commit()
+                    .expect("a supervisor's arguments were charged to the code that starts it");
+                1
+            }
+            Err(status) => panic!("a supervisor's arguments have no account ({status})"),
         }
     }
 }

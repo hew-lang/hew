@@ -20721,6 +20721,21 @@
         "wasm32-wasip1"
       ],
       "classification": "non-declarable",
+      "extent": "length-or-count",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_supervisor_handoff_poll( *const HewCoroState, *const HewManagedFrameOperation, usize, *mut *mut HewSupervisorHandoff, ) -> i32",
+        "wasm32-wasip1": "fn hew_supervisor_handoff_poll( *const HewCoroState, *const HewManagedFrameOperation, usize, *mut *mut HewSupervisorHandoff, ) -> i32"
+      },
+      "symbol": "hew_supervisor_handoff_poll"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",

@@ -689,6 +689,64 @@ fn an_unsupervised_crash_is_work_until_it_is_published() {
     });
 }
 
+/// Runs `test` with an actor without a supervisor that meets the test in its
+/// one turn, for `message`, and with the actor's id.
+fn with_actor_in_its_turn(message: i32, test: impl FnOnce(&Barrier, *mut HewActor, usize)) {
+    let gate = reset();
+    with_idle_tree(&[], |_| {
+        // SAFETY: the fresh actor is live until the test lets it end.
+        unsafe {
+            let actor = actor::hew_actor_spawn(ptr::null_mut(), 0, Some(meeting_dispatch));
+            make_native(actor);
+            let id = usize::try_from((*actor).id).unwrap();
+            actor::hew_actor_send(actor, message, ptr::null_mut(), 0);
+            gate.wait();
+            test(&gate, actor, id);
+        }
+    });
+}
+
+/// An actor crashed and has cleanup to run, which goes back to the scheduler.
+/// The look reads the actor's turn before that and its end after it.
+#[test]
+fn a_crash_is_work_while_its_cleanup_is_queued() {
+    with_actor_in_its_turn(FAIL, |gate, actor, id| {
+        // SAFETY: the actor lives until its cleanup ends, which waits for this
+        // owner.
+        let actor = unsafe { &*actor };
+        let cleanup = &actor.native.as_ref().unwrap().cleanup;
+        assert!(cleanup.register());
+        order::hold(Point::TurnCrashed, id);
+        order::hold(Point::TurnSought, id);
+        order::hold(Point::CleanupQueueing, id);
+        gate.wait();
+        order::wait_held(Point::TurnCrashed);
+        let look = std::thread::spawn(crate::program_end::foreground_work_remains);
+        order::wait_held(Point::TurnSought);
+        order::release(Point::TurnCrashed);
+        order::wait_held(Point::CleanupQueueing);
+        order::release(Point::TurnSought);
+        assert!(look.join().unwrap(), "its end is yet to be published");
+        cleanup.retire_without_release();
+        order::release(Point::CleanupQueueing);
+    });
+}
+
+/// An actor that was asked to stop in its last turn is idle for a moment before
+/// its worker sees the request.
+#[test]
+fn a_stop_is_work_before_the_worker_sees_it() {
+    with_actor_in_its_turn(FAIL + 1, |gate, actor, id| {
+        order::hold(Point::TurnSettled, id);
+        // SAFETY: the actor is in its turn.
+        unsafe { actor::hew_actor_stop(actor) };
+        gate.wait();
+        order::wait_held(Point::TurnSettled);
+        assert!(crate::program_end::foreground_work_remains());
+        order::release(Point::TurnSettled);
+    });
+}
+
 /// The actor `pass_on` sends to.
 static RECEIVER: std::sync::atomic::AtomicPtr<HewActor> =
     std::sync::atomic::AtomicPtr::new(ptr::null_mut());

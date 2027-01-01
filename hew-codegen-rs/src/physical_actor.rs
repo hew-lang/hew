@@ -2315,20 +2315,20 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             kind,
             LocalObservationKind::Unlink | LocalObservationKind::Demonitor
         ) {
-            let symbol = if kind == LocalObservationKind::Unlink {
-                "hew_native_actor_unlink"
+            // Unlinking acts for the running actor; a registration id names
+            // its own watcher.
+            let (symbol, arguments) = if kind == LocalObservationKind::Unlink {
+                let state = self.waiting_state()?;
+                (
+                    "hew_native_actor_unlink",
+                    vec![state.into(), target_value.into()],
+                )
             } else {
-                "hew_actor_demonitor"
+                ("hew_actor_demonitor", vec![target_value.into()])
             };
-            let function = get_or_declare_external(
-                self.llvm,
-                symbol,
-                self.ctx
-                    .void_type()
-                    .fn_type(&[target_value.get_type().into()], false),
-            )?;
+            let function = runtime_abi::declare(self.ctx, self.llvm, symbol)?;
             self.builder
-                .build_call(function, &[target_value.into()], "")
+                .build_call(function, &arguments, "")
                 .llvm_ctx("remove actor observation")?;
             return self.emit_result_edge(None, normal);
         }

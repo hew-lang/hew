@@ -147,6 +147,9 @@ impl Cleanup {
             || !self.stop_release.load(Ordering::Acquire).is_null()
             || self.inbox.lock_or_recover().owners != 0
             || !self.rc.is_empty()
+            // Only checked cleanup counts what it releases, and then looks for
+            // a charge that stayed behind.
+            || crate::owned_value_budget::account_everything()
     }
 
     pub(crate) unsafe fn begin_terminal(&self, actor: &HewActor, terminal: i32) {

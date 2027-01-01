@@ -18,10 +18,9 @@ struct ConnectJob {
 
 impl ConnectJob {
     fn run(&self) -> Result<IoValue, IoFailure> {
-        let addresses = self
-            .address
-            .to_socket_addrs()
-            .map_err(|error| IoFailure::from_io("resolve TCP address", &error))?;
+        let addresses =
+            crate::generator::host("use the network", || self.address.to_socket_addrs())
+                .map_err(|error| IoFailure::from_io("resolve TCP address", &error))?;
         let mut last_error = std::io::Error::new(
             std::io::ErrorKind::AddrNotAvailable,
             "no addresses resolved",
@@ -35,9 +34,11 @@ impl ConnectJob {
                 if remaining.is_zero() {
                     return Err(connect_timed_out());
                 }
-                TcpStream::connect_timeout(&address, remaining)
+                crate::generator::host("use the network", || {
+                    TcpStream::connect_timeout(&address, remaining)
+                })
             } else {
-                TcpStream::connect(address)
+                crate::generator::host("use the network", || TcpStream::connect(address))
             };
             match result {
                 Ok(stream) => {

@@ -84,7 +84,7 @@ unsafe fn resolve(hostname: *const HewString) -> Vec<IpAddr> {
         );
         return Vec::new();
     }
-    match (host, 0u16).to_socket_addrs() {
+    match hew_runtime::generator::host("use the network", || (host, 0u16).to_socket_addrs()) {
         Ok(addrs) => {
             let ips: Vec<IpAddr> = addrs.map(|address| address.ip()).collect();
             if ips.is_empty() {

@@ -1101,6 +1101,145 @@ def check_fixed_hash_order(root: Path) -> list[str]:
     return errors
 
 
+# Calls that open a socket, start a process, look up a host name or load code.
+_HOST_ACCESS = re.compile(
+    r"\b(?:"
+    r"Command::new"
+    r"|(?:Tcp|Unix)Listener::bind\w*"
+    r"|(?:Udp|Tcp)Socket::(?:bind|new)\w*|UnixDatagram::\w+"
+    r"|(?:Tcp|Unix)Stream::connect\w*"
+    r"|Socket::new\w*"
+    r"|Endpoint::(?:client|server|new\w*)"
+    r"|Client::(?:builder|new)|SmtpTransport::\w+"
+    r"|to_socket_addrs|lookup_host|getaddrinfo"
+    r"|libc::(?:socket|connect|fork|vfork|exec\w*|posix_spawn\w*|system|popen|dlopen)"
+    r"|CreateProcess\w*|WSASocket\w*|LoadLibrary\w*"
+    r")\b(?=\s*[(),])"
+)
+
+# Capabilities whose values only exist once `generator::host` or the file
+# policy (`checked_path`) has let one be opened.
+_OPENED_THROUGH_HOST = frozenset(
+    {
+        "filesystem-streams",
+        "directory-resources",
+        "filesystem-inspection",
+        "http-client",
+        "smtp",
+        "websocket",
+        "http-server",
+        "tcp-networking",
+        "process-execution",
+        "tls",
+        "quic",
+        "dns",
+        "distributed",
+    }
+)
+
+
+# Rust text that may hold quotes, braces or slashes of its own.
+_RUST_TEXT = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|\br(?P<hashes>\#*)".*?"(?P=hashes)"""
+    r"""|"(?:\\.|[^"\\])*"|'(?:\\[^\n']+|\\'|[^'\\\n])'""",
+    re.S,
+)
+_TEST_ITEM = (
+    r"#\[cfg\((?:all\()?test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?"
+)
+
+
+def _rust_code(path: Path) -> str:
+    """Code of `path`, its comments dropped and its literals emptied."""
+    return _RUST_TEXT.sub(
+        lambda text: " " if text.group().startswith("/") else '""',
+        path.read_text(encoding="utf-8"),
+    )
+
+
+def _without_test_items(code: str) -> str:
+    """`code` without the modules and functions under `#[cfg(test)]`."""
+    item = re.compile(
+        _TEST_ITEM + r"(?:mod\s+\w+\s*\{|(?:\w+\s+|\"\"\s+)*fn\s[^{;]*\{)"
+    )
+    while match := item.search(code):
+        end = _balanced_brace_end(code, match.end() - 1)
+        code = code[: match.start()] + code[end + 1 :]
+    return code
+
+
+def _test_module_files(src: Path) -> set[Path]:
+    """Files and directories that `#[cfg(test)] mod name;` declares."""
+    declared = re.compile(_TEST_ITEM + r"mod\s+(\w+)\s*;")
+    found: set[Path] = set()
+    for path in src.rglob("*.rs"):
+        root = path.name in ("lib.rs", "mod.rs")
+        base = path.parent if root else path.with_suffix("")
+        for name in declared.findall(_rust_code(path)):
+            found |= {base / f"{name}.rs", base / name}
+    return found
+
+
+def _inside_generator_host(code: str, position: int) -> bool:
+    """Whether `position` is within the arguments of `generator::host(...)`."""
+    depth = 0
+    for index in range(position - 1, -1, -1):
+        if code[index] == ")":
+            depth += 1
+        elif code[index] == "(":
+            if depth:
+                depth -= 1
+            elif code[:index].endswith("generator::host"):
+                return True
+    return False
+
+
+def check_generator_host_access(root: Path) -> list[str]:
+    """Keep the host out of build-time generators.
+
+    A generator's output may depend only on its declared inputs. The runtime
+    refuses everything else in `hew-runtime/src/generator.rs`, so each way out
+    of the process has to pass through it.
+    """
+    errors: list[str] = []
+    bodies: dict[str, str] = {}
+    exported = re.compile(r'\bextern\s+""\s+fn\s+(\w+)')
+    for crate in ("hew-runtime", "hew-std"):
+        src = root / crate / "src"
+        tests = _test_module_files(src)
+        for path in sorted(src.rglob("*.rs")):
+            if tests & {path, *path.parents}:
+                continue
+            code = _without_test_items(_rust_code(path))
+            for match in _HOST_ACCESS.finditer(code):
+                if not _inside_generator_host(code, match.start()):
+                    errors.append(
+                        f"generator-host-access: {path.relative_to(root).as_posix()}: "
+                        f"`{match.group()}` must run inside `generator::host(...)`"
+                    )
+            for match in exported.finditer(code):
+                brace = code.find("{", match.end())
+                body = code[brace : _balanced_brace_end(code, brace) + 1]
+                bodies[match.group(1)] = bodies.get(match.group(1), "") + body
+
+    manifest = root / "wasm-capability-manifest.toml"
+    if not manifest.exists():
+        return errors
+    for feature in tomllib.loads(manifest.read_text(encoding="utf-8"))["feature"]:
+        if feature["id"] in _OPENED_THROUGH_HOST:
+            continue
+        for endpoint in feature.get("generate_endpoints", []):
+            # An awaited operation is exported under its `hew_async_` name.
+            waiting = endpoint.replace("hew_", "hew_async_", 1)
+            body = bodies.get(endpoint) or bodies.get(waiting, "")
+            if "generator::refuse(" not in body:
+                errors.append(
+                    f"generator-host-access: `{endpoint}` is refused to generators by "
+                    f"{manifest.name} ({feature['id']}) and must call `generator::refuse`"
+                )
+    return errors
+
+
 CHECKS = {
     "crate-dag": check_crate_dag,
     "workspace-versions": check_workspace_versions,
@@ -1110,6 +1249,7 @@ CHECKS = {
     "doc-code-fidelity": check_doc_code_fidelity,
     "cross-lang-abi-tables": check_cross_lang_abi_tables,
     "fixed-hash-order": check_fixed_hash_order,
+    "generator-host-access": check_generator_host_access,
 }
 
 FIXED_HASH_CRATES = (

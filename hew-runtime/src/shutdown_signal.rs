@@ -339,6 +339,7 @@ pub(crate) fn unsubscribe(core: &Arc<ChannelCore>) {
 /// when the dispatcher cannot start.
 #[no_mangle]
 pub extern "C" fn hew_shutdown_signal_stream() -> *mut crate::stream::HewStreamPair {
+    crate::generator::refuse("receive signals");
     crate::program_end::note_main_takes_part();
     match subscribe() {
         Ok(core) => crate::stream::shutdown_signal_stream(core),

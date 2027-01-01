@@ -1,0 +1,11 @@
+[[case]]
+id = "generator-unread-fault"
+intent = "Dropping a generator does not report a fault that no read returned."
+source = "cases/generator-unread-fault.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "empty true\ndrop\nend\n"
+exit = 0

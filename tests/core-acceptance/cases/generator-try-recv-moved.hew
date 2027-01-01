@@ -1,0 +1,40 @@
+// The ask that a `try_recv` in `main` leaves open becomes a wait of the actor
+// that reads the generator next, and takes part in a wait cycle there.
+import std.stream;
+
+actor Peer {
+    receive fn ask(reader: Reader) -> i64 {
+        sleep(20ms);
+        reader.probe() handle _ { -9 }
+    }
+}
+
+gen fn asking(peer: Peer, reader: Reader) -> i64 {
+    yield peer.ask(reader) handle _ { -8 };
+}
+
+actor Reader {
+    receive fn probe() -> i64 {
+        5
+    }
+    receive fn read(consume items: stream.Stream<i64>) -> i64 {
+        items.recv() ?? -1
+    }
+}
+
+actor Clock {
+    #[every(50ms)]
+    receive fn tick() {}
+}
+
+fn main() {
+    let _clock = spawn Clock;
+    let peer = spawn Peer;
+    let reader = spawn Reader;
+    let items = stream.from_generator(asking(peer, reader));
+    println(f"empty {items.try_recv() == .None}");
+    match reader.read(items) {
+        .Ok(value) => println(f"cycle broken {value < 0}"),
+        .Err(_) => println("cycle broken true"),
+    }
+}

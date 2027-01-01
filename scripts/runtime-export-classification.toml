@@ -914,7 +914,6 @@ non-declarable = [
   "hew_actor_turn_wait_prepare",
   "hew_actor_wait_edge_fault",
   "hew_actor_wait_edge_free",
-  "hew_actor_wait_edge_new",
   "hew_actor_wait_edge_new_for_call",
   "hew_actor_wait_edge_new_for_wait",
   "hew_actor_wait_edge_pending",

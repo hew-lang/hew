@@ -50,6 +50,12 @@ impl OwnedWaker {
         Self(*waker)
     }
 
+    /// Whether this holds a reference to the target of `waker`. The reference
+    /// keeps the target's address from being reused.
+    pub(crate) fn targets(&self, waker: &HewWaker) -> bool {
+        self.0.context == waker.context && std::ptr::fn_addr_eq(self.0.wake, waker.wake)
+    }
+
     /// Borrow the descriptor without transferring its retained reference.
     #[must_use]
     pub fn descriptor(&self) -> &HewWaker {

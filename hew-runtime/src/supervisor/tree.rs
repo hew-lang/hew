@@ -452,11 +452,24 @@ pub(crate) fn program_end() {
     }
 }
 
-/// No restart runs from here on, in any tree.
-pub(crate) fn cut_restarts() {
+/// No restart runs from here on, in any tree. What this ends, and whatever
+/// waits for a role, hears of it once the result is carried out: work that is
+/// cancelled along with the restarts is cancelled before that, or it could
+/// find the role gone and run on.
+pub(crate) fn cut_restarts() -> CutRestarts {
     TREES.lock_or_recover().cut = true;
-    for tree in trees() {
-        tree.report(Event::Cut);
+    CutRestarts(trees().iter().map(|tree| tree.apply(Event::Cut)).collect())
+}
+
+/// The restarts [`cut_restarts`] gave up, which has yet to be told.
+#[must_use = "what waits for a restart hears of its end when this is carried out"]
+pub(crate) struct CutRestarts(Vec<Orders>);
+
+impl CutRestarts {
+    pub(crate) fn carry_out(self) {
+        for orders in self.0 {
+            orders.carry_out();
+        }
     }
 }
 

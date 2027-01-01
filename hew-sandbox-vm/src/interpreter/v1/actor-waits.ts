@@ -18,6 +18,8 @@ export interface TurnWait<T> {
   readonly targets: readonly T[];
   /** Producers of the same turn whose next item it awaits. */
   readonly producers: readonly TurnContext<T>[];
+  /** Tasks it awaits. One of the same turn is a continuation of it anyway. */
+  readonly tasks?: readonly TurnContext<T>[];
   /** Fault the wait. One on tasks or producers alone never faults itself. */
   readonly fail?: (path: readonly T[]) => void;
 }
@@ -68,6 +70,19 @@ export class ActorTurns<T> {
     const turn = this.turns.get(context.actor);
     if (turn) turn.add(context);
     else this.turns.set(context.actor, new Set([context]));
+  }
+
+  /** Move a task to the turn of the actor that took over its frame. */
+  move(context: TurnContext<T>, actor: T): void {
+    const left = context.actor;
+    if (left === actor || context.state === "ended") return;
+    if (left !== null) {
+      const turn = this.turns.get(left);
+      if (turn?.delete(context) && turn.size === 0) this.turns.delete(left);
+    }
+    context.actor = actor;
+    this.join(context);
+    if (left !== null) this.report(left);
   }
 
   /** Nothing awaits this context's frame. */
@@ -197,6 +212,9 @@ export class ActorTurns<T> {
         continue;
       }
       for (const target of state.targets) read.targets.push(target);
+      for (const task of state.tasks ?? [])
+        if (task.actor !== null && task.actor !== actor)
+          read.targets.push(task.actor);
       if (state.fail) read.waits.push(state);
       // A selection that can fault reports for the producers it awaits.
       const producers = state.fail ? { ...read, waits: [] } : read;
@@ -218,7 +236,10 @@ export class ActorTurns<T> {
     if (!wait) return false;
     const [start] = [...stuck].find(([, turn]) => turn.waits.includes(wait))!;
     const path = [start];
-    let next = wait.targets[0] ?? stuck.get(start)!.targets[0]!;
+    let next =
+      wait.targets[0] ??
+      wait.tasks?.[0]?.actor ??
+      stuck.get(start)!.targets[0]!;
     while (!path.includes(next)) {
       path.push(next);
       next = stuck.get(next)!.targets[0]!;

@@ -91,6 +91,9 @@ pub(crate) struct InvocationContext {
     budget: OnceLock<Arc<AtomicU32>>,
     waker: OwnedWaker,
     token: *mut HewCancellationToken,
+    /// In a producer's body and its operations, the cancellation of the reader
+    /// that started it, or null. The producer, which outlives them, retains it.
+    first_reader: *mut HewCancellationToken,
     cancellation: Cancellation,
     observer: *mut HewCancelObserver,
     previous: *mut InvocationContext,
@@ -227,6 +230,110 @@ pub(crate) unsafe fn rebind_consumer(state: *mut HewCoroState, consumer: *const 
         execution.set_construction(consumer.construction().cloned());
         execution.resumed_by_operation = true;
     }
+}
+
+/// The token that cancels what `reader` runs now: null in a deferred region,
+/// which runs to its end.
+#[inline]
+pub(crate) fn reader_token(reader: &HewCoroState) -> *mut HewCancellationToken {
+    if reader.invocation.poll_suppression == 0 {
+        reader.execution().token
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
+/// The reader that a producer started by `reader` goes back to for a poll that
+/// may leave it waiting. A producer that `reader` runs in shares its own: its
+/// token may be below a later reader's scope.
+pub(crate) fn first_reader(reader: &HewCoroState) -> *mut HewCancellationToken {
+    let shared = reader.execution().first_reader;
+    if reader.invocation.poll_suppression == 0 && !shared.is_null() {
+        shared
+    } else {
+        reader_token(reader)
+    }
+}
+
+/// Record the first reader of a producer, which retains that token for as long
+/// as it owns `state`.
+/// # Safety
+/// The caller exclusively owns the producer's new state.
+pub(crate) unsafe fn set_first_reader(state: *mut HewCoroState, reader: *mut HewCancellationToken) {
+    // SAFETY: forwarded.
+    unsafe { (*state).execution_mut() }.first_reader = reader;
+}
+
+/// Put a producer that waits at a yield under the cancellation of `reader`,
+/// its next consumer, by giving it a new token. The old token stays below an
+/// earlier consumer, whose scope may have run out of time.
+///
+/// A producer that waits inside a scope of its own keeps its token: that scope
+/// and its tasks are below it. A body that forks outside any block has such a
+/// scope from its start to its end.
+///
+/// # Safety
+/// The caller exclusively owns the producer, whose frame is suspended at a
+/// yield or hasn't started. `reader` is null or live through this call.
+#[inline]
+pub(crate) unsafe fn follow_reader(state: *mut HewCoroState, reader: *mut HewCancellationToken) {
+    // SAFETY: the caller owns the producer.
+    let state = unsafe { &mut *state };
+    if state.invocation.lexical_depth != 0 {
+        return;
+    }
+    let execution = state.execution_mut();
+    // SAFETY: the context retains its token, and the caller `reader`.
+    unsafe {
+        if crate::cancel_token::token_parent(execution.token) != reader {
+            move_below(execution, reader);
+        }
+    }
+}
+
+/// The context of an invocation that owns it, below which its scopes nest.
+/// # Safety
+/// `state` owns its context, whose lexical scopes stay as they are for the
+/// returned borrow.
+unsafe fn base_context<'a>(state: *const HewCoroState) -> &'a InvocationContext {
+    // SAFETY: the caller keeps the whole chain live.
+    unsafe {
+        let mut base = (*state).execution();
+        while let Some(enclosing) = base.previous.as_ref() {
+            base = enclosing;
+        }
+        base
+    }
+}
+
+/// Give `execution`, which runs nothing now, a new token below `reader`.
+/// # Safety
+/// The caller owns the context, and `reader` is null or live.
+#[cold]
+unsafe fn move_below(execution: &mut InvocationContext, reader: *mut HewCancellationToken) {
+    let previous = execution.cancellation_authority();
+    // SAFETY: between yields and outside its scopes a body runs no operation,
+    // so only the context's own subscription and the producers that the body
+    // reads refer to its token. They retain it, and each of them that waits at
+    // a yield follows the body's new token when the body reads it next.
+    unsafe {
+        let token = hew_cancel_token_new_child(reader);
+        let observer = hew_cancel_observe(token, execution.waker.descriptor());
+        hew_cancel_unobserve(std::mem::replace(&mut execution.observer, observer));
+        execution.token = token;
+        hew_cancel_token_release(previous);
+    }
+}
+
+/// Bind a suspended invocation to a consumer outside every actor turn.
+/// # Safety
+/// The caller exclusively owns the suspended invocation.
+pub(crate) unsafe fn unbind_consumer(state: *mut HewCoroState) {
+    // SAFETY: the caller owns this invocation exclusively.
+    let execution = unsafe { (*state).execution_mut() };
+    execution.actor_turn = crate::lifetime::live_actors::ActorIncarnation::NONE;
+    execution.actor_message_type = crate::execution_context::NO_MESSAGE;
+    execution.set_construction(None);
 }
 
 /// Replace the poll suppression `lent` to a suspended producer by its last
@@ -377,6 +484,12 @@ impl Drop for InvocationContext {
 }
 
 impl HewCoroState {
+    /// The published [`CoroStatus`].
+    #[inline]
+    pub(crate) fn status(&self) -> i32 {
+        self.invocation.status.load(Ordering::Acquire)
+    }
+
     pub(crate) fn bind_actor_stream(
         &mut self,
         core: std::sync::Arc<crate::channel_core::ChannelCore>,
@@ -518,6 +631,7 @@ unsafe fn context_with_token(
         budget,
         waker,
         token,
+        first_reader: std::ptr::null_mut(),
         cancellation,
         observer,
         previous,
@@ -912,6 +1026,7 @@ unsafe fn inherited_context(
     context.incoming.clone_from(&execution.incoming);
     context.trace = execution.trace;
     context.request_deadline = deadline;
+    context.first_reader = execution.first_reader;
     context
 }
 
@@ -962,6 +1077,7 @@ pub(crate) unsafe fn wait_child(
     };
     if let Some(parent) = parent {
         let execution = parent.execution();
+        context.first_reader = execution.first_reader;
         context.actor_turn = execution.actor_turn;
         context.copy_inherited_rare(execution);
         context.rc_owner.clone_from(&execution.rc_owner);
@@ -1077,8 +1193,10 @@ pub unsafe extern "C" fn hew_coro_state_cancel(state: *const HewCoroState) {
         if unsafe { (*state).invocation.flags } & hew_cabi::coro::OWNS_CONTEXT == 0 {
             std::process::abort();
         }
-        // SAFETY: the caller keeps the state and its owned token live.
-        unsafe { hew_cancel_token_cancel((*state).execution().cancellation_authority(), 1) };
+        // A scope inside may handle its own cancellation, so the request goes
+        // to the token above every scope the frame is in.
+        // SAFETY: the caller keeps the state and its owned tokens live.
+        unsafe { hew_cancel_token_cancel(base_context(state).cancellation_authority(), 1) };
     }
 }
 
@@ -1569,6 +1687,42 @@ mod tests {
             assert_eq!(hew_coro_state_is_cancelled(parent), 0);
             hew_coro_state_free(parent);
         }
+    }
+
+    #[test]
+    fn a_producer_follows_its_next_reader_outside_its_own_scopes() {
+        let (ready, waker) = Readiness::new();
+        // SAFETY: the readers, the producer and its scope are locally owned.
+        unsafe {
+            let first = hew_coro_state_new(waker.descriptor(), std::ptr::null_mut());
+            let second = hew_coro_state_new(waker.descriptor(), std::ptr::null_mut());
+            let producer = hew_coro_state_new(waker.descriptor(), hew_coro_state_token(first));
+            let scope = hew_cancel_token_new_child(hew_coro_state_token(producer));
+            hew_coro_state_enter_token(producer, scope);
+            follow_reader(producer, hew_coro_state_token(second));
+            hew_coro_state_leave_token(producer);
+            hew_coro_state_cancel(first);
+            assert_eq!(hew_coro_state_is_cancelled(producer), 1);
+            hew_cancel_token_release(scope);
+
+            follow_reader(producer, hew_coro_state_token(second));
+            assert_eq!(hew_coro_state_is_cancelled(producer), 0);
+            // The first reader's token lost its last user below it.
+            let load = crate::cancel_token::ancestry_load(hew_coro_state_token(first));
+            assert_eq!(load.2, 2, "the reader and its subscription");
+            hew_coro_state_free(first);
+
+            let _ = ready.take_ready();
+            hew_coro_state_cancel(second);
+            assert!(ready.take_ready());
+            assert_eq!(hew_coro_state_is_cancelled(producer), 1);
+            follow_reader(producer, std::ptr::null_mut());
+            assert_eq!(hew_coro_state_is_cancelled(producer), 0);
+            hew_coro_state_free(producer);
+            hew_coro_state_free(second);
+        }
+        drop(waker);
+        assert_eq!(Arc::strong_count(&ready), 1);
     }
 
     #[test]

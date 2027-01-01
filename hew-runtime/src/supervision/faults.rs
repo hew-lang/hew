@@ -84,11 +84,21 @@ impl Faults {
         Some(fault)
     }
 
-    /// `recovery` answers `id` from here on.
-    pub(super) fn assign(&mut self, id: FaultId, recovery: RecoveryId) {
+    /// `recovery` answers `id` from here on, for `role` of `node`.
+    pub(super) fn assign(
+        &mut self,
+        id: FaultId,
+        recovery: RecoveryId,
+        (node, role): (NodeId, RoleIx),
+    ) {
         if let Some(fault) = self.remove(id) {
-            let owner = Some(recovery);
-            self.insert(id, Fault { owner, ..fault });
+            let fault = Fault {
+                node,
+                role,
+                owner: Some(recovery),
+                ..fault
+            };
+            self.insert(id, fault);
         }
     }
 }

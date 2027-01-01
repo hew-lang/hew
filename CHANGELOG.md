@@ -74,6 +74,34 @@
   extensions in any case, `std.encoding.csv` takes time in proportion to its
   input, and closing a QUIC endpoint no longer waits for its peers.
 - `hew fmt` replaces a file in one step, so an interrupted run leaves it whole.
+- A generator that waits at a `yield` follows the cancellation of whoever reads
+  it next. One first read inside a `scope within` failed with a deadline fault
+  at every read after that scope's time had run out, also outside the scope.
+  `terminate` also couldn't end an actor whose turn computed in a generator that
+  an earlier turn had started. A generator that yields in a `scope` of its own,
+  or that forks, still belongs to the reader that started it, and a `select` or
+  `try_recv` doesn't change its reader either.
+- A program that handles a generator's fault and reads the generator again gets
+  that fault again, as from a failed pipe. The read ended its program, handler
+  or task without a message, with exit status 0 for a program, or crashed. If
+  the reader's own cancellation or time limit ended the body, the generator is
+  finished and the next read finds no item.
+- A `try_recv` on a generator that waits for an actor no longer leaves that wait
+  registered as the caller's, which could report a wait cycle that did not
+  exist. A read that does wait for a moved generator now finds a real cycle.
+- Moving a generator to an actor after its body has finished an `await` no longer
+  uses freed memory.
+- `try_recv` of a string or bytes item from a generator no longer aborts the
+  process in an actor with `#[max_heap]`.
+- In the browser VM, a generator runs only while something reads it, and
+  `try_recv` returns an item that is ready at once. A generator that waited ran
+  on without a reader, `try_recv` found nothing, and a handled fault of a
+  generator could still end the program with exit status 1.
+- A read that a time limit or cancellation ended just after the generator had
+  published its item no longer crashes the program at the next read.
+- Dropping a generator that waits in a `scope within` whose time has run out now
+  cancels the rest of its body. The drop waited until the body had finished, and
+  in the browser VM it still does.
 - A crash of a replacement in its `init` is reported with the role it was made
   for, such as `supervised as App#3/worker`, and appears in the crash list that
   `hew observe` shows. The report named the supervisor as the failed actor.
@@ -86,6 +114,32 @@
 - A supervisor with thousands of children restarts them faster. The time for a
   group restart, or for a crash or stop of many children at once, grew with the
   square of their number, and now it grows with the number.
+- Several restarts of one supervisor at the same time no longer lose a child or
+  miscount a crash. It took a restart delay or a slow `init`, together with
+  another crash, a `stop` or a `terminate`:
+  - Stopping a child that waited out its delay could leave a sibling down that
+    had crashed too, although its kind brings it back.
+  - A crash could count as unrecovered, so that the program exited 1, although
+    its child came back. The other way round, a crash could count as recovered
+    although a `stop` had ended its restart.
+  - When a member of a `children` set failed in its `init` during a group
+    restart, children that were already back could be restarted once more.
+  - A call to a child, `restarted` and `stopped` could take a child for gone
+    that was still to come back, or the other way round.
+  - A child that crashed with the restart budget spent read as gone, and its
+    supervisor gave up, although a sibling's restart delay was about to end in a
+    group restart that takes both.
+  - When a shutdown cancelled one restart of a group, another that was still to
+    run left the children both take down, and counted their crashes as recovered.
+- When a program cannot finish, or its shutdown deadline passes, `main` and the
+  waiting handlers are cancelled before the children they wait for read as gone.
+  Code after a `restarted` could run although the program was already ending.
+- A SIGTERM that reaches a program just as it finishes no longer kills it
+  before its last output and its exit status. A second signal still ends it at
+  once.
+- `shutdown()` and SIGTERM end a program whose supervisor and a supervisor
+  below it both restart children. With one more crash waiting for its restart,
+  the runtime failed and the program never exited.
 - A supervisor that gives up always says so, on stderr and in traces. When a
   `terminate` arrived at the same moment, the report could be missing.
   A nested supervisor that its parent leaves down also has its
@@ -324,24 +378,24 @@
 - When thousands of dynamic children crash and are all stopped while a slow
   `init` holds up their restarts, stopping them takes time that grows with
   the square of their number: about 35 s for 4,000.
-- A SIGTERM or `shutdown()` that arrives while a supervisor restarts its
-  group and a supervisor below it restarts its own can leave the program
-  running until it is killed with SIGKILL.
-- When two restarts of one supervisor overlap with a stop, a crash can be
-  counted wrongly, so that the program exits with the wrong status, or a
-  sibling can stay down after another child's delayed restart is declined.
 - When a supervisor is stopped while it rebuilds a nested supervisor that
   failed, children still starting in the rebuild are cut without their stop
   hooks, though they report `Stopped`.
 - A stop of a supervisor whose children keep crashing can wait until its
   restart budget runs out.
-- A generator stays tied to the cancellation of whoever read it first. If the
-  first read is inside `scope within 10ms { ... }` and that time later runs
-  out, the next read outside the scope fails with a Deadline fault: in an
-  actor it crashes the handler, in `main` it ends the program. Read the
-  generator once outside the scope before using it inside. When an actor
-  keeps a generator between messages and the generator computes without
-  yielding, `terminate` can't end it, so the program never ends.
+- In the browser sandbox, overlapping failures of one supervisor can go
+  differently than in a compiled program. A child can read `Restarting` though
+  the restart budget is spent, a group can restart twice and bring back a child
+  that was stopped, `terminate` can wait, and the exit status can be 1 instead
+  of 0. Check such a program with `hew run`.
+- A generator that yields inside a `scope` of its own, or that forks, stays tied
+  to the cancellation of whoever read it first. If the first read is inside
+  `scope within 10ms { ... }` and that time later runs out, the next read
+  outside the scope fails. Read such a generator once outside the scope before
+  using it inside.
+- `try_recv` on a generator that is still computing can return no item when
+  other work is waiting, and a time limit around that call may not stop the
+  generator. Use `recv` to wait for the item.
 - A bounded actor (`#[max_heap]`) attached to a TLS or WebSocket connection
   with `attach` traps with `HeapExceeded` if the peer sends faster than its
   handler drains the messages. For a peer you do not trust, read with

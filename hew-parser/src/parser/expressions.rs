@@ -734,8 +734,7 @@ impl Parser<'_> {
                 self.error(format!("invalid binary operator token: {op_tok:?}"));
                 return None;
             };
-            if matches!(op, BinaryOp::Range | BinaryOp::RangeInclusive)
-                && matches!(self.peek(), Some(Token::RightParen | Token::Comma))
+            if matches!(op, BinaryOp::Range | BinaryOp::RangeInclusive) && self.at_open_range_end()
             {
                 if op == BinaryOp::RangeInclusive {
                     self.error("an inclusive range requires an end".to_string());
@@ -805,7 +804,7 @@ impl Parser<'_> {
             Token::DotDot | Token::DotDotEqual => {
                 let inclusive = self.peek() == Some(&Token::DotDotEqual);
                 self.advance();
-                let end = if matches!(self.peek(), Some(Token::RightParen | Token::Comma)) {
+                let end = if self.at_open_range_end() {
                     if inclusive {
                         self.error("an inclusive range requires an end".to_string());
                         return None;
@@ -2082,6 +2081,14 @@ impl Parser<'_> {
             .checked_sub(1)
             .and_then(|i| self.tokens.get(i))
             .is_some_and(|(token, operator)| *token == Token::DotDot && operator.end == dot.start)
+    }
+
+    /// Whether the token after `..` leaves the range without an end.
+    fn at_open_range_end(&self) -> bool {
+        matches!(
+            self.peek(),
+            Some(Token::RightParen | Token::RightBracket | Token::RightBrace | Token::Comma)
+        )
     }
 
     /// Refuse `.5` or `.5e3` at the start of an operand with one diagnostic

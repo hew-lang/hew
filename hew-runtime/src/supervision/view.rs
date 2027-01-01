@@ -1,7 +1,10 @@
 //! How a role reads to a caller, worked out from the state (spec 5.10.1).
 
 use super::roles::Role;
-use super::{ArmingId, End, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, RoleIx, State};
+use super::{
+    ArmingId, Command, End, Event, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, RoleIx,
+    State,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Ruling {
@@ -137,6 +140,55 @@ impl Forest {
     /// Whether a role of `node` still waits out the delay `arming`.
     pub(crate) fn awaits(&self, node: NodeId, arming: ArmingId) -> bool {
         self.recoveries.delayed_by(node, arming).is_some()
+    }
+
+    pub(super) fn is_background(&self, node: NodeId, role: RoleIx) -> bool {
+        self.role(node, role)
+            .is_some_and(|slot| slot.declared.background)
+    }
+
+    /// Whether `event`, not applied yet, is about `#[background]` children
+    /// alone.
+    pub(crate) fn is_background_event(&self, event: &Event) -> bool {
+        match event {
+            Event::Declared { declared, .. } => declared.background,
+            Event::Installed { node, role, .. }
+            | Event::Crashed { node, role, .. }
+            | Event::Ended { node, role, .. }
+            | Event::Built { node, role, .. }
+            | Event::EndBegun { node, role, .. } => self.is_background(*node, *role),
+            Event::DelayElapsed { node, arming } => {
+                let recovery = self.recoveries.delayed_by(*node, *arming);
+                recovery.is_some_and(|id| {
+                    let mut failed = self.recoveries[&id].failed.iter();
+                    failed.all(|role| self.is_background(*node, *role))
+                })
+            }
+            Event::RequestRole { node, path, .. } => {
+                matches!(path[..], [role] if self.is_background(*node, role))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `command`, which a background event led to, is about such a
+    /// child as well. A group restart can take others with it.
+    pub(crate) fn is_background_command(&self, command: &Command) -> bool {
+        match command {
+            Command::EndActor { node, role, .. }
+            | Command::Build { node, role, .. }
+            | Command::CancelBuild { node, role, .. }
+            | Command::Spent { node, role }
+            | Command::Restarting { node, role }
+            | Command::Exhausted { node, role, .. } => self.is_background(*node, *role),
+            Command::Arm { node, arming, .. } => self.is_background_event(&Event::DelayElapsed {
+                node: *node,
+                arming: *arming,
+            }),
+            Command::Settle { background, .. } => *background,
+            Command::DiscardActor { .. } | Command::Disarm { .. } => true,
+            Command::EndNode { .. } | Command::Escalated { .. } | Command::FailProgram => false,
+        }
     }
 
     /// The crashes a restart under way answers, with whether that restart waits

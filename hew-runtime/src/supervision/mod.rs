@@ -123,6 +123,9 @@ pub(crate) struct Declared {
     /// The role's place in start order.
     pub(crate) start: u32,
     pub(crate) backoff: Option<Backoff>,
+    /// Its actor is `#[background]`: nothing that it alone does holds the
+    /// program (spec 5.9.1).
+    pub(crate) background: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -391,6 +394,8 @@ pub(crate) enum Command {
     Settle {
         fault: FaultId,
         outcome: Outcome,
+        /// A `#[background]` child raised it.
+        background: bool,
     },
     /// `role` will not hold an incarnation again.
     Spent {
@@ -935,8 +940,12 @@ impl Forest {
     }
 
     fn settle(&mut self, fault: FaultId, outcome: Outcome) {
-        if self.faults.remove(fault).is_some() {
-            self.commands.push(Command::Settle { fault, outcome });
+        if let Some(crash) = self.faults.remove(fault) {
+            self.commands.push(Command::Settle {
+                fault,
+                outcome,
+                background: self.is_background(crash.node, crash.role),
+            });
         }
     }
 

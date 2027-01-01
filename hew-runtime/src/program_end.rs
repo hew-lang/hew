@@ -2238,12 +2238,15 @@ pub(crate) fn count_foreground_move(actor: &crate::actor::HewActor) {
 
 /// Whether work remains outside `#[background]` actors, in a program that
 /// declares one (HEW-SPEC-2026 §5.9.1): an actor that holds work as the
-/// census counts it, an armed restart of such a child, or a producer between
-/// admission and its handoff.
+/// census counts it or whose end is yet to be published, an armed restart of
+/// such a child, a producer between admission and its handoff, or what a
+/// supervisor tree decided and nothing has carried out yet.
 ///
 /// Actors are read one at a time while turns move between them. Every wake
 /// of a foreground actor counts a move before it can leave its waker idle, so
-/// a scan that found nothing holds only if no move happened while it looked.
+/// a scan that found nothing holds only if no move happened while it looked. A
+/// restart moves between its tree and a turn, which every change of a tree
+/// counts.
 pub(crate) fn foreground_work_remains() -> bool {
     foreground_work(false)
 }
@@ -2266,16 +2269,23 @@ pub(crate) fn periodic_work_remains() -> bool {
 fn foreground_work(exclude_periodic: bool) -> bool {
     use crate::actor_native::wait_graph::DispatchKind;
 
-    let opening = FOREGROUND_MOVES.load(Ordering::Acquire);
+    let moves = || {
+        (
+            FOREGROUND_MOVES.load(Ordering::Acquire),
+            crate::supervisor::orders_issued(true),
+        )
+    };
+    let opening = moves();
     std::sync::atomic::fence(Ordering::SeqCst);
     let held = crate::exit_status::has_foreground_armed_restarts()
+        || crate::supervisor::orders_under_way(true)
         || crate::lifetime::live_actors::snapshot_live_incarnations()
             .into_iter()
             .any(|live| {
                 crate::lifetime::live_actors::pin_incarnation(live).is_some_and(|pin| {
                     let actor = pin.actor();
                     let Some(work) = describe(actor, None) else {
-                        return false;
+                        return !actor.is_background() && is_winding_up(actor);
                     };
                     if !exclude_periodic
                         || work.timer_pending
@@ -2303,7 +2313,18 @@ fn foreground_work(exclude_periodic: bool) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     let held = held || !crate::shutdown::external_work_is_idle();
     std::sync::atomic::fence(Ordering::SeqCst);
-    held || FOREGROUND_MOVES.load(Ordering::Acquire) != opening
+    held || moves() != opening
+}
+
+/// Whether `actor` crashed or stopped and its end is yet to be published. Its
+/// worker still has the cleanup to run and the observers and the supervisor to
+/// tell, though no turn of its own is left.
+fn is_winding_up(actor: &crate::actor::HewActor) -> bool {
+    let state = actor.actor_state.load(Ordering::Acquire);
+    (state == HewActorState::Crashed as i32 || state == HewActorState::Stopped as i32)
+        && actor
+            .native_completion()
+            .is_some_and(|completion| !completion.is_settled())
 }
 
 /// Describe one actor if it holds work: a turn queued, running or suspended,

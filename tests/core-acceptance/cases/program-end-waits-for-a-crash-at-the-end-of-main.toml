@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-waits-for-a-crash-at-the-end-of-main"
+intent = "A program whose main returns right after a child crashed waits for the child's restart and exits 0."
+source = "cases/program-end-waits-for-a-crash-at-the-end-of-main.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "started\nstarted\n"
+exit = 0

@@ -70,6 +70,8 @@
 
 ### Fixed
 
+- A program that uses `hew.db.postgres` links on Windows. The build stopped with
+  "undefined symbol: GetUserNameExW".
 - A function that passes a closure or a `dyn` value to an actor and waits
   nowhere else compiles. It stopped with "resumable destruction lacks caller
   continuation".

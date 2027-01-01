@@ -378,7 +378,7 @@ def disposition(case, result):
         ):
             return "capability refusal"
         if (
-            name in ("int_negate_min_literal_no_trap", "pointer_width_native64")
+            name in ("int_negate_min_literal_no_trap", "pointer-width-native64")
             and errors[0][0] == "E_LITERAL_OUT_OF_RANGE"
             and "isize" in errors[0][4]
         ):

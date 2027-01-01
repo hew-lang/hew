@@ -65,11 +65,11 @@ unsafe extern "C" fn invoke(
             .wait_while(lock.lock_or_recover(), |open| !*open)
             .unwrap();
         drop(guard);
-        let status = if hew_coro_state_is_cancelled(state.cast()) != 0 {
-            let code = crate::coro_state::hew_coro_state_cancel_code(state.cast());
+        let status = if let ResultValue::Failure(code) = env.value {
             fault.write(crate::fault::hew_fault_new(code).cast());
             code
-        } else if let ResultValue::Failure(code) = env.value {
+        } else if hew_coro_state_is_cancelled(state.cast()) != 0 {
+            let code = crate::coro_state::hew_coro_state_cancel_code(state.cast());
             fault.write(crate::fault::hew_fault_new(code).cast());
             code
         } else {

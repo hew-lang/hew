@@ -1,0 +1,199 @@
+// Verify HashMap update, lookup, and teardown semantics across resizes,
+// copy-on-write snapshots, tombstone reuse, iteration order, #[resource]
+// close order and faults, authored Hash/Eq/Clone callbacks and faults, and
+// #[max_heap] refusal handling.
+
+#[resource]
+type Ticket {
+    id: i64;
+    fails: bool;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.id}");
+        if self.fails {
+            panic("ticket close fault");
+        }
+    }
+}
+
+type TrackedKey {
+    id: i64;
+    fail_hash: bool;
+    fail_eq: bool;
+    fail_clone: bool;
+}
+
+impl Hash for TrackedKey {
+    fn hash(self) -> i64 {
+        println(f"hash {self.id}");
+        if self.fail_hash {
+            panic("hash fault");
+        }
+        self.id
+    }
+}
+
+impl Eq for TrackedKey {
+    fn eq(self, other: TrackedKey) -> bool {
+        println(f"eq {self.id} {other.id}");
+        if self.fail_eq || other.fail_eq {
+            panic("eq fault");
+        }
+        self.id == other.id
+    }
+}
+
+impl Clone for TrackedKey {
+    fn clone(self) -> TrackedKey {
+        println(f"clone {self.id}");
+        if self.fail_clone {
+            panic("clone fault");
+        }
+        TrackedKey {
+            id: self.id,
+            fail_hash: self.fail_hash,
+            fail_eq: self.fail_eq,
+            fail_clone: self.fail_clone,
+        }
+    }
+}
+
+fn check_get_insert_cow_and_order() {
+    var counts: HashMap<string, i64> = HashMap.new();
+    // Cross multiple resizes (16 -> 32 -> 64) with get-then-insert updates.
+    for round in 0..4 {
+        for i in 0..40 {
+            let key = f"word-{i}";
+            let prev = counts.get(key) ?? 0;
+            counts.insert(key, prev + 1);
+        }
+    }
+    assert(counts.len() == 40);
+    assert(counts.get("word-0") == .Some(4));
+    assert(counts.get("word-39") == .Some(4));
+
+    // Shared snapshot: mutating `counts` must COW-detach cleanly.
+    let snap = counts;
+    let prev = counts.get("word-7") ?? 0;
+    counts.insert("word-7", prev + 100);
+    assert(snap.get("word-7") == .Some(4));
+    assert(counts.get("word-7") == .Some(104));
+
+    // Remove creates a tombstone; re-insert must succeed cleanly.
+    let removed = counts.remove("word-7");
+    assert(removed == .Some(104));
+    assert(counts.get("word-7").is_none());
+    counts.insert("word-7", 999);
+    assert(counts.get("word-7") == .Some(999));
+
+    // Deterministic iteration order on a small map.
+    var order: HashMap<string, i64> = HashMap.new();
+    order.insert("alpha", 1);
+    order.insert("beta", 2);
+    order.insert("gamma", 3);
+    order.insert("beta", 20);
+    var seen = "";
+    for (k, v) in order {
+        seen = f"{seen}{k}={v};";
+    }
+    println(f"cow-ok {seen}");
+}
+
+fn check_resource_overwrite_and_fault() {
+    println("resource:");
+    {
+        var items: HashMap<string, Ticket> = HashMap.new();
+        items.insert("a", Ticket { id: 1, fails: false });
+        items.insert("b", Ticket { id: 2, fails: false });
+        // Overwrite "a": ticket 1 must close immediately.
+        items.insert("a", Ticket { id: 10, fails: false });
+        println("after-overwrite");
+    };
+    println("fault:");
+    let outcome = scope {
+        var items: HashMap<string, Ticket> = HashMap.new();
+        items.insert("x", Ticket { id: 100, fails: true });
+        items.insert("x", Ticket { id: 200, fails: false });
+        0
+    } handle failure { 42 };
+    println(f"fault-outcome {outcome}");
+}
+
+fn check_authored_callbacks_and_faults() {
+    println("authored:");
+    var m: HashMap<TrackedKey, i64> = HashMap.new();
+    let k1 = TrackedKey { id: 1, fail_hash: false, fail_eq: false, fail_clone: false };
+    let k2 = TrackedKey { id: 2, fail_hash: false, fail_eq: false, fail_clone: false };
+    m.insert(k1, 10);
+    m.insert(k2, 20);
+    // Present-key overwrite must call Hash and Eq identically and update value.
+    m.insert(k1, 100);
+    assert(m.get(k1) == .Some(100));
+    assert(m.get(k2) == .Some(20));
+
+    // Faults inside authored Hash, Eq, and Clone leave the map intact.
+    let bad_hash = TrackedKey { id: 3, fail_hash: true, fail_eq: false, fail_clone: false };
+    let h_fault = scope {
+        m.insert(bad_hash, 30);
+        0
+    } handle failure { 1 };
+    let bad_eq = TrackedKey { id: 1, fail_hash: false, fail_eq: true, fail_clone: false };
+    let e_fault = scope {
+        m.insert(bad_eq, 111);
+        0
+    } handle failure { 1 };
+    let bad_clone = TrackedKey { id: 4, fail_hash: false, fail_eq: false, fail_clone: true };
+    let c_fault = scope {
+        m.insert(bad_clone, 40);
+        0
+    } handle failure { 1 };
+    assert(bad_clone.id == 4);
+    assert(m.len() == 2);
+    assert(m.get(k1) == .Some(100));
+    println(f"authored-faults {h_fault} {e_fault} {c_fault}");
+}
+
+#[max_heap(450)]
+actor BudgetedMap {
+    receive fn run() -> i64 {
+        var m: HashMap<string, i64> = HashMap.new();
+        // 10 entries fit inside the initial 16-slot table and 450-byte budget;
+        // updating an existing key stays within budget without growing.
+        for i in 0..10 {
+            let key = f"k{i}";
+            let prev = m.get(key) ?? 0;
+            m.insert(key, prev + 1);
+        }
+        let prev = m.get("k3") ?? 0;
+        m.insert("k3", prev + 10);
+        let updated = m.get("k3") ?? 0;
+        // Growing past the budget must refuse cleanly with HeapExceeded while
+        // keeping all existing entries intact.
+        var refused = 0;
+        for extra in 10..30 {
+            let ok = scope {
+                m.insert(f"overflow-{extra}", extra);
+                true
+            } handle failure { false };
+            if !ok {
+                refused = 1;
+                break;
+            }
+        }
+        assert(m.get("k3") == .Some(11));
+        updated * 100 + refused
+    }
+}
+
+fn main() {
+    check_get_insert_cow_and_order();
+    check_resource_overwrite_and_fault();
+    check_authored_callbacks_and_faults();
+    let actor_ref = spawn BudgetedMap;
+    let res = actor_ref.run().expect("budgeted map");
+    println(f"budget {res}");
+    stop(actor_ref);
+    stopped(actor_ref);
+}

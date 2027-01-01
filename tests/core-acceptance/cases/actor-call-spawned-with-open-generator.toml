@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-call-spawned-with-open-generator"
+intent = "An actor spawned with a generator that has a scope open finishes it after the spawner has ended."
+source = "cases/actor-call-spawned-with-open-generator.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+workers = [1, 2]
+
+[case.expected]
+stdout = "0\n0\n7\n8\n"
+exit = 0

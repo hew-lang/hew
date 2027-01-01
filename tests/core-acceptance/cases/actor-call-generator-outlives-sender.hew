@@ -1,0 +1,59 @@
+// A generator whose forked task holds an Rc moves between two actors without a
+// heap limit, and its sender ends before the receiver reads it. The Rc must
+// belong to the receiver by then.
+import std.stream;
+
+fn held(seed: i64, consume ready: Sink<i64>, consume gate: Stream<i64>) -> i64 {
+    let cell = Rc.new(seed);
+    ready.send(1).expect("ready");
+    ready.close();
+    let _ = gate.recv();
+    gate.close();
+    let alias = cell.clone();
+    cell.set(seed + 10);
+    alias.get()
+}
+
+gen fn values(seed: i64, consume ready: Sink<i64>, consume gate: Stream<i64>) -> i64 {
+    scope {
+        let task = fork held(seed, ready, gate);
+        yield seed;
+        yield await task;
+    }
+}
+
+actor Maker {
+    receive fn push(peer: Reader, seed: i64, consume gate: Stream<i64>) {
+        let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        let source = values(seed, ready, gate);
+        assert(source.next() == .Some(seed));
+        let _ = started.recv();
+        started.close();
+        mailbox(peer).read(source).expect("read");
+    }
+}
+
+actor Reader {
+    var total: i64 = 0;
+
+    receive fn read(consume source: Generator<i64, ()>) {
+        for value in source {
+            total += value;
+        }
+    }
+
+    receive fn total() -> i64 {
+        total
+    }
+}
+
+fn main() {
+    let maker = spawn Maker;
+    let reader = spawn Reader;
+    let (open, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    maker.push(reader, 5, gate).expect("push");
+    terminate(maker);
+    stopped(maker);
+    open.send(1).expect("open");
+    println(reader.total().expect("total"));
+}

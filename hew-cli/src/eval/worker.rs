@@ -321,8 +321,8 @@ mod tests {
     #[test]
     fn a_worker_that_ends_before_it_connects_is_reported() {
         let refused = Worker::start(&Installation {
-            // It refuses the worker's arguments.
-            worker: "/bin/sh".into(),
+            // This test program refuses the worker's arguments.
+            worker: std::env::current_exe().unwrap(),
             runtime: PathBuf::new(),
             target: String::new(),
             terminal: false,

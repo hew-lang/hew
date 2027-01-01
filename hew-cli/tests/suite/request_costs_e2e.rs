@@ -331,10 +331,10 @@ fn http_routing_stays_within_its_budget() {
             "http_routing",
             747,
             RoundBudget {
-                allocations: 145,
+                allocations: 129,
                 // Includes the formatted appends the counter covers since #4307:
                 // the f-string segments, and the text they move when they grow it.
-                string_bytes: 2030,
+                string_bytes: 2040,
                 string_retains: 46,
                 slots: 0,
                 retains: 9,

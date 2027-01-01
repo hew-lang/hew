@@ -150,7 +150,6 @@ impl<'a> Script<'a> {
     }
 
     /// Every declaration, on its own lines of the script.
-    #[cfg(unix)]
     pub fn declarations(&self) -> Option<String> {
         let mut text = String::new();
         let mut end = 0;
@@ -166,7 +165,6 @@ impl<'a> Script<'a> {
 
     /// Every statement and expression in order, each on its own lines of the
     /// script.
-    #[cfg(unix)]
     pub fn body(
         &self,
     ) -> impl Iterator<Item = (String, hew_compile::live::frontend::InputKind)> + '_ {
@@ -480,7 +478,6 @@ fn is_blank_or_comment(line: &str) -> bool {
 }
 
 /// As many line breaks as `text` has.
-#[cfg(unix)]
 fn blank_lines(text: &str) -> String {
     "\n".repeat(text.matches('\n').count())
 }

@@ -10,12 +10,10 @@ use std::time::Duration;
 pub mod classify;
 mod definitions;
 mod outcome;
-#[cfg(unix)]
 mod persistent;
 mod prompt;
 mod script;
 mod weave;
-#[cfg(unix)]
 mod worker;
 
 pub(crate) use outcome::{describe_runtime_failure, EvalError};

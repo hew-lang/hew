@@ -1,18 +1,27 @@
 //! The `hew eval` prompt: values, actors and definitions kept across lines, and
 //! what a failing line leaves behind.
 
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 mod support;
+#[cfg(unix)]
+#[path = "eval_prompt/terminal_unix.rs"]
+mod terminal_unix;
+#[cfg(windows)]
+#[path = "eval_prompt/terminal_windows.rs"]
+mod terminal_windows;
 
-use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::process::CommandExt;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use support::hew_binary;
+
+#[cfg(unix)]
+use terminal_unix as terminal;
+#[cfg(windows)]
+use terminal_windows as terminal;
 
 /// Type `input` at a prompt in `directory`; returns its output and errors.
 fn prompt(directory: &Path, args: &[&str], input: &str) -> (String, String) {
@@ -440,65 +449,20 @@ rates.rate()
 
 /// A `hew eval` that owns a terminal, as one a person started does.
 struct Terminal {
-    process: std::process::Child,
-    screen: std::fs::File,
+    device: terminal::Device,
     shown: String,
 }
 
 impl Terminal {
-    #[allow(
-        clippy::useless_conversion,
-        reason = "ioctl request types differ between Linux and macOS"
-    )]
     fn open(directory: &Path) -> Self {
-        let (mut master, mut slave) = (-1, -1);
-        // SAFETY: the null arguments select default terminal settings.
-        let opened = unsafe {
-            libc::openpty(
-                &raw mut master,
-                &raw mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        assert_eq!(opened, 0, "{}", std::io::Error::last_os_error());
-        // SAFETY: openpty returned two new descriptors, each owned once here.
-        let (screen, slave) = unsafe {
-            (
-                std::fs::File::from_raw_fd(master),
-                OwnedFd::from_raw_fd(slave),
-            )
-        };
-        // SAFETY: marks an owned descriptor close-on-exec.
-        unsafe { libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC) };
-        let mut command = Command::new(hew_binary());
-        command
-            .arg("eval")
-            .current_dir(directory)
-            .env("HEW_HOME", directory)
-            .env("TERM", "xterm")
-            .stdin(slave.try_clone().unwrap())
-            .stdout(slave.try_clone().unwrap())
-            .stderr(slave);
-        // SAFETY: only async-signal-safe calls run between fork and exec.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY.into(), 0) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
         Self {
-            process: command.spawn().unwrap(),
-            screen,
+            device: terminal::Device::open(&hew_binary(), directory),
             shown: String::new(),
         }
     }
 
     fn type_keys(&mut self, keys: &str) {
-        self.screen.write_all(keys.as_bytes()).unwrap();
+        self.device.write(keys.as_bytes());
     }
 
     /// Wait until `text` is on the screen, and forget what came before it.
@@ -509,24 +473,10 @@ impl Terminal {
                 self.shown.drain(..at + text.len());
                 return;
             }
-            let mut ready = libc::pollfd {
-                fd: self.screen.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: polls one valid descriptor.
-            unsafe { libc::poll(&raw mut ready, 1, 1000) };
-            let mut bytes = [0; 4096];
-            let count = if ready.revents == 0 {
-                0
-            } else {
-                self.screen.read(&mut bytes).unwrap_or(0)
-            };
-            self.shown
-                .push_str(&String::from_utf8_lossy(&bytes[..count]));
+            let bytes = self.device.read(Duration::from_secs(1));
+            self.shown.push_str(&String::from_utf8_lossy(&bytes));
             assert!(
-                (count > 0 || self.process.try_wait().unwrap().is_none())
-                    && Instant::now() < deadline,
+                (!bytes.is_empty() || self.device.runs()) && Instant::now() < deadline,
                 "no {text:?} in {:?}",
                 self.shown
             );
@@ -534,38 +484,34 @@ impl Terminal {
     }
 }
 
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
-    }
-}
-
 #[test]
 fn ctrl_c_stops_the_line_and_keeps_the_prompt() {
     let directory = tempfile::tempdir().unwrap();
     let mut terminal = Terminal::open(directory.path());
-    terminal.wait_for("hew> ");
-    terminal.type_keys("let held = 1000;\r");
-    terminal.wait_for("hew> ");
+    terminal.wait_for("hew>");
+    // A result on the screen tells the next prompt from a redrawn one.
+    terminal.type_keys("let held = 1000; println(held + 345);\r");
+    terminal.wait_for("1345");
+    terminal.wait_for("hew>");
 
     // At an empty prompt it stops nothing and loses nothing.
     terminal.type_keys("\x03");
-    terminal.wait_for("hew> ");
+    terminal.wait_for("hew>");
     terminal.type_keys("held + 234\r");
     terminal.wait_for("1234");
-    terminal.wait_for("hew> ");
+    terminal.wait_for("hew>");
 
     // The sum shows that the line is running.
     terminal.type_keys("println(held + 4321); sleep(1h);\r");
     terminal.wait_for("5321");
     terminal.type_keys("\x03");
     terminal.wait_for("values it held are gone: `held`");
-    terminal.wait_for("hew> ");
+    terminal.wait_for("hew>");
     terminal.type_keys("6000 + 789\r");
     terminal.wait_for("6789");
 }
 
+#[cfg(unix)]
 #[test]
 fn an_unwritable_tmpdir_ends_the_prompt_with_an_error() {
     use std::os::unix::fs::PermissionsExt as _;

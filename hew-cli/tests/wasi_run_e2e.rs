@@ -104,7 +104,7 @@ fn only_a_program_with_a_supervisor_links_supervision() {
             String::from_utf8_lossy(&build.stderr)
         );
         // The module's `name` section lists every function it contains.
-        let decide = b"hew_runtime::supervision::Forest::apply";
+        let decide = b"hew_supervision::Forest::apply";
         fs::read(&module)
             .expect("read module")
             .windows(decide.len())

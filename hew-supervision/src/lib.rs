@@ -18,9 +18,7 @@ mod recovery;
 mod roles;
 mod view;
 
-// Deciding uses no unsafe code and no thread, so a sanitizer finds nothing in
-// it that the ordinary run does not.
-#[cfg(all(test, not(hew_sanitized)))]
+#[cfg(test)]
 mod explore;
 #[cfg(test)]
 mod growth;
@@ -29,46 +27,46 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use faults::{Fault, Faults};
-pub(crate) use recoveries::{Phase, RecoveryId};
+pub use recoveries::{Phase, RecoveryId};
 use recoveries::{Plan, Recoveries, Recovery, Stage};
-#[cfg(test)]
-pub(crate) use roles::LOOKS;
+#[cfg(any(test, feature = "count-looks"))]
+pub use roles::LOOKS;
 use roles::{Role, Roles};
-pub(crate) use view::Ruling;
+pub use view::Ruling;
 
 /// One supervisor incarnation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct NodeId(pub(crate) u64);
+pub struct NodeId(pub u64);
 
 /// A role of one supervisor, never given to another role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct RoleIx(pub(crate) u64);
+pub struct RoleIx(pub u64);
 
 /// One armed delay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct ArmingId(pub(crate) u64);
+pub struct ArmingId(pub u64);
 
 /// The record of one supervised crash. A crash whose record could not be
 /// reserved has none, and the process already counts it as unrecovered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct FaultId(pub(crate) NonZeroU64);
+pub struct FaultId(pub NonZeroU64);
 
 impl FaultId {
     /// The record numbered `raw`, or `None` for a crash that has none.
-    pub(crate) fn new(raw: u64) -> Option<Self> {
+    pub fn new(raw: u64) -> Option<Self> {
         NonZeroU64::new(raw).map(Self)
     }
 }
 
 /// What holds a role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum Occupant {
+pub enum Occupant {
     Actor(u64),
     Supervisor(NodeId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum Request {
+pub enum Request {
     Stop,
     Terminate,
 }
@@ -76,7 +74,7 @@ pub(crate) enum Request {
 /// What an `#[on(crash)]` hook answered; a child without one answers
 /// `Restart`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Answer {
+pub enum Answer {
     Restart,
     GiveUp,
     Escalate,
@@ -84,7 +82,7 @@ pub(crate) enum Answer {
 
 /// How a crash settles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     Recovered,
     /// The program declared that the child stays down.
     Accepted,
@@ -92,7 +90,7 @@ pub(crate) enum Outcome {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Strategy {
+pub enum Strategy {
     OneForOne,
     OneForAll,
     RestForOne,
@@ -100,10 +98,10 @@ pub(crate) enum Strategy {
 
 /// The ends a role comes back from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Returns {
-    pub(crate) stopped: bool,
-    pub(crate) terminated: bool,
-    pub(crate) crashed: bool,
+pub struct Returns {
+    pub stopped: bool,
+    pub terminated: bool,
+    pub crashed: bool,
 }
 
 impl Returns {
@@ -117,26 +115,27 @@ impl Returns {
 
 /// A role as its supervisor declares it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Declared {
-    pub(crate) returns: Returns,
+pub struct Declared {
+    pub returns: Returns,
     /// The declaration the role belongs to; every member of a set shares one.
-    pub(crate) declaration: u32,
-    pub(crate) set: bool,
+    pub declaration: u32,
+    pub set: bool,
     /// The role's place in start order.
-    pub(crate) start: u32,
-    pub(crate) backoff: Option<Backoff>,
+    pub start: u32,
+    pub backoff: Option<Backoff>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Backoff {
-    pub(crate) initial: u64,
-    pub(crate) maximum: u64,
+pub struct Backoff {
+    pub initial: u64,
+    pub maximum: u64,
     delay: u64,
     installed: Option<u64>,
 }
 
 impl Backoff {
-    pub(crate) fn new(initial: u64, maximum: u64) -> Self {
+    #[must_use]
+    pub fn new(initial: u64, maximum: u64) -> Self {
         Self {
             initial,
             maximum,
@@ -251,7 +250,8 @@ struct Node {
     roles: Roles,
 }
 
-pub(crate) enum Event {
+#[derive(Clone, Debug)]
+pub enum Event {
     /// A supervisor exists and is about to start its children.
     Created {
         node: NodeId,
@@ -340,7 +340,7 @@ pub(crate) enum Event {
 
 /// What a restart's construction made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Built {
+pub enum Built {
     Up(Occupant),
     /// The replacement faulted in its `init`, which is a crash of its role
     /// (spec 5.5).
@@ -350,7 +350,7 @@ pub(crate) enum Built {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Command {
+pub enum Command {
     /// End an actor. A later command for the same actor raises the request.
     EndActor {
         node: NodeId,
@@ -420,7 +420,7 @@ pub(crate) enum Command {
 
 /// The answer to a set member that a program starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Admission {
+pub enum Admission {
     Joined,
     /// A restart is under way, and the member joins what it leaves.
     Wait,
@@ -430,7 +430,7 @@ pub(crate) enum Admission {
 
 /// The supervisors of one tree.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) struct Forest {
+pub struct Forest {
     nodes: BTreeMap<NodeId, Node>,
     /// The top-level supervisor.
     root: Option<NodeId>,
@@ -454,7 +454,7 @@ impl Node {
 impl Forest {
     /// Apply one event at time `now`, and return what it leaves to do.
     #[must_use]
-    pub(crate) fn apply(&mut self, event: Event, now: u64) -> Vec<Command> {
+    pub fn apply(&mut self, event: Event, now: u64) -> Vec<Command> {
         let member = self.member_of(&event);
         match event {
             Event::Created {
@@ -599,7 +599,7 @@ impl Forest {
     /// Take in a set member whose `init` returned, as the occupant of a new
     /// `role`. The answer and the member's place are one step, so no stop
     /// comes between them.
-    pub(crate) fn admit(
+    pub fn admit(
         &mut self,
         node: NodeId,
         role: RoleIx,
@@ -628,7 +628,8 @@ impl Forest {
     /// ends or was asked to (spec 5.1). A stop held behind a restart counts,
     /// because that restart may wait on the start. So does a construction whose
     /// restart was cut.
-    pub(crate) fn refuses_starts(&self, node: NodeId) -> bool {
+    #[must_use]
+    pub fn refuses_starts(&self, node: NodeId) -> bool {
         self.upward(node).any(|at| {
             self.nodes.get(&at).is_none_or(|state| {
                 state.end.is_some()
@@ -670,12 +671,14 @@ impl Forest {
         std::iter::successors(Some(node), |at| Some(self.nodes.get(at)?.parent?.0))
     }
 
-    pub(crate) fn is_below(&self, node: NodeId, above: NodeId) -> bool {
+    #[must_use]
+    pub fn is_below(&self, node: NodeId, above: NodeId) -> bool {
         self.upward(node).any(|at| at == above)
     }
 
     /// Whether `node` or a supervisor above it has begun to end.
-    pub(crate) fn is_ending(&self, node: NodeId) -> bool {
+    #[must_use]
+    pub fn is_ending(&self, node: NodeId) -> bool {
         self.upward(node)
             .any(|at| self.nodes.get(&at).is_none_or(|node| node.end.is_some()))
     }
@@ -1288,7 +1291,7 @@ impl Forest {
     }
 
     /// Forget a set member's role, whose slot another member can use now.
-    pub(crate) fn retire(&mut self, node: NodeId, role: RoleIx) {
+    pub fn retire(&mut self, node: NodeId, role: RoleIx) {
         if let Some(state) = self.nodes.get_mut(&node) {
             state.roles.remove(role);
             state.failing.remove(&role);
@@ -1311,7 +1314,7 @@ impl Forest {
 
 impl Returns {
     /// A `temporary` role.
-    pub(crate) const NEVER: Self = Self {
+    pub const NEVER: Self = Self {
         stopped: false,
         terminated: false,
         crashed: false,

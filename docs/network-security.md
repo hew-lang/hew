@@ -204,6 +204,10 @@ exporter. Package index sync uses system Git's transport settings. Plain HTTP
 and WebSocket listeners can use a TLS terminator that negotiates the hybrid
 group.
 
+A QUIC client checks the server's certificate against the bundled public
+authorities. `quic.new_client_with_ca(pem)` trusts a private authority instead,
+and `quic.new_insecure_client()` accepts any server, for local tests only.
+
 ## Other listeners
 
 - **`std.net.http` server.** Each client has the request timeout (30 seconds

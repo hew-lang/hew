@@ -390,6 +390,10 @@ fn assert_migrated_slots_survive_worker_migration() {
                 crate::encrypt::HewEncryptError::ShortCiphertext as i32
             );
             assert_eq!(
+                crate::encrypt::hew_encrypt_last_open_error_code(),
+                crate::encrypt::HewEncryptError::None as i32
+            );
+            assert_eq!(
                 crate::encrypt::hew_encrypt_last_seal_error_code(),
                 crate::encrypt::HewEncryptError::InvalidKey as i32
             );

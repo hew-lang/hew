@@ -38,11 +38,11 @@ fn main() {
     let port = service_port();
     let server_addr = f"127.0.0.1:{port}";
     // Create a QUIC client endpoint (ephemeral local port).
-    let ep = quic.new_client().expect("QUIC operation succeeds");
+    let ep = quic.new_insecure_client().expect("QUIC operation succeeds");
     println("[client] created client endpoint");
 
     // Connect to the remote QUIC server.
-    // server_name is the TLS SNI field; localhost is used for permissive dev verification.
+    // server_name is the TLS SNI field; the insecure client does not verify it.
     let conn = ep.connect(server_addr, "localhost").expect("QUIC operation succeeds");
     let connected = ep.on_event();
     assert(connected.kind() == 0);

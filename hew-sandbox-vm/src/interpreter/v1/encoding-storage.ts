@@ -1,5 +1,47 @@
+import { chargeAllocation, ELEMENT_BYTES, SLOT_BYTES } from "../allocation.js";
 import type { EncodingFormat, EncodingNode } from "./encoding-values.js";
 import { HeapExceeded } from "./managed-budget.js";
+
+export function encodingNodeBytes(node: EncodingNode | null): number {
+  if (!node) return 0;
+  let total = 0;
+  const stack: EncodingNode[] = [node];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    switch (cur[0]) {
+      case "null":
+      case "bool":
+        total += ELEMENT_BYTES;
+        break;
+      case "integer":
+      case "float":
+      case "string":
+      case "datetime":
+        total += ELEMENT_BYTES + cur[1].length;
+        break;
+      case "array":
+        total += ELEMENT_BYTES + cur[1].length * SLOT_BYTES;
+        for (const item of cur[1]) stack.push(item);
+        break;
+      case "object":
+        total += ELEMENT_BYTES + cur[1].length * (ELEMENT_BYTES + SLOT_BYTES);
+        for (const [key, child] of cur[1]) {
+          total += key.length;
+          stack.push(child);
+        }
+        break;
+      case "mapping":
+        total += ELEMENT_BYTES + cur[1].length * (ELEMENT_BYTES + SLOT_BYTES);
+        for (const [key, child] of cur[1]) stack.push(key, child);
+        break;
+      case "tagged":
+        total += ELEMENT_BYTES + cur[1].length;
+        stack.push(cur[2]);
+        break;
+    }
+  }
+  return total;
+}
 
 export interface EncodingStorage {
   owners: number;
@@ -30,6 +72,8 @@ export function extractEncoding(
   child: EncodingNode | null,
   path: number[],
 ): EncodingOwner {
+  if (!value.bridge && child !== null)
+    chargeAllocation(encodingNodeBytes(child));
   if (!value.bridge || child === null)
     return encodingOwner(value.format, structuredClone(child), value.bridge);
   let capacities = encodingStorage(value).capacities;
@@ -129,6 +173,7 @@ export function cloneEncoding(
     return { ...value, storage: retained, prepareMutation: undefined };
   }
   if (value.bridge && value.value !== null) return native(value, "clone");
+  if (!value.bridge) chargeAllocation(encodingNodeBytes(value.value));
   return encodingOwner(
     value.format,
     structuredClone(value.value),

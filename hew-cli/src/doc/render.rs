@@ -28,6 +28,94 @@ fn shift_level(level: HeadingLevel, offset: u8) -> HeadingLevel {
     }
 }
 
+fn shift_and_sanitize_event(event: Event<'_>, heading_offset: u8) -> Event<'_> {
+    match event {
+        Event::Start(Tag::Heading {
+            level,
+            id,
+            classes,
+            attrs,
+        }) => Event::Start(Tag::Heading {
+            level: shift_level(level, heading_offset),
+            id,
+            classes,
+            attrs,
+        }),
+        Event::End(TagEnd::Heading(level)) => {
+            Event::End(TagEnd::Heading(shift_level(level, heading_offset)))
+        }
+        Event::Start(Tag::Link {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => Event::Start(Tag::Link {
+            link_type,
+            dest_url: if super::is_safe_doc_url(&dest_url) {
+                dest_url
+            } else {
+                "#".into()
+            },
+            title,
+            id,
+        }),
+        Event::Start(Tag::Image {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => Event::Start(Tag::Image {
+            link_type,
+            dest_url: if super::is_safe_doc_url(&dest_url) {
+                dest_url
+            } else {
+                "".into()
+            },
+            title,
+            id,
+        }),
+        other => other,
+    }
+}
+
+/// Raw HTML as the page shows it: comments are left out, `<br>` breaks the
+/// line, and any other markup is text. `in_comment` carries a comment over the
+/// lines of one HTML block, which arrive as separate events.
+fn raw_html_event(raw: &str, in_comment: &mut bool) -> Option<Event<'static>> {
+    let mut shown = String::new();
+    let mut rest = raw;
+    loop {
+        if *in_comment {
+            let Some(end) = rest.find("-->") else { break };
+            rest = &rest[end + 3..];
+            *in_comment = false;
+        }
+        let Some(start) = rest.find("<!--") else {
+            shown.push_str(rest);
+            break;
+        };
+        shown.push_str(&rest[..start]);
+        rest = &rest[start + 4..];
+        *in_comment = true;
+    }
+    let tag = shown.trim();
+    let line_break = tag
+        .strip_prefix('<')
+        .and_then(|tag| tag.strip_suffix('>'))
+        .is_some_and(|tag| {
+            tag.trim_end_matches('/')
+                .trim_end()
+                .eq_ignore_ascii_case("br")
+        });
+    if line_break {
+        Some(Event::HardBreak)
+    } else if tag.is_empty() {
+        None
+    } else {
+        Some(Event::Text(shown.into()))
+    }
+}
+
 /// Convert a Markdown doc comment to an HTML fragment.
 ///
 /// `heading_offset` is added to every heading level so that `# Examples`
@@ -46,34 +134,13 @@ fn markdown_to_html(md: &str, heading_offset: u8, references: &TypeIndex) -> Str
     let mut code_lang = String::new();
     let mut code_buf = String::new();
     let mut link_depth = 0usize;
+    let mut in_comment = false;
     // Accumulate non-code-block events so push_html sees the full stream
     // and its table state machine stays intact across Event boundaries.
     let mut pending: Vec<Event<'_>> = Vec::new();
 
     for event in parser {
-        let event = match event {
-            // Shift heading start
-            Event::Start(Tag::Heading {
-                level,
-                id,
-                classes,
-                attrs,
-            }) => {
-                let new_level = shift_level(level, heading_offset);
-                Event::Start(Tag::Heading {
-                    level: new_level,
-                    id,
-                    classes,
-                    attrs,
-                })
-            }
-            // Shift heading end
-            Event::End(TagEnd::Heading(level)) => {
-                let new_level = shift_level(level, heading_offset);
-                Event::End(TagEnd::Heading(new_level))
-            }
-            other => other,
-        };
+        let event = shift_and_sanitize_event(event, heading_offset);
 
         match event {
             Event::Start(Tag::CodeBlock(kind)) => {
@@ -111,6 +178,13 @@ fn markdown_to_html(md: &str, heading_offset: u8, references: &TypeIndex) -> Str
             }
             Event::Text(text) if in_code_block => {
                 code_buf.push_str(&text);
+            }
+            Event::Html(raw) | Event::InlineHtml(raw) => {
+                pending.extend(raw_html_event(&raw, &mut in_comment));
+            }
+            Event::End(TagEnd::HtmlBlock) => {
+                in_comment = false;
+                pending.push(event);
             }
             Event::Start(Tag::Link { .. }) => {
                 link_depth += 1;
@@ -1442,6 +1516,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn raw_html_shows_as_text_without_its_comments() {
+        let html = markdown_to_html(
+            "<!-- hidden\n\nstill hidden -->\n\none<br>two <!-- gone --> `Vec` <b>three</b>\n\n<script>alert(1)</script>\n",
+            0,
+            &TypeIndex::new(),
+        );
+        assert!(!html.contains("hidden") && !html.contains("gone"), "{html}");
+        assert!(html.contains("one<br />\ntwo"), "{html}");
+        assert!(html.contains("&lt;b&gt;three&lt;/b&gt;"), "{html}");
+        assert!(html.contains("&lt;script&gt;"), "{html}");
+        assert!(!html.contains("<script>"), "{html}");
+    }
+
+    #[test]
     fn render_contains_function() {
         let source = r"/// Adds numbers.
 pub fn add(a: i32, b: i32) -> i32 {
@@ -2044,6 +2132,31 @@ trait Other {
         assert_eq!(
             first_param_type("fn qux(obj: Result) -> bool"),
             Some("Result")
+        );
+    }
+
+    #[test]
+    fn markdown_sanitizes_raw_html_and_unsafe_urls() {
+        let md = concat!(
+            "<script>alert(1)</script>\n\n",
+            "Inline <img src=x onerror=alert(1)> text.\n\n",
+            "[badjs](javascript:alert(1)) ",
+            "[baddata](data:text/html,<script>x</script>) ",
+            "[badvb](vbscript:msgbox(1)) ",
+            "[obfuscated](java\tscript:alert(1)) ",
+            "[safe](https://example.com) ",
+            "![badimg](javascript:alert(1))"
+        );
+        let html = markdown_to_html(md, 0, &TypeIndex::default());
+        assert!(!html.contains("<script>"), "{html}");
+        assert!(!html.contains("<img src=x onerror"), "{html}");
+        assert!(!html.contains("javascript:"), "{html}");
+        assert!(!html.contains("data:text/html"), "{html}");
+        assert!(!html.contains("vbscript:"), "{html}");
+        assert!(html.contains("href=\"https://example.com\""), "{html}");
+        assert!(
+            html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+            "{html}"
         );
     }
 }

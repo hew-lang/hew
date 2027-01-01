@@ -574,8 +574,9 @@ impl QUICEvent {
 // ── Module-level constructors ─────────────────────────────────────────
 /// Create a QUIC client endpoint bound to an ephemeral local port.
 ///
-/// The endpoint is configured with a permissive TLS verifier suitable
-/// for development. Pass TLS configuration explicitly for production use.
+/// Each connection checks the server's certificate against the bundled Mozilla
+/// roots. Use `new_client_with_ca` for a server with its own certificate
+/// authority.
 ///
 /// # Examples
 ///
@@ -602,9 +603,29 @@ pub fn new_client() -> QUICEndpoint fails net.NetError {
     }
 }
 
+/// Create a QUIC client endpoint that accepts any certificate, so that a
+/// client can reach a server from `new_server` during development.
+pub fn new_insecure_client() -> QUICEndpoint fails net.NetError {
+    let endpoint = unsafe {
+        hew_quic_new_insecure_client()
+    };
+    if unsafe {
+        hew_quic_endpoint_is_valid(endpoint)
+    } {
+        endpoint
+    } else {
+        return error quic_net_error(unsafe {
+            hew_quic_last_error()
+        });
+    }
+}
+
 /// Create a QUIC client endpoint that trusts the given CA bundle.
 ///
-/// `ca_pem` must contain one or more PEM-encoded certificates.
+/// `ca_pem` must contain one or more PEM-encoded certificates. The server needs
+/// a certificate that one of them issued, or a self-signed one that is not
+/// marked as an authority: `openssl req -x509` marks its certificates so unless
+/// you pass `-addext basicConstraints=critical,CA:FALSE`.
 pub fn new_client_with_ca(ca_pem: string) -> QUICEndpoint fails net.NetError {
     let endpoint = unsafe {
         hew_quic_new_client_with_ca(ca_pem)
@@ -745,6 +766,7 @@ extern "C" {
     fn hew_quic_stream_is_valid(stream: QUICStream) -> bool;
     // Endpoint constructors
     fn hew_quic_new_client() -> QUICEndpoint;
+    fn hew_quic_new_insecure_client() -> QUICEndpoint;
     fn hew_quic_new_client_with_ca(ca_pem: string) -> QUICEndpoint;
     fn hew_quic_new_server(addr: string) -> QUICEndpoint;
     fn hew_quic_new_server_with_tls(addr: string, cert_pem: string, key_pem: string) -> QUICEndpoint;

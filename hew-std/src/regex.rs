@@ -141,8 +141,8 @@ unsafe fn push_optional_capture(vec: &mut *mut HewVec, capture: Option<regex::Ma
 /// Find every non-overlapping match of the compiled regex in `text`.
 ///
 /// Returns a newly allocated `Vec<string>` containing all matches. The caller
-/// owns the vector. Returns an empty vector for no matches, or null on invalid
-/// input.
+/// owns the vector. Returns an empty vector for no matches or a null regex
+/// handle.
 ///
 /// # Safety
 ///
@@ -153,15 +153,15 @@ pub unsafe extern "C" fn hew_regex_find_all(
     re: *const HewRegex,
     text: *const HewString,
 ) -> *mut HewVec {
+    // SAFETY: allocates a new Vec<string> owned by the caller.
+    let mut out = unsafe { new_string_vec() };
     if re.is_null() {
-        return std::ptr::null_mut();
+        return out;
     }
     // SAFETY: re is a valid HewRegex pointer per caller contract.
     let regex = unsafe { &*re };
     // SAFETY: text is a live managed string handle (null means empty) per caller contract.
     let text_str = unsafe { string_as_str(text) };
-    // SAFETY: allocates a new Vec<string> owned by the caller.
-    let mut out = unsafe { new_string_vec() };
     for m in regex.inner.find_iter(text_str) {
         // SAFETY: `out` is a live Vec<string>.
         unsafe { push_string(&mut out, m.as_str()) };
@@ -360,7 +360,8 @@ pub unsafe extern "C" fn hew_regex_replace(
 
 /// Compile a regex pattern and return an owned [`HewRegex`] handle.
 ///
-/// Returns null for an invalid pattern. Release the handle with [`hew_regex_free`].
+/// Returns null for an invalid pattern or one whose search tables would exceed
+/// [`SEARCH_TABLE_LIMIT`]. Release the handle with [`hew_regex_free`].
 ///
 /// # Safety
 ///
@@ -369,9 +370,9 @@ pub unsafe extern "C" fn hew_regex_replace(
 pub unsafe extern "C" fn hew_regex_compile(pattern: *const HewString) -> *mut HewRegex {
     // SAFETY: caller guarantees pattern is a live managed string handle (null means empty).
     let pat = unsafe { string_as_str(pattern) };
-    match regex::Regex::new(pat) {
-        Ok(re) => Box::into_raw(Box::new(HewRegex { inner: re })),
-        Err(_) => std::ptr::null_mut(),
+    match regex::Regex::new(pat).ok().filter(search_tables_fit) {
+        Some(re) => Box::into_raw(Box::new(HewRegex { inner: re })),
+        None => std::ptr::null_mut(),
     }
 }
 
@@ -945,6 +946,13 @@ mod tests {
         let text = ManagedString::new("text");
         // SAFETY: Testing a null handle with a valid input string.
         assert!(unsafe { hew_regex_find(std::ptr::null(), text.as_ptr()) }.is_null());
+        // SAFETY: Testing a null handle returns a non-null empty vector.
+        let all = unsafe { hew_regex_find_all(std::ptr::null(), text.as_ptr()) };
+        assert!(!all.is_null());
+        // SAFETY: `all` was allocated by hew_vec_new_str.
+        assert_eq!(unsafe { hew_vec_len(all) }, 0);
+        // SAFETY: `all` was allocated by hew_vec_new_str.
+        unsafe { hew_vec_free(all) };
         assert!(
             // SAFETY: Testing null pointer handling.
             !unsafe { hew_regex_is_match(std::ptr::null(), std::ptr::null()) },
@@ -975,6 +983,23 @@ mod tests {
         assert!(
             re.is_null(),
             "hew_regex_compile must return null for an invalid pattern"
+        );
+    }
+
+    #[test]
+    fn codegen_compile_rejects_excessive_search_tables() {
+        // 1001 captures * >9000 NFA states exceeds SEARCH_TABLE_LIMIT (256 MiB)
+        // on 64-bit targets while staying well below the 10 MiB program limit.
+        let pattern_str = format!("{}a{{9000}}", "()".repeat(1000));
+        let pattern = ManagedString::new(&pattern_str);
+        // Verify the test pattern actually trips search_tables_fit when compiled by regex crate.
+        let compiled = regex::Regex::new(&pattern_str).expect("valid regex pattern");
+        assert!(!search_tables_fit(&compiled));
+        // SAFETY: pattern is a live managed string handle.
+        let re = unsafe { hew_regex_compile(pattern.as_ptr()) };
+        assert!(
+            re.is_null(),
+            "hew_regex_compile must reject patterns whose search tables exceed SEARCH_TABLE_LIMIT"
         );
     }
 

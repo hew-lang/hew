@@ -9,7 +9,7 @@ fn main() {
         .Err(.InvalidArgument(detail)) => assert(!detail.is_empty()),
         _ => panic("invalid trust must fail construction"),
     }
-    let endpoint = quic.new_client().expect("client endpoint");
+    let endpoint = quic.new_insecure_client().expect("client endpoint");
     match endpoint.connect("not-an-address", "localhost") {
         .Err(.InvalidArgument(detail)) => assert(detail.contains("parse failure")),
         _ => panic("invalid connection address must not produce a handle"),

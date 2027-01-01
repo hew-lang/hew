@@ -50,32 +50,66 @@ pub fn is_v6(addr: string) -> bool {
     }
 }
 
-/// Test whether an IP address is a loopback address (e.g. `127.0.0.1`, `::1`).
+/// Test whether an IP address is a loopback address: `127.0.0.0/8`, `::1`, or
+/// an IPv6 address that carries an IPv4 loopback address, such as
+/// `::ffff:127.0.0.1`.
 pub fn is_loopback(addr: string) -> bool {
     match parse_ip(addr) {
         .Some(ip) => {
-            if !ip.is_v6 { ((ip.v4 >> 24) & 255) == 127 } else { is_v6_loopback(ip.v6) }
+            if !ip.is_v6 {
+                return is_v4_loopback(ip.v4);
+            }
+            if is_v6_loopback(ip.v6) {
+                return true;
+            }
+            match embedded_v4(ip.v6) {
+                .Some(v4) => is_v4_loopback(v4),
+                .None => false,
+            }
         }
         .None => false,
     }
 }
 
-/// Test whether an IP address is in a private range (e.g. `10.x`, `192.168.x`).
+/// Test whether an IP address belongs to a range that is not reached over the
+/// public internet:
+/// - IPv4 private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`),
+///   link-local (`169.254.0.0/16`), this host (`0.0.0.0/8`), carrier-grade NAT
+///   (`100.64.0.0/10`), protocol assignments (`192.0.0.0/24`) and benchmarking
+///   (`198.18.0.0/15`)
+/// - IPv6 unspecified (`::`), unique local (`fc00::/7`), link-local
+///   (`fe80::/10`), site-local (`fec0::/10`) and local NAT64 (`64:ff9b:1::/48`)
+/// - an IPv6 address that carries one of those IPv4 addresses: IPv4-mapped
+///   (`::ffff:0:0/96`), IPv4-compatible (`::/96`), NAT64 (`64:ff9b::/96`) and
+///   6to4 (`2002::/16`)
+///
+/// Loopback addresses are not private; ask [`is_loopback`] for those. A program
+/// that fetches an address somebody else chose needs both answers, for the
+/// address it connects to and not only for the name it looked up.
 pub fn is_private(addr: string) -> bool {
     match parse_ip(addr) {
         .Some(ip) => {
-            if ip.is_v6 {
-                return false;
+            if !ip.is_v6 {
+                return is_v4_private(ip.v4);
             }
-            let o0 = (ip.v4 >> 24) & 255;
-            let o1 = (ip.v4 >> 16) & 255;
-            if o0 == 10 {
+            if is_v6_unspecified(ip.v6) {
                 return true;
             }
-            if o0 == 172 && o1 >= 16 && o1 <= 31 {
+            match embedded_v4(ip.v6) {
+                .Some(v4) => return is_v4_private(v4),
+                .None => {}
+            }
+            let first = ip.v6[0];
+            // IPv6 Unique Local Address (fc00::/7)
+            if (first & 0xFE00) == 0xFC00 {
                 return true;
             }
-            o0 == 192 && o1 == 168
+            // Local NAT64 prefix (64:ff9b:1::/48)
+            if first == 0x64 && ip.v6[1] == 0xFF9B && ip.v6[2] == 1 {
+                return true;
+            }
+            // IPv6 link-local (fe80::/10) and site-local (fec0::/10)
+            (first & 0xFF80) == 0xFE80
         }
         .None => false,
     }
@@ -234,6 +268,62 @@ type GroupScan {
 type V6Scan {
     segs: Vec<i64>;
     next: i64;
+}
+
+fn is_v4_loopback(v4: i64) -> bool {
+    ((v4 >> 24) & 255) == 127
+}
+
+fn is_v4_private(v4: i64) -> bool {
+    let o0 = (v4 >> 24) & 255;
+    let o1 = (v4 >> 16) & 255;
+    if o0 == 0 || o0 == 10 {
+        return true;
+    }
+    if o0 == 100 && o1 >= 64 && o1 <= 127 {
+        return true;
+    }
+    if o0 == 172 && o1 >= 16 && o1 <= 31 {
+        return true;
+    }
+    if o0 == 192 && (o1 == 168 || (v4 >> 8) & 0xFFFF == 0) {
+        return true;
+    }
+    if o0 == 198 && (o1 == 18 || o1 == 19) {
+        return true;
+    }
+    o0 == 169 && o1 == 254
+}
+
+/// The IPv4 address that an IPv6 address stands for.
+fn embedded_v4(segs: Vec<i64>) -> Option<i64> {
+    // 6to4 (2002::/16)
+    if segs[0] == 0x2002 {
+        return .Some((segs[1] << 16) | segs[2]);
+    }
+    let last = (segs[6] << 16) | segs[7];
+    if segs[2] != 0 || segs[3] != 0 || segs[4] != 0 {
+        return .None;
+    }
+    // NAT64 (64:ff9b::/96)
+    if segs[0] == 0x64 && segs[1] == 0xFF9B && segs[5] == 0 {
+        return .Some(last);
+    }
+    // IPv4-mapped (::ffff:0:0/96) and IPv4-compatible (::/96), which `::` and
+    // `::1` are not.
+    if segs[0] == 0 && segs[1] == 0 && (segs[5] == 0xFFFF || (segs[5] == 0 && last > 1)) {
+        return .Some(last);
+    }
+    .None
+}
+
+fn is_v6_unspecified(segs: Vec<i64>) -> bool {
+    for i in 0..8 {
+        if segs[i] != 0 {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_v6_loopback(segs: Vec<i64>) -> bool {

@@ -114,34 +114,44 @@ pub fn cleanup(dir: &Path) {
 
 /// Ensure a directory exists with mode 0700 and is owned by `expected_uid`.
 ///
-/// Creates the directory if missing. Refuses to use a directory owned by
-/// a different user (defence against symlink attacks in /tmp).
+/// Creates the directory atomically with mode 0700 if missing. Refuses
+/// symlinks and directories owned by a different user.
 fn ensure_dir(dir: &Path, expected_uid: u32) -> bool {
-    if dir.exists() {
-        return validate_dir(dir, expected_uid);
+    use std::os::unix::fs::DirBuilderExt;
+
+    match fs::symlink_metadata(dir) {
+        Ok(_) => return validate_dir(dir, expected_uid),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return false,
     }
 
-    // Create with restrictive permissions.
-    if fs::create_dir_all(dir).is_err() {
-        return false;
+    if let Some(parent) = dir.parent() {
+        if !parent.as_os_str().is_empty() && fs::create_dir_all(parent).is_err() {
+            return false;
+        }
     }
-    if fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).is_err() {
-        return false;
+
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    match builder.create(dir) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(_) => return false,
     }
 
     validate_dir(dir, expected_uid)
 }
 
-/// Check that a directory is owned by `expected_uid` and has no
-/// group/other permissions.
+/// Check that a directory is a real directory (not a symlink), owned by
+/// `expected_uid`, and has no group/other permissions.
 fn validate_dir(dir: &Path, expected_uid: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
 
-    let Ok(meta) = fs::metadata(dir) else {
+    let Ok(meta) = fs::symlink_metadata(dir) else {
         return false;
     };
 
-    if !meta.is_dir() {
+    if meta.file_type().is_symlink() || !meta.is_dir() {
         return false;
     }
 
@@ -278,5 +288,21 @@ mod tests {
         let uid = unsafe { libc::getuid() };
 
         assert!(!validate_dir(&path, uid));
+    }
+
+    #[test]
+    fn ensure_and_validate_dir_reject_symlink_to_valid_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("real-dir");
+        fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let link = tmp.path().join("symlink-dir");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        // SAFETY: getuid() has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        assert!(!validate_dir(&link, uid));
+        assert!(!ensure_dir(&link, uid));
     }
 }

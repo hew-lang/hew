@@ -406,7 +406,7 @@ fn main() -> i64 {
 }
 "#;
 
-fn build_staticlib(dir: &Path, name: &str, source: &str) -> Option<PathBuf> {
+fn build_staticlib(dir: &Path, name: &str, source: &str) -> PathBuf {
     let source = source
         .replace(
             "STRING_REFCOUNT_OFFSET",
@@ -444,20 +444,16 @@ fn build_staticlib(dir: &Path, name: &str, source: &str) -> Option<PathBuf> {
     .arg(&src_path)
     .current_dir(dir);
 
-    let out = match cmd.output() {
-        Ok(out) => out,
-        Err(error) => {
-            eprintln!("SKIP: cannot invoke rustc to build the spy staticlib: {error}");
-            return None;
-        }
-    };
+    let out = cmd.output().unwrap_or_else(|error| {
+        panic!("cannot invoke rustc to build the spy staticlib `{name}`: {error}")
+    });
     assert!(
         out.status.success(),
         "rustc failed to build the spy staticlib `{name}`:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
-    Some(archive)
+    archive
 }
 
 /// Build `source` (linking `lib` when given) and run it; return stdout.
@@ -525,9 +521,7 @@ fn reported(stdout: &str, key: &str) -> i64 {
 fn a_consuming_extern_sink_sees_no_caller_release() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_sink", SPY_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_sink", SPY_RUST);
 
     let stdout = build_and_run(
         dir.path(),
@@ -575,9 +569,7 @@ fn a_consuming_extern_sink_sees_no_caller_release() {
 fn a_borrowing_extern_sink_keeps_the_caller_release() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_sink", SPY_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_sink", SPY_RUST);
 
     let stdout = build_and_run(
         dir.path(),
@@ -623,9 +615,7 @@ fn a_borrowing_extern_sink_keeps_the_caller_release() {
 fn extern_returned_string_interpolation_releases_exactly_once() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_return", HOST_RETURN_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_return", HOST_RETURN_RUST);
 
     let stdout = build_and_run(
         dir.path(),
@@ -959,9 +949,7 @@ fn main() -> i64 {
 fn a_hew_wrapper_around_an_extern_releases_once_per_frame() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_header_aware", HEADER_AWARE_SPY_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_header_aware", HEADER_AWARE_SPY_RUST);
     // The wrapper lives in a sibling module resolved from the compiled file's
     // directory; `build_and_run` writes `main.hew` into the same directory.
     std::fs::write(dir.path().join("std.hew"), HEADER_AWARE_WRAPPER_MODULE)
@@ -1161,9 +1149,7 @@ pub extern "C" fn spy_release_one_from_host() -> i64 {
 fn a_vec_push_of_a_wrapped_extern_record_releases_once_per_frame() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_record", RECORD_SPY_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_record", RECORD_SPY_RUST);
 
     let stdout = build_and_run(
         dir.path(),
@@ -1267,9 +1253,7 @@ fn main() -> i64 {
 fn a_wrapped_extern_record_in_a_borrowing_argument_releases_once_per_frame() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_record_arg", RECORD_SPY_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_record_arg", RECORD_SPY_RUST);
 
     let stdout = build_and_run(
         dir.path(),
@@ -1376,9 +1360,7 @@ fn main() -> i64 {
 fn a_match_over_a_wrapped_extern_enum_releases_once_per_frame() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_record_match", RECORD_SPY_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_record_match", RECORD_SPY_RUST);
 
     let stdout = build_and_run(
         dir.path(),
@@ -1466,9 +1448,7 @@ fn main() -> i64 {
 fn a_match_over_a_domestic_enum_keeps_working() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_domestic_match", SPY_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_domestic_match", SPY_RUST);
 
     let stdout = build_and_run(
         dir.path(),
@@ -1563,9 +1543,7 @@ fn main() -> i64 {
 fn a_record_literal_embedding_a_direct_extern_releases_once_per_frame() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_record_embed", RECORD_SPY_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_record_embed", RECORD_SPY_RUST);
 
     let stdout = build_and_run(
         dir.path(),
@@ -1670,9 +1648,7 @@ fn main() -> i64 {
 fn a_record_literal_of_a_domestic_field_keeps_working() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_domestic_embed", SPY_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_domestic_embed", SPY_RUST);
 
     let stdout = build_and_run(
         dir.path(),
@@ -1761,9 +1737,7 @@ fn main() -> i64 {
 fn a_hashmap_insert_of_a_wrapped_extern_record_releases_once_per_frame() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_record_map", RECORD_SPY_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_record_map", RECORD_SPY_RUST);
 
     let stdout = build_and_run(
         dir.path(),
@@ -1899,9 +1873,7 @@ fn main() -> i64 {
 fn a_let_bound_extern_record_releases_once_per_frame() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_letbind", RECORD_SPY_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_letbind", RECORD_SPY_RUST);
 
     let stdout = build_and_run(
         dir.path(),
@@ -1994,9 +1966,7 @@ fn main() -> i64 {
 fn a_container_over_a_let_bound_extern_record_releases_once_per_frame() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_letbind_embed", RECORD_SPY_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_letbind_embed", RECORD_SPY_RUST);
 
     let stdout = build_and_run(
         dir.path(),
@@ -2096,9 +2066,7 @@ fn main() -> i64 {
 fn a_let_bound_domestic_record_still_releases_once_per_frame() {
     require_codegen();
     let dir = tempdir();
-    let Some(spy) = build_staticlib(dir.path(), "spy_letbind_domestic", SPY_RUST) else {
-        return;
-    };
+    let spy = build_staticlib(dir.path(), "spy_letbind_domestic", SPY_RUST);
 
     let stdout = build_and_run(
         dir.path(),

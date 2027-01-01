@@ -148,11 +148,24 @@ fn native_prebuilt_sqlite_without_cargo() {
     ] {
         let download = format!("/archives/{name}.tar.zst");
         server.reply(&download, 200, packed.data.clone());
-        server.metadata(name, WireNames::Dotted, &json!({
-            "name": name, "vers": version, "deps": deps, "features": {}, "yanked": false,
-            "cksum": packed.checksum, "sig": signers.publisher.sign(packed.checksum.as_bytes()),
-            "key_fp": signers.publisher.fingerprint(), "dl": format!("{}{download}", server.origin),
-        }));
+        let sig = signers.publisher.sign(packed.checksum.as_bytes());
+        let canonical = format!(
+            "registry:v1:{name}@{version}:{}:{sig}:{PUBLISHED_AT}",
+            packed.checksum
+        );
+        server.metadata(
+            name,
+            WireNames::Dotted,
+            &json!({
+                "name": name, "vers": version, "deps": deps, "features": {}, "yanked": false,
+                "cksum": packed.checksum, "sig": sig,
+                "key_fp": signers.publisher.fingerprint(),
+                "registry_sig": signers.registry.sign(canonical.as_bytes()),
+                "registry_key_fp": "fixture-registry",
+                "published_at": PUBLISHED_AT,
+                "dl": format!("{}{download}", server.origin),
+            }),
+        );
     }
     // HEW_BIN may be a packaged compiler built at a different revision
     // from this harness. Serve exactly the identity it put in the archive.

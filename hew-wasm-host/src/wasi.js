@@ -1,94 +1,68 @@
-// WASI preview1 for one Hew program: in-memory files, a stdin buffer, virtual
-// monotonic time and either seeded deterministic mode or explicit live host
-// wall-clock/CSPRNG execution (`live: true`).
+// In-memory WASI preview1 host (seeded deterministic or `live: true`).
 
-const OK = 0;
-const EBADF = 8;
-const EEXIST = 20;
-const EFBIG = 22;
-const EINVAL = 28;
-const EISDIR = 31;
-const ENOENT = 44;
-const ENOSYS = 52;
-const ENOTDIR = 54;
-const ENOTEMPTY = 55;
-const ESPIPE = 70;
-const ENOTCAPABLE = 76;
+const OK = 0,
+  EBADF = 8,
+  EEXIST = 20,
+  EFAULT = 21,
+  EFBIG = 22,
+  EINVAL = 28,
+  EISDIR = 31,
+  ENOENT = 44,
+  ENOSYS = 52,
+  ENOTDIR = 54,
+  ENOTEMPTY = 55,
+  ESPIPE = 70,
+  ENOTCAPABLE = 76;
 
-const CHARACTER_DEVICE = 2;
-const DIRECTORY = 3;
-const REGULAR_FILE = 4;
+const CHARACTER_DEVICE = 2,
+  DIRECTORY = 3,
+  REGULAR_FILE = 4;
 
-const O_CREAT = 1;
-const O_DIRECTORY = 2;
-const O_EXCL = 4;
-const O_TRUNC = 8;
-const FD_APPEND = 1;
+const O_CREAT = 1,
+  O_DIRECTORY = 2,
+  O_EXCL = 4,
+  O_TRUNC = 8,
+  FD_APPEND = 1;
 
-const CLOCK_REALTIME = 0;
-const CLOCK_MONOTONIC = 1;
+const CLOCK_REALTIME = 0,
+  CLOCK_MONOTONIC = 1;
 
-const SUB_CLOCK = 0;
-const SUB_FD_READ = 1;
-const SUB_FD_WRITE = 2;
+const SUB_CLOCK = 0,
+  SUB_FD_READ = 1,
+  SUB_FD_WRITE = 2;
 
-const RIGHT_FD_READ = 1n << 1n;
-const RIGHT_FD_SEEK = 1n << 2n;
-const RIGHT_FD_FDSTAT_SET_FLAGS = 1n << 3n;
-const RIGHT_FD_SYNC = 1n << 4n;
-const RIGHT_FD_TELL = 1n << 5n;
-const RIGHT_FD_WRITE = 1n << 6n;
-const RIGHT_PATH_CREATE_DIRECTORY = 1n << 9n;
-const RIGHT_PATH_CREATE_FILE = 1n << 10n;
-const RIGHT_PATH_OPEN = 1n << 13n;
-const RIGHT_FD_READDIR = 1n << 14n;
-const RIGHT_PATH_RENAME_SOURCE = 1n << 16n;
-const RIGHT_PATH_RENAME_TARGET = 1n << 17n;
-const RIGHT_PATH_FILESTAT_GET = 1n << 18n;
-const RIGHT_PATH_FILESTAT_SET_SIZE = 1n << 19n;
-const RIGHT_FD_FILESTAT_GET = 1n << 21n;
-const RIGHT_PATH_UNLINK_FILE = 1n << 26n;
-const RIGHT_POLL_FD_READWRITE = 1n << 27n;
-const ALL_RIGHTS = 0x1fffffffn;
+const R_READ = 1n << 1n,
+  R_SEEK = 1n << 2n,
+  R_SET_FLAGS = 1n << 3n,
+  R_SYNC = 1n << 4n,
+  R_TELL = 1n << 5n,
+  R_WRITE = 1n << 6n,
+  R_MKDIR = 1n << 9n,
+  R_CREATE = 1n << 10n,
+  R_OPEN = 1n << 13n,
+  R_READDIR = 1n << 14n,
+  R_RENAME_SRC = 1n << 16n,
+  R_RENAME_DST = 1n << 17n,
+  R_PATH_STAT = 1n << 18n,
+  R_SET_SIZE = 1n << 19n,
+  R_FD_STAT = 1n << 21n,
+  R_UNLINK = 1n << 26n,
+  R_POLL = 1n << 27n,
+  ALL_RIGHTS = 0x1fffffffn;
 // Retain SEEK/TELL on stdio so wasi-libc `isatty()` stays false (non-TTY buffer).
-const STDIO_BASE =
-  RIGHT_FD_SEEK |
-  RIGHT_FD_TELL |
-  RIGHT_FD_FILESTAT_GET |
-  RIGHT_POLL_FD_READWRITE;
-const STDIO_IN_RIGHTS = STDIO_BASE | RIGHT_FD_READ;
-const STDIO_OUT_RIGHTS = STDIO_BASE | RIGHT_FD_WRITE;
+const STDIO_BASE = R_SEEK | R_TELL | R_FD_STAT | R_POLL;
+const STDIO_IN_RIGHTS = STDIO_BASE | R_READ;
+const STDIO_OUT_RIGHTS = STDIO_BASE | R_WRITE;
 
-const EPOCH_NS = 1_700_000_000_000_000_000n;
-const READ_TICK_NS = 1_000n;
-const MAX_FILE_BYTES = 256 * 1024 * 1024;
-const CRYPTO_CHUNK = 65536;
-
-// Standard wasi_snapshot_preview1 syscalls not implemented by this in-memory
-// host; each checks the deadline and returns ENOSYS, while unknown imports
-// remain absent so instantiation fails closed.
-const UNIMPLEMENTED_SYSCALLS = [
-  "fd_advise",
-  "fd_allocate",
-  "fd_datasync",
-  "fd_fdstat_set_rights",
-  "fd_filestat_set_size",
-  "fd_filestat_set_times",
-  "fd_pread",
-  "fd_pwrite",
-  "fd_renumber",
-  "fd_tell",
-  "path_filestat_set_times",
-  "path_link",
-  "path_readlink",
-  "path_remove_directory",
-  "path_symlink",
-  "proc_raise",
-  "sock_accept",
-  "sock_recv",
-  "sock_send",
-  "sock_shutdown",
-];
+const MAX_FILE_BYTES = 256 * 1024 * 1024,
+  CRYPTO_CHUNK = 65536,
+  EPOCH_NS = 1_700_000_000_000_000_000n,
+  READ_TICK_NS = 1_000n,
+  EMPTY = new Uint8Array(0),
+  UNIMPLEMENTED_SYSCALLS =
+    "fd_advise fd_allocate fd_datasync fd_fdstat_set_rights fd_filestat_set_size fd_filestat_set_times fd_pread fd_pwrite fd_renumber fd_tell path_filestat_set_times path_link path_readlink path_remove_directory path_symlink proc_raise sock_accept sock_recv sock_send sock_shutdown".split(
+      " ",
+    );
 
 export class Exit extends Error {
   constructor(code) {
@@ -107,17 +81,6 @@ export class BudgetExceeded extends Error {
 const encoder = new TextEncoder();
 const bytesOf = (value) =>
   typeof value === "string" ? encoder.encode(value) : new Uint8Array(value);
-
-function ensureCapacity(node, size) {
-  if (size > MAX_FILE_BYTES) return false;
-  if (size <= node.data.length) return true;
-  const grown = new Uint8Array(
-    Math.min(MAX_FILE_BYTES, Math.max(size, node.data.length * 2, 64)),
-  );
-  grown.set(node.data.subarray(0, node.size));
-  node.data = grown;
-  return true;
-}
 
 function flatten(node, prefix = "", out = {}) {
   for (const [name, child] of node.entries) {
@@ -153,19 +116,43 @@ export function createWasi(options = {}) {
     stderr = () => {},
     deadline = Infinity,
     maxOutputBytes = Infinity,
+    maxFsBytes = MAX_FILE_BYTES,
   } = options;
-  if (typeof deadline !== "number" || Number.isNaN(deadline) || deadline < 0) {
-    throw new RangeError("deadline must be a non-negative number");
-  }
-  if (
-    typeof maxOutputBytes !== "number" ||
-    Number.isNaN(maxOutputBytes) ||
-    maxOutputBytes < 0
-  ) {
-    throw new RangeError("maxOutputBytes must be a non-negative number");
+  for (const [name, val] of [
+    ["deadline", deadline],
+    ["maxOutputBytes", maxOutputBytes],
+    ["maxFsBytes", maxFsBytes],
+  ]) {
+    if (typeof val !== "number" || Number.isNaN(val) || val < 0) {
+      throw new RangeError(`${name} must be a non-negative number`);
+    }
   }
 
   let nextInode = 1n;
+  let fsBytes = 0;
+  const ensureCapacity = (node, size) => {
+    if (size > MAX_FILE_BYTES) return false;
+    if (size <= node.data.length) return true;
+    const maxForNode = node.data.length + (maxFsBytes - fsBytes);
+    if (size > maxForNode) return false;
+    const nextCap = Math.min(
+      MAX_FILE_BYTES,
+      maxForNode,
+      Math.max(size, node.data.length * 2, 64),
+    );
+    const grown = new Uint8Array(nextCap);
+    grown.set(node.data.subarray(0, node.size));
+    fsBytes += nextCap - node.data.length;
+    node.data = grown;
+    return true;
+  };
+  const releaseNode = (node) => {
+    if (node?.type === REGULAR_FILE && --node.refs === 0) {
+      fsBytes -= node.data.length;
+      node.data = EMPTY;
+      node.size = 0;
+    }
+  };
   const dir = (mtime = EPOCH_NS, parent = null) => ({
     type: DIRECTORY,
     ino: nextInode++,
@@ -173,13 +160,18 @@ export function createWasi(options = {}) {
     mtime,
     parent,
   });
-  const file = (data, mtime = EPOCH_NS) => ({
-    type: REGULAR_FILE,
-    ino: nextInode++,
-    data,
-    size: data.length,
-    mtime,
-  });
+  const file = (data, mtime = EPOCH_NS) => {
+    if (fsBytes + data.length > maxFsBytes) throw new BudgetExceeded("fs");
+    fsBytes += data.length;
+    return {
+      type: REGULAR_FILE,
+      ino: nextInode++,
+      data,
+      size: data.length,
+      mtime,
+      refs: 1,
+    };
+  };
 
   function tree(files) {
     const root = dir();
@@ -219,12 +211,14 @@ export function createWasi(options = {}) {
     return root;
   }
 
-  const stdin = bytesOf(options.stdin ?? new Uint8Array(0));
+  const stdin = bytesOf(options.stdin ?? EMPTY);
   const root = options.files ? tree(options.files) : null;
 
   let memory = null;
   const view = () => new DataView(memory.buffer);
   const bytes = () => new Uint8Array(memory.buffer);
+  const u32 = (p, v) => view().setUint32(p, v, true);
+  const u64 = (p, v) => view().setBigUint64(p, v, true);
   const text = (ptr, len) =>
     new TextDecoder().decode(bytes().subarray(ptr, ptr + len));
 
@@ -256,27 +250,18 @@ export function createWasi(options = {}) {
   let written = 0;
 
   const fds = [
-    { stdio: 0, rights: STDIO_IN_RIGHTS, rightsInheriting: 0n },
-    { stdio: 1, rights: STDIO_OUT_RIGHTS, rightsInheriting: 0n },
-    { stdio: 2, rights: STDIO_OUT_RIGHTS, rightsInheriting: 0n },
+    { stdio: 0, rights: STDIO_IN_RIGHTS, inh: 0n },
+    { stdio: 1, rights: STDIO_OUT_RIGHTS, inh: 0n },
+    { stdio: 2, rights: STDIO_OUT_RIGHTS, inh: 0n },
   ];
   const freeFds = [];
   if (root) {
-    fds.push({
-      node: root,
-      preopen: ".",
-      rights: ALL_RIGHTS,
-      rightsInheriting: ALL_RIGHTS,
-    });
+    fds.push({ node: root, preopen: ".", rights: ALL_RIGHTS, inh: ALL_RIGHTS });
   }
-  const allocFd = (entry) => {
-    if (freeFds.length) {
-      const fd = freeFds.pop();
-      fds[fd] = entry;
-      return fd;
-    }
-    fds.push(entry);
-    return fds.length - 1;
+  const allocFd = (e) => {
+    const fd = freeFds.length ? freeFds.pop() : fds.length;
+    fds[fd] = e;
+    return fd;
   };
 
   const checkDeadline = () => {
@@ -285,9 +270,8 @@ export function createWasi(options = {}) {
 
   const envList = Object.entries(env).map(([k, v]) => `${k}=${v}`);
   const putStrings = (list, ptrs, buf) => {
-    const d = view();
     for (const s of list) {
-      d.setUint32(ptrs, buf, true);
+      u32(ptrs, buf);
       ptrs += 4;
       const b = encoder.encode(`${s}\0`);
       bytes().set(b, buf);
@@ -296,35 +280,43 @@ export function createWasi(options = {}) {
     return OK;
   };
   const putSizes = (list, countPtr, sizePtr) => {
-    const d = view();
-    d.setUint32(countPtr, list.length, true);
-    d.setUint32(
+    u32(countPtr, list.length);
+    u32(
       sizePtr,
       list.reduce((n, s) => n + encoder.encode(s).length + 1, 0),
-      true,
     );
     return OK;
   };
 
-  const iovecs = (ptr, count) => {
+  const iovecs = (ptr, count, outPtr, mem) => {
+    if (
+      ptr < 0 ||
+      count < 0 ||
+      ptr + count * 8 > mem.length ||
+      outPtr < 0 ||
+      outPtr + 4 > mem.length
+    ) {
+      return null;
+    }
     const d = view();
     const out = [];
     for (let i = 0; i < count; i++) {
-      out.push([
-        d.getUint32(ptr + i * 8, true),
-        d.getUint32(ptr + i * 8 + 4, true),
-      ]);
+      checkDeadline();
+      const base = d.getUint32(ptr + i * 8, true);
+      const len = d.getUint32(ptr + i * 8 + 4, true);
+      if (base + len > mem.length) return null;
+      out.push([base, len]);
     }
     return out;
   };
 
-  const resolve = (fd, path, requiredRight = 0n) => {
+  const lack = (rights, need) => (rights & need) === 0n;
+  const resolve = (fd, p, l, right = 0n) => {
     const base = fds[fd];
     if (!base) return [EBADF];
-    if (!base.node || base.node.type !== DIRECTORY) return [ENOTDIR];
-    if (requiredRight && (base.rights & requiredRight) === 0n) {
-      return [ENOTCAPABLE];
-    }
+    if (base.node?.type !== DIRECTORY) return [ENOTDIR];
+    if (right && lack(base.rights, right)) return [ENOTCAPABLE];
+    const path = text(p, l);
     if (!path) return [ENOENT];
     if (path.includes("\0")) return [EINVAL];
     if (path.startsWith("/")) return [ENOTCAPABLE];
@@ -360,20 +352,13 @@ export function createWasi(options = {}) {
   };
 
   const putFilestat = (ptr, node) => {
-    const d = view();
-    d.setBigUint64(ptr, 0n, true);
-    d.setBigUint64(ptr + 8, node ? node.ino : 0n, true);
-    d.setUint8(ptr + 16, node ? node.type : CHARACTER_DEVICE);
-    d.setBigUint64(ptr + 24, 1n, true);
-    d.setBigUint64(
-      ptr + 32,
-      BigInt(node?.type === REGULAR_FILE ? node.size : 0),
-      true,
-    );
+    u64(ptr, 0n);
+    u64(ptr + 8, node ? node.ino : 0n);
+    view().setUint8(ptr + 16, node ? node.type : CHARACTER_DEVICE);
+    u64(ptr + 24, 1n);
+    u64(ptr + 32, BigInt(node?.type === REGULAR_FILE ? node.size : 0));
     const t = node ? node.mtime : 0n;
-    d.setBigUint64(ptr + 40, t, true);
-    d.setBigUint64(ptr + 48, t, true);
-    d.setBigUint64(ptr + 56, t, true);
+    for (const off of [40, 48, 56]) u64(ptr + off, t);
   };
 
   const emit = (sink, chunk) => {
@@ -390,31 +375,33 @@ export function createWasi(options = {}) {
 
     clock_res_get: (id, ptr) => {
       if (id !== CLOCK_REALTIME && id !== CLOCK_MONOTONIC) return EINVAL;
-      view().setBigUint64(
-        ptr,
-        id === CLOCK_REALTIME && live ? 1_000_000n : READ_TICK_NS,
-        true,
-      );
+      u64(ptr, id === CLOCK_REALTIME && live ? 1_000_000n : READ_TICK_NS);
       return OK;
     },
     clock_time_get: (id, _precision, ptr) => {
       const t = readClock(id);
       if (t === null) return EINVAL;
-      view().setBigUint64(ptr, t, true);
+      u64(ptr, t);
       return OK;
     },
 
     fd_write: (fd, iovs, count, writtenPtr) => {
       const entry = fds[fd];
       if (!entry || entry.stdio === 0) return EBADF;
-      if ((entry.rights & RIGHT_FD_WRITE) === 0n) return ENOTCAPABLE;
+      if (lack(entry.rights, R_WRITE)) return ENOTCAPABLE;
+      const mem = bytes();
+      const vecs = iovecs(iovs, count, writtenPtr, mem);
+      if (!vecs) return EFAULT;
       let total = 0;
-      for (const [ptr, len] of iovecs(iovs, count)) {
-        const chunk = bytes().slice(ptr, ptr + len);
-        total += len;
-        if (entry.stdio === 1) emit(stdout, chunk);
-        else if (entry.stdio === 2) emit(stderr, chunk);
-        else {
+      for (const [ptr, len] of vecs) {
+        checkDeadline();
+        if (entry.stdio === 1 || entry.stdio === 2) {
+          if (written + len > maxOutputBytes)
+            throw new BudgetExceeded("output");
+          const chunk = mem.slice(ptr, ptr + len);
+          total += len;
+          emit(entry.stdio === 1 ? stdout : stderr, chunk);
+        } else {
           const node = entry.node;
           if (node.type !== REGULAR_FILE) return EISDIR;
           if (entry.append) entry.pos = node.size;
@@ -423,21 +410,26 @@ export function createWasi(options = {}) {
           if (entry.pos > node.size) {
             node.data.fill(0, node.size, Math.min(entry.pos, node.data.length));
           }
-          node.data.set(chunk, entry.pos);
+          node.data.set(mem.subarray(ptr, ptr + len), entry.pos);
           entry.pos += len;
           node.size = Math.max(node.size, entry.pos);
           node.mtime = currentRealtime();
+          total += len;
         }
       }
-      view().setUint32(writtenPtr, total, true);
+      u32(writtenPtr, total);
       return OK;
     },
     fd_read: (fd, iovs, count, readPtr) => {
       const entry = fds[fd];
       if (!entry || entry.stdio === 1 || entry.stdio === 2) return EBADF;
-      if ((entry.rights & RIGHT_FD_READ) === 0n) return ENOTCAPABLE;
+      if (lack(entry.rights, R_READ)) return ENOTCAPABLE;
+      const mem = bytes();
+      const vecs = iovecs(iovs, count, readPtr, mem);
+      if (!vecs) return EFAULT;
       let total = 0;
-      for (const [ptr, len] of iovecs(iovs, count)) {
+      for (const [ptr, len] of vecs) {
+        checkDeadline();
         let chunk;
         if (entry.stdio === 0) {
           chunk = stdin.subarray(stdinPos, stdinPos + len);
@@ -447,114 +439,111 @@ export function createWasi(options = {}) {
           if (node.type !== REGULAR_FILE) return EISDIR;
           chunk =
             entry.pos >= node.size
-              ? new Uint8Array(0)
+              ? EMPTY
               : node.data.subarray(
                   entry.pos,
                   Math.min(node.size, entry.pos + len),
                 );
           entry.pos += chunk.length;
         }
-        bytes().set(chunk, ptr);
+        mem.set(chunk, ptr);
         total += chunk.length;
         if (chunk.length < len) break;
       }
-      view().setUint32(readPtr, total, true);
+      u32(readPtr, total);
       return OK;
     },
     fd_seek: (fd, offset, whence, resultPtr) => {
       const entry = fds[fd];
       if (!entry) return EBADF;
       if (!entry.node || entry.node.type !== REGULAR_FILE) return ESPIPE;
-      const need =
-        whence === 1 && offset === 0n ? RIGHT_FD_TELL : RIGHT_FD_SEEK;
-      if ((entry.rights & need) === 0n) return ENOTCAPABLE;
+      const need = whence === 1 && offset === 0n ? R_TELL : R_SEEK;
+      if (lack(entry.rights, need)) return ENOTCAPABLE;
       const base = [0, entry.pos, entry.node.size][whence];
       if (base === undefined) return EINVAL;
       const pos = BigInt(base) + offset;
       if (pos < 0n) return EINVAL;
       if (pos > BigInt(Number.MAX_SAFE_INTEGER)) return EFBIG;
       entry.pos = Number(pos);
-      view().setBigUint64(resultPtr, pos, true);
+      u64(resultPtr, pos);
       return OK;
     },
     fd_close: (fd) => {
-      if (!fds[fd] || fd < 3) return EBADF;
+      const entry = fds[fd];
+      if (!entry || fd < 3) return EBADF;
+      releaseNode(entry.node);
       fds[fd] = undefined;
       freeFds.push(fd);
       return OK;
     },
     fd_sync: (fd) => {
-      const entry = fds[fd];
-      if (!entry) return EBADF;
-      if ((entry.rights & RIGHT_FD_SYNC) === 0n) return ENOTCAPABLE;
-      return OK;
+      const e = fds[fd];
+      return !e ? EBADF : lack(e.rights, R_SYNC) ? ENOTCAPABLE : OK;
     },
     fd_fdstat_get: (fd, ptr) => {
-      const entry = fds[fd];
-      if (!entry) return EBADF;
+      const e = fds[fd];
+      if (!e) return EBADF;
       const d = view();
-      d.setUint8(ptr, entry.node ? entry.node.type : CHARACTER_DEVICE);
-      d.setUint16(ptr + 2, entry.append ? FD_APPEND : 0, true);
-      d.setBigUint64(ptr + 8, entry.rights, true);
-      d.setBigUint64(ptr + 16, entry.rightsInheriting, true);
+      d.setUint8(ptr, e.node ? e.node.type : CHARACTER_DEVICE);
+      d.setUint16(ptr + 2, e.append ? FD_APPEND : 0, true);
+      u64(ptr + 8, e.rights);
+      u64(ptr + 16, e.inh);
       return OK;
     },
     fd_fdstat_set_flags: (fd, flags) => {
-      const entry = fds[fd];
-      if (!entry) return EBADF;
-      if ((entry.rights & RIGHT_FD_FDSTAT_SET_FLAGS) === 0n) return ENOTCAPABLE;
-      entry.append = Boolean(flags & FD_APPEND);
+      const e = fds[fd];
+      if (!e) return EBADF;
+      if (lack(e.rights, R_SET_FLAGS)) return ENOTCAPABLE;
+      e.append = Boolean(flags & FD_APPEND);
       return OK;
     },
     fd_filestat_get: (fd, ptr) => {
-      const entry = fds[fd];
-      if (!entry) return EBADF;
-      if ((entry.rights & RIGHT_FD_FILESTAT_GET) === 0n) return ENOTCAPABLE;
-      putFilestat(ptr, entry.node);
+      const e = fds[fd];
+      if (!e) return EBADF;
+      if (lack(e.rights, R_FD_STAT)) return ENOTCAPABLE;
+      putFilestat(ptr, e.node);
       return OK;
     },
     fd_prestat_get: (fd, ptr) => {
-      const entry = fds[fd];
-      if (!entry?.preopen) return EBADF;
+      const e = fds[fd];
+      if (!e?.preopen) return EBADF;
       view().setUint8(ptr, 0);
-      view().setUint32(ptr + 4, encoder.encode(entry.preopen).length, true);
+      u32(ptr + 4, encoder.encode(e.preopen).length);
       return OK;
     },
     fd_prestat_dir_name: (fd, ptr, len) => {
-      const entry = fds[fd];
-      if (!entry?.preopen) return EBADF;
-      bytes().set(encoder.encode(entry.preopen).subarray(0, len), ptr);
+      const e = fds[fd];
+      if (!e?.preopen) return EBADF;
+      bytes().set(encoder.encode(e.preopen).subarray(0, len), ptr);
       return OK;
     },
     fd_readdir: (fd, buf, len, cookie, usedPtr) => {
-      const entry = fds[fd];
-      if (!entry) return EBADF;
-      if (entry.node?.type !== DIRECTORY) return ENOTDIR;
-      if ((entry.rights & RIGHT_FD_READDIR) === 0n) return ENOTCAPABLE;
+      const e = fds[fd];
+      if (!e) return EBADF;
+      if (e.node?.type !== DIRECTORY) return ENOTDIR;
+      if (lack(e.rights, R_READDIR)) return ENOTCAPABLE;
       const listing = [
-        [".", entry.node],
-        ["..", entry.node],
-        ...[...entry.node.entries].sort(([a], [b]) =>
-          a < b ? -1 : a > b ? 1 : 0,
-        ),
+        [".", e.node],
+        ["..", e.node],
+        ...[...e.node.entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
       ];
-      const d = view();
       let used = 0;
       for (let i = Number(cookie); i < listing.length && used < len; i++) {
+        checkDeadline();
         const [name, node] = listing[i];
-        const nameBytes = encoder.encode(name);
-        const record = new Uint8Array(24 + nameBytes.length);
-        const rv = new DataView(record.buffer);
+        const nb = encoder.encode(name);
+        const rec = new Uint8Array(24 + nb.length);
+        const rv = new DataView(rec.buffer);
         rv.setBigUint64(0, BigInt(i + 1), true);
         rv.setBigUint64(8, node.ino, true);
-        rv.setUint32(16, nameBytes.length, true);
+        rv.setUint32(16, nb.length, true);
         rv.setUint8(20, node.type);
-        record.set(nameBytes, 24);
-        const take = Math.min(record.length, len - used);
-        bytes().set(record.subarray(0, take), buf + used);
+        rec.set(nb, 24);
+        const take = Math.min(rec.length, len - used);
+        bytes().set(rec.subarray(0, take), buf + used);
         used += take;
       }
-      d.setUint32(usedPtr, used, true);
+      u32(usedPtr, used);
       return OK;
     },
 
@@ -565,40 +554,32 @@ export function createWasi(options = {}) {
       pathLen,
       oflags,
       rightsBase,
-      rightsInheriting,
+      inh,
       fdflags,
       fdPtr,
     ) => {
       const [err, parent, name, existing, mustBeDir] = resolve(
         fd,
-        text(pathPtr, pathLen),
-        RIGHT_PATH_OPEN,
+        pathPtr,
+        pathLen,
+        R_OPEN,
       );
       if (err) return err;
       const base = fds[fd];
-      if (
-        (rightsBase & ~base.rightsInheriting) !== 0n ||
-        (rightsInheriting & ~base.rightsInheriting) !== 0n
-      ) {
+      if ((rightsBase & ~base.inh) !== 0n || (inh & ~base.inh) !== 0n) {
         return ENOTCAPABLE;
       }
-      if (oflags & O_CREAT && (base.rights & RIGHT_PATH_CREATE_FILE) === 0n) {
-        return ENOTCAPABLE;
-      }
-      if (
-        oflags & O_TRUNC &&
-        (base.rights & RIGHT_PATH_FILESTAT_SET_SIZE) === 0n
-      ) {
-        return ENOTCAPABLE;
-      }
+      if (oflags & O_CREAT && lack(base.rights, R_CREATE)) return ENOTCAPABLE;
+      if (oflags & O_TRUNC && lack(base.rights, R_SET_SIZE)) return ENOTCAPABLE;
       let node = existing;
       if (node) {
         if (oflags & O_CREAT && oflags & O_EXCL) return EEXIST;
         if (oflags & O_DIRECTORY && node.type !== DIRECTORY) return ENOTDIR;
         if (oflags & O_TRUNC) {
           if (node.type === DIRECTORY) return EISDIR;
-          if ((rightsBase & RIGHT_FD_WRITE) === 0n) return ENOTCAPABLE;
-          node.data.fill(0, 0, node.size);
+          if (lack(rightsBase, R_WRITE)) return ENOTCAPABLE;
+          fsBytes -= node.data.length;
+          node.data = EMPTY;
           node.size = 0;
           node.mtime = currentRealtime();
         }
@@ -607,26 +588,25 @@ export function createWasi(options = {}) {
           return ENOENT;
         if (mustBeDir) return EISDIR;
         const now = currentRealtime();
-        node = file(new Uint8Array(0), now);
+        node = file(EMPTY, now);
         parent.entries.set(name, node);
         parent.mtime = now;
       }
-      const newFd = allocFd({
-        node,
-        pos: 0,
-        append: Boolean(fdflags & FD_APPEND),
-        rights: rightsBase,
-        rightsInheriting,
-      });
-      view().setUint32(fdPtr, newFd, true);
+      if (node.type === REGULAR_FILE) node.refs++;
+      u32(
+        fdPtr,
+        allocFd({
+          node,
+          pos: 0,
+          append: Boolean(fdflags & FD_APPEND),
+          rights: rightsBase,
+          inh,
+        }),
+      );
       return OK;
     },
     path_filestat_get: (fd, _flags, pathPtr, pathLen, ptr) => {
-      const [err, , , node] = resolve(
-        fd,
-        text(pathPtr, pathLen),
-        RIGHT_PATH_FILESTAT_GET,
-      );
+      const [err, , , node] = resolve(fd, pathPtr, pathLen, R_PATH_STAT);
       if (err) return err;
       if (!node) return ENOENT;
       putFilestat(ptr, node);
@@ -635,8 +615,9 @@ export function createWasi(options = {}) {
     path_create_directory: (fd, pathPtr, pathLen) => {
       const [err, parent, name, existing] = resolve(
         fd,
-        text(pathPtr, pathLen),
-        RIGHT_PATH_CREATE_DIRECTORY,
+        pathPtr,
+        pathLen,
+        R_MKDIR,
       );
       if (err) return err;
       if (existing || !parent) return EEXIST;
@@ -648,76 +629,62 @@ export function createWasi(options = {}) {
     path_unlink_file: (fd, pathPtr, pathLen) => {
       const [err, parent, name, node, mustBeDir] = resolve(
         fd,
-        text(pathPtr, pathLen),
-        RIGHT_PATH_UNLINK_FILE,
+        pathPtr,
+        pathLen,
+        R_UNLINK,
       );
       if (err) return err;
       if (!node) return ENOENT;
       if (node.type === DIRECTORY) return EISDIR;
       if (mustBeDir || !parent) return ENOTDIR;
       parent.entries.delete(name);
+      releaseNode(node);
       parent.mtime = currentRealtime();
       return OK;
     },
-    path_rename: (fd, oldPtr, oldLen, newFd, newPtr, newLen) => {
-      const [errA, fromParent, fromName, node] = resolve(
-        fd,
-        text(oldPtr, oldLen),
-        RIGHT_PATH_RENAME_SOURCE,
-      );
-      if (errA) return errA;
+    path_rename: (fd, op, ol, newFd, np, nl) => {
+      const [eA, fp, fn, node] = resolve(fd, op, ol, R_RENAME_SRC);
+      if (eA) return eA;
       if (!node) return ENOENT;
-      if (!fromParent) return EINVAL;
-      const [errB, toParent, toName, target, toMustBeDir] = resolve(
-        newFd,
-        text(newPtr, newLen),
-        RIGHT_PATH_RENAME_TARGET,
-      );
-      if (errB) return errB;
-      if (!toParent) return EINVAL;
-      if (toMustBeDir && node.type !== DIRECTORY) return ENOTDIR;
+      if (!fp) return EINVAL;
+      const [eB, tp, tn, target, toDir] = resolve(newFd, np, nl, R_RENAME_DST);
+      if (eB) return eB;
+      if (!tp) return EINVAL;
+      if (toDir && node.type !== DIRECTORY) return ENOTDIR;
       if (node === target) return OK;
       if (node.type === DIRECTORY) {
-        for (let cur = toParent; cur; cur = cur.parent) {
-          if (cur === node) return EINVAL;
-        }
+        for (let c = tp; c; c = c.parent) if (c === node) return EINVAL;
       }
       if (target) {
-        if (node.type === DIRECTORY && target.type !== DIRECTORY)
-          return ENOTDIR;
-        if (node.type !== DIRECTORY && target.type === DIRECTORY) return EISDIR;
-        if (
-          node.type === DIRECTORY &&
-          target.type === DIRECTORY &&
-          target.entries.size
-        ) {
-          return ENOTEMPTY;
-        }
+        const nd = node.type === DIRECTORY,
+          td = target.type === DIRECTORY;
+        if (nd && !td) return ENOTDIR;
+        if (!nd && td) return EISDIR;
+        if (nd && td && target.entries.size) return ENOTEMPTY;
+        releaseNode(target);
       }
       const now = currentRealtime();
-      fromParent.entries.delete(fromName);
-      toParent.entries.set(toName, node);
-      if (node.type === DIRECTORY) node.parent = toParent;
-      fromParent.mtime = now;
-      toParent.mtime = now;
+      fp.entries.delete(fn);
+      tp.entries.set(tn, node);
+      if (node.type === DIRECTORY) node.parent = tp;
+      fp.mtime = tp.mtime = now;
       return OK;
     },
 
     poll_oneoff: (inPtr, outPtr, count, eventsPtr) => {
       if (count === 0) return EINVAL;
-      const d = view();
-      const subs = [];
+      const d = view(),
+        subs = [];
       for (let i = 0; i < count; i++) {
-        const sub = inPtr + i * 48;
-        const userdata = d.getBigUint64(sub, true);
-        const type = d.getUint8(sub + 8);
+        const sub = inPtr + i * 48,
+          userdata = d.getBigUint64(sub, true),
+          type = d.getUint8(sub + 8);
         if (type === SUB_CLOCK) {
-          const clockId = d.getUint32(sub + 16, true);
-          const now = peekClock(clockId);
+          const clockId = d.getUint32(sub + 16, true),
+            now = peekClock(clockId);
           if (now === null) return EINVAL;
-          const timeout = d.getBigUint64(sub + 24, true);
-          const absolute = (d.getUint16(sub + 40, true) & 1) !== 0;
-          const at = absolute ? timeout : now + timeout;
+          const t = d.getBigUint64(sub + 24, true),
+            at = d.getUint16(sub + 40, true) & 1 ? t : now + t;
           subs.push({
             userdata,
             type,
@@ -727,48 +694,37 @@ export function createWasi(options = {}) {
           });
         } else if (type === SUB_FD_READ || type === SUB_FD_WRITE) {
           subs.push({ userdata, type, fd: d.getUint32(sub + 16, true) });
-        } else {
-          return EINVAL;
-        }
+        } else return EINVAL;
       }
 
       const fdState = (s) => {
-        const entry = fds[s.fd];
-        if (!entry) return { ready: true, err: EBADF, avail: 0n };
-        if ((entry.rights & RIGHT_POLL_FD_READWRITE) === 0n) {
-          return { ready: true, err: ENOTCAPABLE, avail: 0n };
-        }
+        const e = fds[s.fd];
+        if (!e) return [EBADF, 0n];
+        if (lack(e.rights, R_POLL)) return [ENOTCAPABLE, 0n];
         if (s.type === SUB_FD_READ) {
-          if (entry.stdio === 1 || entry.stdio === 2) {
-            return { ready: true, err: EBADF, avail: 0n };
-          }
-          if ((entry.rights & RIGHT_FD_READ) === 0n) {
-            return { ready: true, err: ENOTCAPABLE, avail: 0n };
-          }
-          const avail =
-            entry.stdio === 0
+          if (e.stdio === 1 || e.stdio === 2) return [EBADF, 0n];
+          if (lack(e.rights, R_READ)) return [ENOTCAPABLE, 0n];
+          return [
+            OK,
+            e.stdio === 0
               ? BigInt(stdin.length - stdinPos)
-              : entry.node?.type === REGULAR_FILE
-                ? BigInt(Math.max(0, entry.node.size - entry.pos))
-                : 0n;
-          return { ready: true, err: OK, avail };
+              : e.node?.type === REGULAR_FILE
+                ? BigInt(Math.max(0, e.node.size - e.pos))
+                : 0n,
+          ];
         }
-        if (entry.stdio === 0) return { ready: true, err: EBADF, avail: 0n };
-        if ((entry.rights & RIGHT_FD_WRITE) === 0n) {
-          return { ready: true, err: ENOTCAPABLE, avail: 0n };
-        }
-        return { ready: true, err: OK, avail: 0n };
+        return e.stdio === 0
+          ? [EBADF, 0n]
+          : [lack(e.rights, R_WRITE) ? ENOTCAPABLE : OK, 0n];
       };
 
-      let anyReady = false;
-      let minDelta = null;
+      let anyReady = false,
+        minDelta = null;
       for (const s of subs) {
         if (s.type === SUB_CLOCK) {
           if (s.delta === 0n) anyReady = true;
           else if (minDelta === null || s.delta < minDelta) minDelta = s.delta;
-        } else if (fdState(s).ready) {
-          anyReady = true;
-        }
+        } else anyReady = true;
       }
       if (!anyReady && minDelta !== null) {
         monotonicNs += minDelta;
@@ -777,27 +733,25 @@ export function createWasi(options = {}) {
 
       let emitted = 0;
       for (const s of subs) {
-        let ready = false;
-        let err = OK;
-        let avail = 0n;
+        let err = OK,
+          avail = 0n;
         if (s.type === SUB_CLOCK) {
-          // A virtual wait satisfies the earliest timer even when the
-          // live wall clock has barely moved.
-          ready =
-            (!anyReady && s.delta === minDelta) || peekClock(s.clockId) >= s.at;
-        } else {
-          ({ ready, err, avail } = fdState(s));
-        }
-        if (!ready) continue;
-        const event = outPtr + emitted * 32;
-        d.setBigUint64(event, s.userdata, true);
-        d.setUint16(event + 8, err, true);
-        d.setUint8(event + 10, s.type);
-        d.setBigUint64(event + 16, avail, true);
-        d.setUint16(event + 24, 0, true);
-        emitted++;
+          if (
+            !(
+              (!anyReady && s.delta === minDelta) ||
+              peekClock(s.clockId) >= s.at
+            )
+          )
+            continue;
+        } else [err, avail] = fdState(s);
+        const ev = outPtr + emitted++ * 32;
+        u64(ev, s.userdata);
+        d.setUint16(ev + 8, err, true);
+        d.setUint8(ev + 10, s.type);
+        u64(ev + 16, avail);
+        d.setUint16(ev + 24, 0, true);
       }
-      d.setUint32(eventsPtr, emitted, true);
+      u32(eventsPtr, emitted);
       return OK;
     },
     sched_yield: () => OK,
@@ -806,6 +760,7 @@ export function createWasi(options = {}) {
       if (ptr < 0 || len < 0 || ptr + len > m.length) return EINVAL;
       if (live) {
         for (let off = 0; off < len; off += CRYPTO_CHUNK) {
+          checkDeadline();
           const size = Math.min(CRYPTO_CHUNK, len - off);
           globalThis.crypto.getRandomValues(
             m.subarray(ptr + off, ptr + off + size),
@@ -814,6 +769,7 @@ export function createWasi(options = {}) {
         return OK;
       }
       for (let i = 0; i < len; i++) {
+        if ((i & 0xffff) === 0) checkDeadline();
         rng ^= BigInt.asUintN(64, rng << 13n);
         rng ^= rng >> 7n;
         rng ^= BigInt.asUintN(64, rng << 17n);

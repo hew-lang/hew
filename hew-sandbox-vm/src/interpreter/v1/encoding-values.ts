@@ -1,3 +1,4 @@
+import { chargeAllocation, ELEMENT_BYTES, SLOT_BYTES } from "../allocation.js";
 import {
   cloneValue,
   compareUtf8,
@@ -8,6 +9,7 @@ import {
 import type { EncodingOp, EncodingFormat } from "./instructions.generated.js";
 import type { ShimHost } from "./shims.js";
 import {
+  encodingNodeBytes,
   encodingOwner,
   extractEncoding,
   mutateEncoding,
@@ -157,28 +159,42 @@ export function executeEncoding(
     case "LastError":
       return stringValue(host.encodingError!(format));
     case "ObjectNew":
+      if (!host.codecBridge) chargeAllocation(ELEMENT_BYTES);
       return owned(format === "Yaml" ? ["mapping", []] : ["object", []]);
     case "ArrayNew":
+      if (!host.codecBridge) chargeAllocation(ELEMENT_BYTES);
       return owned(["array", []]);
     case "FromNull":
+      if (!host.codecBridge) chargeAllocation(ELEMENT_BYTES);
       return owned(["null"]);
-    case "FromString":
-      return owned(["string", text(args[0])]);
+    case "FromString": {
+      const s = text(args[0]);
+      if (!host.codecBridge) chargeAllocation(ELEMENT_BYTES + s.length);
+      return owned(["string", s]);
+    }
     case "FromBool":
+      if (!host.codecBridge) chargeAllocation(ELEMENT_BYTES);
       return owned(["bool", number(args[0]) !== 0n]);
-    case "FromInt":
-      return owned(["integer", BigInt.asIntN(64, number(args[0])).toString()]);
-    case "FromU64":
-      return owned(["integer", BigInt.asUintN(64, number(args[0])).toString()]);
+    case "FromInt": {
+      const s = BigInt.asIntN(64, number(args[0])).toString();
+      if (!host.codecBridge) chargeAllocation(ELEMENT_BYTES + s.length);
+      return owned(["integer", s]);
+    }
+    case "FromU64": {
+      const s = BigInt.asUintN(64, number(args[0])).toString();
+      if (!host.codecBridge) chargeAllocation(ELEMENT_BYTES + s.length);
+      return owned(["integer", s]);
+    }
     case "FromFloat": {
       const arg = args[0];
       if (arg?.kind !== "f64")
         throw new TypeError("encoding operation requires a float");
-      return owned(
+      const node: EncodingNode | null =
         format !== "Json" || Number.isFinite(arg.value)
           ? ["float", Object.is(arg.value, -0) ? "-0" : String(arg.value)]
-          : null,
-      );
+          : null;
+      if (!host.codecBridge) chargeAllocation(encodingNodeBytes(node));
+      return owned(node);
     }
     case "Eq":
       return integer(
@@ -274,14 +290,16 @@ export function executeEncoding(
         [1, index],
       );
     }
-    case "ObjectKeys":
-      return owned(
+    case "ObjectKeys": {
+      const keys: EncodingNode | null =
         node?.[0] === "object"
           ? ["array", node[1].map(([key]) => ["string", key])]
           : node?.[0] === "mapping"
             ? ["array", node[1].map(([key]) => structuredClone(key))]
-            : null,
-      );
+            : null;
+      chargeAllocation(encodingNodeBytes(keys));
+      return owned(keys);
+    }
     case "ObjectSet": {
       const child = value(args[2]),
         key = text(args[1]);
@@ -290,13 +308,20 @@ export function executeEncoding(
       if (node?.[0] === "object" && child.value) {
         const index = node[1].findIndex(([name]) => name === key);
         if (index < 0) {
+          chargeAllocation(ELEMENT_BYTES + key.length + SLOT_BYTES);
           node[1].push([key, child.value]);
           node[1].sort(([a], [b]) => compareUtf8(a, b));
-        } else node[1][index] = [key, child.value];
+        } else {
+          chargeAllocation(ELEMENT_BYTES + key.length);
+          node[1][index] = [key, child.value];
+        }
       }
       if (node?.[0] === "mapping" && child.value) {
         const index = node[1].findIndex(
           ([name]) => name[0] === "string" && name[1] === key,
+        );
+        chargeAllocation(
+          ELEMENT_BYTES + key.length + (index < 0 ? SLOT_BYTES : 0),
         );
         if (index < 0) node[1].push([["string", key], child.value]);
         else node[1][index] = [["string", key], child.value];
@@ -308,7 +333,10 @@ export function executeEncoding(
       const child = value(args[1]);
       if (mutateEncoding(receiver, "array_push", child)) return receiver;
       node = receiver.value;
-      if (node?.[0] === "array" && child.value) node[1].push(child.value);
+      if (node?.[0] === "array" && child.value) {
+        chargeAllocation(SLOT_BYTES);
+        node[1].push(child.value);
+      }
       releaseEncoding(child);
       return receiver;
     }

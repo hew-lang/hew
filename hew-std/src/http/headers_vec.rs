@@ -9,7 +9,8 @@
 use std::ffi::c_void;
 
 use hew_cabi::{
-    string::{string_release, string_retain, HewString},
+    managed::{HewManagedStorageVisitor, HewManagedValueDescriptor},
+    string::{string_retain, HewString},
     value::{HewTypeOwnershipKind, HewValueCloneThunk, HewValueDropThunk, HewValueLayout},
 };
 
@@ -54,27 +55,57 @@ pub(crate) unsafe extern "C" fn string_pair_clone_thunk(
 /// Drop thunk for `(string, string)` elements.
 ///
 /// Called by `hew_vec_free_owned` on each live element, and by
-/// `hew_vec_set_owned` on the overwritten element.  Releases both strings via
-/// `string_release`. The vector owns the slot storage.
+/// `hew_vec_set_owned` on the overwritten element.  Releases both strings, and
+/// gives back their charge where an account holds them. The vector owns the slot
+/// storage.
 ///
 /// # Safety
 ///
 /// `slot` must point to a live `HewStringPair`-sized blob whose string
 /// pointers were allocated with `string_from_str`.
 pub(crate) unsafe extern "C-unwind" fn string_pair_drop_thunk(slot: *mut c_void) {
+    use hew_runtime::string::hew_string_drop_managed;
     // SAFETY: slot is a live pair element owning both managed string fields.
     unsafe {
         let pair = &mut *slot.cast::<HewStringPair>();
         if !pair.name.is_null() {
-            string_release(pair.name);
+            hew_string_drop_managed(pair.name);
             pair.name = std::ptr::null_mut();
         }
         if !pair.value.is_null() {
-            string_release(pair.value);
+            hew_string_drop_managed(pair.value);
             pair.value = std::ptr::null_mut();
         }
     }
 }
+
+/// Lead an account to both strings of a pair.
+///
+/// # Safety
+///
+/// `slot` must point to a live `HewStringPair` and `visitor` to a live walk.
+unsafe extern "C" fn string_pair_visit(
+    slot: *const c_void,
+    visitor: *const HewManagedStorageVisitor,
+) -> i32 {
+    use hew_runtime::owned_value_budget::visit::hew_managed_visit_string;
+    // SAFETY: the vector walks a live element, and each field is a string slot.
+    unsafe {
+        let pair = slot.cast::<HewStringPair>();
+        for field in [&raw const (*pair).name, &raw const (*pair).value] {
+            let status = hew_managed_visit_string(field.cast(), visitor);
+            if status != 0 {
+                return status;
+            }
+        }
+    }
+    0
+}
+
+static STRING_PAIR_MANAGED: HewManagedValueDescriptor = HewManagedValueDescriptor {
+    slot_bytes: size_of::<HewStringPair>() as u64,
+    visit: Some(string_pair_visit),
+};
 
 /// Build the `HewValueLayout` descriptor for `Vec<(string, string)>` header pairs.
 ///
@@ -86,7 +117,7 @@ pub(crate) unsafe extern "C-unwind" fn string_pair_drop_thunk(slot: *mut c_void)
 pub(crate) fn string_pair_elem_layout() -> HewValueLayout {
     HewValueLayout {
         code_owner: core::ptr::null(),
-        managed: core::ptr::null(),
+        managed: &raw const STRING_PAIR_MANAGED,
         release_start: None,
         size: std::mem::size_of::<HewStringPair>(),
         align: std::mem::align_of::<HewStringPair>(),
@@ -104,7 +135,7 @@ pub(crate) fn string_pair_elem_layout() -> HewValueLayout {
 mod tests {
     use super::*;
     use hew_cabi::{
-        string::string_from_str,
+        string::{string_from_str, string_release},
         vec::{hew_vec_free_owned, hew_vec_len, hew_vec_new_with_elem_layout, hew_vec_push_owned},
     };
 

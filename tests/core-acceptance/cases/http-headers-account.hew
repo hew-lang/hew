@@ -1,0 +1,51 @@
+// An actor with a memory limit can read the headers of a request and of a
+// response, keep them, copy them, and let them go. Nothing stays charged.
+
+import std.net.http.client;
+import std.net.http.server as http;
+
+actor Client {
+    receive fn get(url: string) {
+        client.get(url).expect("response").close();
+    }
+}
+
+#[max_heap(20000)]
+actor Limited {
+    var last: Vec<(string, string)> = [];
+
+    receive fn round() -> bool {
+        let server = http.listen("127.0.0.1:0").expect("bind");
+        let client = spawn Client;
+        mailbox(client).get(f"http://127.0.0.1:{server.port()}/").expect("sent");
+        let request = server.accept().expect("request");
+        let headers = request.headers().expect("headers");
+        var copy = headers;
+        copy.push(("x-round", "one more"));
+        let host = headers.iter().any(|pair| pair.0.to_lower() == "host");
+        let more = copy.len() == headers.len() + 1;
+        last = copy;
+        request.respond_text(200, "ok").expect("respond");
+        stop(client);
+        stopped(client);
+        host && more
+    }
+
+    receive fn kept() -> string {
+        last[last.len() - 1].1
+    }
+}
+
+fn main() {
+    let limited = spawn Limited;
+    var good = 0;
+    for _ in 0..50 {
+        if limited.round().expect("round") {
+            good = good + 1;
+        }
+    }
+    println(f"good {good} kept {limited.kept().expect("kept")}");
+    stop(limited);
+    stopped(limited);
+    println("end");
+}

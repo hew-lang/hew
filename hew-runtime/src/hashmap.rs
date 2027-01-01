@@ -1464,6 +1464,23 @@ unsafe fn map_needs_slot_drop(m: *mut HewLayoutHashMap) -> bool {
             || map_ref.val_layout.release_start.is_some())
 }
 
+/// Whether `layout` is a compiler-certified `DIRECT_DROP` canonical `string`
+/// handle whose teardown can call `crate::string::release_owned` directly.
+#[inline]
+pub(crate) const fn is_direct_drop_string(layout: &HewValueLayout) -> bool {
+    layout.can_direct_drop()
+        && matches!(layout.ownership_kind, HewTypeOwnershipKind::String)
+        && layout.size == core::mem::size_of::<*mut hew_cabi::string::HewString>()
+        && layout.release_start.is_none()
+}
+
+/// Whether `layout` either owns nothing or is certified to drop synchronously
+/// in place without user `close` or recursive walker expansion.
+#[inline]
+pub(crate) const fn can_direct_drop_or_noop(layout: &HewValueLayout) -> bool {
+    layout.release_start.is_none() && (layout.drop_fn.is_none() || layout.can_direct_drop())
+}
+
 /// Retire one physical interest. Read accounting data while it is pinned,
 /// then let only the terminal release enter the slot walker.
 pub(crate) unsafe fn last_map(m: *mut HewLayoutHashMap) -> bool {

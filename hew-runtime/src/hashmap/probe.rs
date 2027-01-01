@@ -3,9 +3,9 @@
 //! a scheduler worker. Only commit changes the map's ownership.
 
 use super::{
-    abort_layout_clone, alloc_layout_entries, clone_layout_blob, copy_slot_bytes,
-    dealloc_layout_entries, key_eq, key_hash, slot_key, slot_state, slot_val, try_clone_blob,
-    HewLayoutHashMap, EMPTY, OCCUPIED, TOMBSTONE,
+    abort_layout_clone, alloc_layout_entries, can_direct_drop_or_noop, clone_layout_blob,
+    copy_slot_bytes, dealloc_layout_entries, is_direct_drop_string, key_eq, key_hash, slot_key,
+    slot_state, slot_val, try_clone_blob, HewLayoutHashMap, EMPTY, OCCUPIED, TOMBSTONE,
 };
 use crate::owned_value_budget::copying::{abandon_value, copying};
 use crate::owned_value_budget::{self, BackingChange, DetachPermit, ManagedStorage, ValueOwner};
@@ -1730,7 +1730,7 @@ enum InsertMode {
 type ValuePermit = Option<crate::owned_value_budget::materialize::MaterializationPermit>;
 
 #[inline]
-const fn is_plain_copy_layout(layout: HewValueLayout) -> bool {
+const fn is_plain_copy_layout(layout: &HewValueLayout) -> bool {
     matches!(
         layout.ownership_kind,
         hew_cabi::value::HewTypeOwnershipKind::Plain
@@ -2032,62 +2032,96 @@ unsafe fn insert_prepared(
     Ok(false)
 }
 
-/// Commit an insertion of plain bitwise-copyable key and value directly into an
-/// unshared, non-staged table without staging scratch or materialization permits.
+/// Commit an unbudgeted insertion directly into an unshared, non-staged table
+/// without staging scratch or materialization permits. Handles plain copyable
+/// entries, moved (`TakeElement`) new insertions of any type, moved overwrites
+/// whose displaced value and duplicate key are no-drop or `DIRECT_DROP`, and
+/// cloned overwrites of plain values under plain or canonical string keys.
 ///
 /// # Safety
 /// `p` is ready for `source`, `source` is uniquely owned (`owners == 1`), no
-/// resize is staged, `key_layout` and `val_layout` are plain copyable no-drop
-/// layouts, and `release_out` is writable.
+/// resize is staged, `release_out` is writable, and the layout preconditions
+/// checked by `insert_checked` hold.
 #[inline]
-unsafe fn insert_plain_in_place(
+unsafe fn insert_in_place_unbudgeted(
     p: &mut HewLayoutMapProbe,
     source: *mut HewLayoutHashMap,
     value: *const c_void,
-    key_layout: HewValueLayout,
-    val_layout: HewValueLayout,
+    mode: InsertMode,
+    key_layout: &HewValueLayout,
+    val_layout: &HewValueLayout,
     release_out: *mut *mut HewReleaseCursor,
 ) -> bool {
-    // SAFETY: caller established exclusive live table and plain layouts.
+    use crate::release_walker::{release_or_detach, StackSlot};
+    // SAFETY: caller established exclusive live table, ready probe, and matching descriptors.
     unsafe {
         let map = &mut *source;
         let idx = p.index;
         let stride = map.stride;
+        let entries = map.entries;
+        let key_offset = map.key_offset;
+        let val_offset = map.val_offset;
         *release_out = ptr::null_mut();
-        let inserted = if p.is_found() {
-            if val_layout.size > 0 {
-                copy_slot_bytes(
-                    value.cast(),
-                    slot_val(map.entries, idx, stride, map.val_offset),
-                    val_layout.size,
-                );
-            }
-            false
-        } else {
-            if key_layout.size > 0 {
-                copy_slot_bytes(
-                    p.key.cast(),
-                    slot_key(map.entries, idx, stride, map.key_offset),
-                    key_layout.size,
-                );
-            }
-            if val_layout.size > 0 {
-                copy_slot_bytes(
-                    value.cast(),
-                    slot_val(map.entries, idx, stride, map.val_offset),
-                    val_layout.size,
-                );
-            }
-            let state = slot_state(map.entries, idx, stride);
+        if !p.is_found() {
+            copy_small_or_blob(
+                p.key.cast(),
+                slot_key(entries, idx, stride, key_offset),
+                key_layout.size,
+            );
+            copy_small_or_blob(
+                value.cast(),
+                slot_val(entries, idx, stride, val_offset),
+                val_layout.size,
+            );
+            let state = slot_state(entries, idx, stride);
             if *state == TOMBSTONE {
                 map.tombstones -= 1;
             }
             *state = OCCUPIED;
             map.len += 1;
-            true
-        };
+            p.disarm();
+            return true;
+        }
+        let dst_val = slot_val(entries, idx, stride, val_offset);
+        let val_no_drop = val_layout.drop_fn.is_none() && val_layout.release_start.is_none();
+        if val_no_drop {
+            copy_small_or_blob(value.cast(), dst_val, val_layout.size);
+        } else if is_direct_drop_string(val_layout) {
+            let old = dst_val
+                .cast::<*mut hew_cabi::string::HewString>()
+                .read_unaligned();
+            let new_val = value
+                .cast::<*mut hew_cabi::string::HewString>()
+                .read_unaligned();
+            dst_val
+                .cast::<*mut hew_cabi::string::HewString>()
+                .write_unaligned(new_val);
+            // End map borrow before dropping displaced value.
+            let _ = map;
+            crate::string::release_owned(old, None);
+        } else {
+            let mut old_val_buf = StackSlot::new(val_layout.size, val_layout.align);
+            copy_small_or_blob(dst_val, old_val_buf.as_mut_ptr(), val_layout.size);
+            copy_small_or_blob(value.cast(), dst_val, val_layout.size);
+            let val_desc = *val_layout;
+            // End map borrow before invoking direct drop.
+            let _ = map;
+            let _ = release_or_detach(old_val_buf.as_mut_ptr().cast(), val_desc);
+        }
+        if mode == InsertMode::TakeElement {
+            let dup_key = p.key;
+            if is_direct_drop_string(key_layout) {
+                let s = dup_key
+                    .cast::<*mut hew_cabi::string::HewString>()
+                    .read_unaligned();
+                crate::string::release_owned(s, None);
+            } else if key_layout.drop_fn.is_some() {
+                let key_desc = *key_layout;
+                let _ = release_or_detach(dup_key.cast_mut(), key_desc);
+            }
+        }
         p.disarm();
-        inserted
+        false
     }
 }
 
@@ -2111,34 +2145,76 @@ unsafe fn insert_checked(
         }
         let shared = (*source).owners.load(Ordering::Acquire) != 1;
         let owner = owned_value_budget::current_owner();
-        let key_layout = (*p.map_ptr()).key_layout.value;
-        let val_layout = (*p.map_ptr()).val_layout;
-        if owner.is_none()
-            && !shared
-            && !p.is_staged()
-            && source == p.map_ptr()
-            && is_plain_copy_layout(key_layout)
-            && is_plain_copy_layout(val_layout)
-        {
-            p.require_ready();
-            return insert_plain_in_place(p, source, value, key_layout, val_layout, release_out);
+        let map_ptr = p.map_ptr();
+        let key_layout = &(*map_ptr).key_layout.value;
+        let val_layout = &(*map_ptr).val_layout;
+        if owner.is_none() && !shared && !p.is_staged() && source == map_ptr {
+            let can_fast_in_place = (is_plain_copy_layout(key_layout)
+                && is_plain_copy_layout(val_layout))
+                || (mode == InsertMode::TakeElement
+                    && (!p.is_found()
+                        || (can_direct_drop_or_noop(key_layout)
+                            && can_direct_drop_or_noop(val_layout))))
+                || (mode == InsertMode::Clone
+                    && p.is_found()
+                    && (is_plain_copy_layout(key_layout) || is_direct_drop_string(key_layout))
+                    && is_plain_copy_layout(val_layout));
+            if can_fast_in_place {
+                p.require_ready();
+                return insert_in_place_unbudgeted(
+                    p,
+                    source,
+                    value,
+                    mode,
+                    key_layout,
+                    val_layout,
+                    release_out,
+                );
+            }
         }
-        let map = &*p.map_ptr();
-        let write = match MapWrite::prepare_with_owner(
+        insert_checked_slow(
+            p,
             slot,
             source,
             shared,
-            p.cap,
-            p.is_staged(),
             owner.as_ref(),
-        ) {
-            Ok(write) => write,
-            Err(error) => {
-                status.write(error);
-                return false;
-            }
-        };
-        let (key, value_permit) = if let Some(owner) = owner.as_ref() {
+            value,
+            mode,
+            release_out,
+            status,
+        )
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "out-of-line slow path preserves all validated operands from insert_checked"
+)]
+unsafe fn insert_checked_slow(
+    p: &mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
+    source: *mut HewLayoutHashMap,
+    shared: bool,
+    owner: Option<&ValueOwner>,
+    value: *const c_void,
+    mode: InsertMode,
+    release_out: *mut *mut HewReleaseCursor,
+    status: *mut i32,
+) -> bool {
+    // SAFETY: caller validated `p`, `source`, `release_out`, and `status`.
+    unsafe {
+        let map = &*p.map_ptr();
+        let write =
+            match MapWrite::prepare_with_owner(slot, source, shared, p.cap, p.is_staged(), owner) {
+                Ok(write) => write,
+                Err(error) => {
+                    status.write(error);
+                    return false;
+                }
+            };
+        let (key, value_permit) = if let Some(owner) = owner {
             let key = match input_permit_with_owner(
                 owner,
                 &raw const map.key_layout.value,
@@ -2209,7 +2285,7 @@ pub unsafe extern "C" fn hew_hashmap_probe_get_clone_checked(
             p.disarm();
             return false;
         }
-        let layout = (*p.map_ptr()).val_layout;
+        let layout = &(*p.map_ptr()).val_layout;
         if (layout.size > 0 || layout.clone_fn.is_some()) && out.is_null() {
             status.write(hew_cabi::managed::UNDESCRIBED);
             return false;
@@ -2218,17 +2294,22 @@ pub unsafe extern "C" fn hew_hashmap_probe_get_clone_checked(
         let Some(owner) = owned_value_budget::current_owner() else {
             p.require_ready();
             if is_plain_copy_layout(layout) {
-                if layout.size > 0 {
-                    copy_slot_bytes(src, out.cast(), layout.size);
-                }
-            } else if let Err(error) = try_clone_blob(layout, src, out.cast(), "map copy") {
+                copy_small_or_blob(src, out.cast(), layout.size);
+            } else if is_direct_drop_string(layout) {
+                let s = src
+                    .cast::<*const hew_cabi::string::HewString>()
+                    .read_unaligned();
+                let retained = crate::string::hew_string_clone(s);
+                out.cast::<*mut hew_cabi::string::HewString>()
+                    .write_unaligned(retained);
+            } else if let Err(error) = try_clone_blob(*layout, src, out.cast(), "map copy") {
                 status.write(error);
                 return false;
             }
             p.disarm();
             return true;
         };
-        let permit = match input_permit_with_owner(&owner, &raw const layout, src.cast(), true) {
+        let permit = match input_permit_with_owner(&owner, layout, src.cast(), true) {
             Ok(permit) => permit,
             Err(error) => {
                 status.write(error);
@@ -2236,7 +2317,7 @@ pub unsafe extern "C" fn hew_hashmap_probe_get_clone_checked(
             }
         };
         p.require_ready();
-        if let Err(error) = copy_input(permit, &layout, src.cast(), out) {
+        if let Err(error) = copy_input(permit, layout, src.cast(), out) {
             status.write(error);
             return false;
         }
@@ -3650,6 +3731,113 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn insert_take_and_clone_unbudgeted_string_key_refcounts_exact() {
+        use crate::layout_intrinsics::{hew_layout_key_string, hew_layout_val_string};
+        use core::sync::atomic::AtomicU32;
+        use hew_cabi::string::{string_as_str, string_from_str, HewString};
+
+        #[expect(
+            clippy::cast_ptr_alignment,
+            reason = "HewString header stores the AtomicU32 refcount at a 4-byte-aligned offset"
+        )]
+        unsafe fn rc(s: *const HewString) -> u32 {
+            // SAFETY: caller passes a live heap HewString.
+            unsafe {
+                (*s.cast::<u8>()
+                    .add(hew_cabi::string::STRING_DEBUG_REFCOUNT_OFFSET)
+                    .cast::<AtomicU32>())
+                .load(Ordering::Relaxed)
+            }
+        }
+
+        // SAFETY: map and strings are owned by this test.
+        unsafe {
+            let mut map = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_string,
+                &raw const hew_layout_val_string,
+            );
+            let k1 = string_from_str("alpha");
+            let v1 = string_from_str("first-value");
+            let k1_hold = crate::string::hew_string_clone(k1);
+            let v1_hold = crate::string::hew_string_clone(v1);
+            assert_eq!((rc(k1_hold), rc(v1_hold)), (2, 2));
+
+            // New TakeElement insert moves k1 and v1 in without extra retains.
+            let mut probe = HewLayoutMapProbe::empty();
+            assert!(hew_hashmap_probe_ready(
+                &raw mut probe,
+                map,
+                (&raw const k1).cast(),
+                HewMapDirectKeyKind::String as i32,
+                1,
+            ));
+            let (mut rel, mut status) = (ptr::null_mut(), 0);
+            assert!(hew_hashmap_probe_insert_take_checked(
+                &raw mut probe,
+                &raw mut map,
+                (&raw const v1).cast(),
+                &raw mut rel,
+                &raw mut status,
+            ));
+            assert_eq!((status, rc(k1_hold), rc(v1_hold)), (0, 2, 2));
+            hew_release_sync(rel);
+
+            // Present-key TakeElement overwrite drops displaced v1 and duplicate k2.
+            let k2 = string_from_str("alpha");
+            let k2_hold = crate::string::hew_string_clone(k2);
+            let v2 = string_from_str("second-value");
+            let v2_hold = crate::string::hew_string_clone(v2);
+            assert!(hew_hashmap_probe_ready(
+                &raw mut probe,
+                map,
+                (&raw const k2).cast(),
+                HewMapDirectKeyKind::String as i32,
+                1,
+            ));
+            assert!(!hew_hashmap_probe_insert_take_checked(
+                &raw mut probe,
+                &raw mut map,
+                (&raw const v2).cast(),
+                &raw mut rel,
+                &raw mut status,
+            ));
+            assert_eq!(status, 0);
+            hew_release_sync(rel);
+            assert_eq!(rc(v1_hold), 1, "displaced old value must be released");
+            assert_eq!(rc(k2_hold), 1, "duplicate moved key must be released");
+            assert_eq!(rc(k1_hold), 2, "original stored key must stay retained");
+            assert_eq!(rc(v2_hold), 2, "new stored value must stay retained");
+
+            // Get returns retained handle matching "second-value".
+            assert!(hew_hashmap_probe_ready(
+                &raw mut probe,
+                map,
+                (&raw const k1_hold).cast(),
+                HewMapDirectKeyKind::String as i32,
+                0,
+            ));
+            let mut got: *mut HewString = ptr::null_mut();
+            assert!(hew_hashmap_probe_get_clone_checked(
+                &raw mut probe,
+                (&raw mut got).cast(),
+                &raw mut status,
+            ));
+            assert_eq!(
+                (status, string_as_str(got), rc(v2_hold)),
+                (0, "second-value", 3)
+            );
+            crate::string::hew_string_drop(got);
+
+            hew_hashmap_free_layout(map);
+            assert_eq!((rc(k1_hold), rc(v2_hold)), (1, 1));
+            crate::string::hew_string_drop(k1_hold);
+            crate::string::hew_string_drop(k2_hold);
+            crate::string::hew_string_drop(v1_hold);
+            crate::string::hew_string_drop(v2_hold);
         }
     }
 }

@@ -1098,6 +1098,43 @@ fn module_index(output: &TypeCheckOutput, id: DefId) -> Option<u32> {
     output.file_span_indices.path_index(path)
 }
 
+/// For each generic type on the way to a held type, the size of its largest
+/// instance so far and how often it grew.
+///
+/// The checker refuses a type that holds ever larger instances of itself, but
+/// not one that names them only in an argument that no member holds.
+#[derive(Clone, Default)]
+struct HeldGrowth(Vec<(NominalId, usize, usize)>);
+
+/// How often a generic type may lead to a larger instance of itself before
+/// the rest counts as having no exact form.
+const MAX_HELD_GROWTH: usize = 4;
+
+impl HeldGrowth {
+    /// Record `ty`, and say whether its chain of larger instances has no end.
+    fn endless(&mut self, output: &TypeCheckOutput, ty: &ResolvedTy) -> bool {
+        let ResolvedTy::Named { head, args, .. } = ty else {
+            return false;
+        };
+        let Some(id) = head.declaration(&output.defs).filter(|_| !args.is_empty()) else {
+            return false;
+        };
+        let size = type_size(ty);
+        match self.0.iter_mut().find(|(known, ..)| *known == id) {
+            Some((_, largest, grew)) if size > *largest => {
+                *largest = size;
+                *grew += 1;
+                *grew > MAX_HELD_GROWTH
+            }
+            Some(_) => false,
+            None => {
+                self.0.push((id, size, 0));
+                false
+            }
+        }
+    }
+}
+
 /// The bodies that run without a call in the source because a program handles
 /// a value of some type: its operators, copies, conversions and rendering, and
 /// a linear value's `#[on(abandon)]` hook.
@@ -1128,14 +1165,16 @@ impl TypeBodies<'_> {
             return self.every_body();
         };
         let mut bodies = Vec::new();
-        let mut pending = vec![ty];
-        while let Some(ty) = pending.pop() {
+        let mut pending = vec![(ty, HeldGrowth::default())];
+        while let Some((ty, mut growth)) = pending.pop() {
             if seen.contains(&ty) {
                 continue;
             }
-            if !self.push_components(&ty, &mut pending) {
+            let mut components = Vec::new();
+            if growth.endless(self.output, &ty) || !self.push_components(&ty, &mut components) {
                 bodies.extend(self.every_body());
             }
+            pending.extend(components.into_iter().map(|ty| (ty, growth.clone())));
             let output = self.output;
             bodies.extend(
                 self.found
@@ -1191,7 +1230,22 @@ impl TypeBodies<'_> {
     fn push_components(&self, ty: &ResolvedTy, pending: &mut Vec<ResolvedTy>) -> bool {
         let mut exact = true;
         let facts = &self.output.type_fact_context;
-        hew_types::type_facts::push_type_components(ty.callable_body(), pending);
+        // A declaration that lists what it holds may also have a type argument
+        // that it doesn't hold. Only a handle has no list.
+        let listed = match ty {
+            ResolvedTy::Named { head, .. } if !head.is_actor() => head
+                .declaration(&self.output.defs)
+                .and_then(|id| facts.declarations().get(&id))
+                .is_some_and(|declaration| {
+                    declaration.builtin.is_none()
+                        && !declaration.is_opaque
+                        && !declaration.members.is_empty()
+                }),
+            _ => false,
+        };
+        if !listed {
+            hew_types::type_facts::push_type_components(ty.callable_body(), pending);
+        }
         match ty {
             ResolvedTy::Named { head, args, .. } if !head.is_actor() => {
                 let Some(declaration) = head
@@ -4781,6 +4835,36 @@ fn drain<A: Clone, B: Clone, C: Clone, D: Clone>(a: A, b: B, c: C, d: D, n: i64)
         check(&program("")).unwrap();
         let error = check(&program("let _ = net.listen(\":0\");")).expect_err("the end listens");
         assert!(error.contains("HOST_OPERATION"), "{error}");
+    }
+
+    #[test]
+    fn a_type_that_names_larger_instances_of_itself_ends() {
+        for (ignored, value) in [
+            ("type Ignored<T> { stored: i64; }", "Ignored { stored: 2 }"),
+            ("type Ignored<T> {}", "Ignored {}"),
+        ] {
+            let program = |host: &str| {
+                format!(
+                    "import std.net;
+{ignored}
+type Node<T> {{ value: T; next: Ignored<Node<Vec<T>>>; }}
+impl<T: Display> Display for Node<T> {{ fn fmt(self) -> string {{ {host} f\"{{self.value}}\" }} }}
+fn run() {{ let node = Node {{ value: 1, next: {value} }}; let _ = node.value; }}
+fn main() {{ run(); }}"
+                )
+            };
+            for admission in [HostAdmission::ProcessEntry, HostAdmission::Generate] {
+                check_source(&program(""), admission.clone()).unwrap();
+                let error = check_source(&program("let _ = net.listen(\":0\");"), admission)
+                    .expect_err("printing a node listens");
+                assert!(error.contains("HOST_OPERATION"), "{error}");
+            }
+            let confined = program("").replace("fn run()", "#[confined] fn run()");
+            // A type with no list of what it holds can't be followed to an end,
+            // and a boundary refuses what it can't follow.
+            let accepted = check_source(&confined, HostAdmission::Off).is_ok();
+            assert_eq!(accepted, ignored.contains("stored"), "{ignored}");
+        }
     }
 
     #[test]

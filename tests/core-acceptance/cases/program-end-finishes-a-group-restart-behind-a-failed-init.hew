@@ -1,0 +1,66 @@
+// A group restart stops both children. The second `init` of the `#[background]`
+// one fails, so the restart waits out its delay with the worker still down. The
+// worker is not `#[background]`, so the program waits until it is back.
+
+import std.restart;
+
+actor Count {
+    var n: i64 = 0;
+    var main_done: bool = false;
+
+    receive fn next() -> i64 {
+        n += 1;
+        n
+    }
+
+    receive fn seen() -> i64 {
+        n
+    }
+
+    receive fn finish() {
+        main_done = true;
+    }
+
+    receive fn finished() -> bool {
+        main_done
+    }
+}
+
+#[background]
+actor Helper {
+    init(count: Count) {
+        let start = count.next().expect("the count answers");
+        if start == 2 {
+            panic("the second start fails");
+        }
+        if start == 3 {
+            while !count.finished().expect("the count answers") {
+                sleep(1ms);
+            }
+        }
+    }
+}
+
+actor Worker {
+    init() {
+        println("worker starts");
+    }
+}
+
+supervisor App(count: Count) {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+    child helper: Helper { count: count } backoff: restart.exponential(initial: 60ms);
+    child worker: Worker;
+}
+
+fn main() {
+    let count = spawn Count;
+    let app = spawn App { count: count };
+    terminate(app.worker);
+    while count.seen().expect("the count answers") < 2 {
+        sleep(1ms);
+    }
+    println("main is done");
+    count.finish().expect("the count answers");
+}

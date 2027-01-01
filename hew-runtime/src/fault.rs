@@ -531,6 +531,14 @@ impl HewFault {
         }
     }
 
+    /// The code of the first failure this fault holds, or `None` when all it
+    /// holds is a cancellation or another completion marker.
+    pub(crate) fn failure_code(&self) -> Option<i32> {
+        self.diagnostics()
+            .map(|diagnostic| diagnostic.code)
+            .find(|&code| is_failure(code))
+    }
+
     fn diagnostics(&self) -> impl Iterator<Item = &FaultDiagnostic> {
         std::iter::once(&*self.primary).chain(self.secondary.iter().map(std::ops::Deref::deref))
     }

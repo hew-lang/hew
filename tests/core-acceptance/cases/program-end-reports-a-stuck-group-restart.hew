@@ -1,0 +1,32 @@
+// A group restart waits for the stop hook of a background child, which waits
+// for something that never comes. The report names the child that is still to
+// come back.
+actor Idle {
+    receive fn tick() {}
+}
+
+#[background]
+actor Ticker {
+    #[on(stop)]
+    fn closing() {
+        stopped(spawn Idle);
+    }
+}
+
+actor Worker {
+    init() {
+        println("started");
+    }
+}
+
+supervisor App {
+    strategy: one_for_all;
+    intensity: 3 within 60s;
+    child ticker: Ticker;
+    child worker: Worker;
+}
+
+fn main() {
+    let app = spawn App;
+    terminate(app.worker);
+}

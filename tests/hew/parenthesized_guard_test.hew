@@ -1,0 +1,38 @@
+//! A `match` guard, and the source of a `select` arm, may end in parentheses.
+
+fn sort_out(n: i64, ready: bool) -> string {
+    match n {
+        0 if (ready) => "ready",
+        1 if !(ready) => "waiting",
+        2 if ready && (n > 1) => "two",
+        3 if [1, 2, 3].iter().any(|item| (item == n)) => "listed",
+        _ => "other",
+    }
+}
+
+actor Counter {
+    receive fn next(from: i64) -> i64 {
+        from + 1
+    }
+}
+
+#[test]
+fn a_guard_may_end_in_parentheses() {
+    assert(sort_out(0, true) == "ready");
+    assert(sort_out(0, false) == "other");
+    assert(sort_out(1, false) == "waiting");
+    assert(sort_out(1, true) == "other");
+    assert(sort_out(2, true) == "two");
+    assert(sort_out(3, false) == "listed");
+}
+
+#[test]
+fn a_select_source_may_be_in_parentheses() {
+    let counter = spawn Counter;
+    let answer = select {
+        found from (counter.next(4)) => found.expect("answer"),
+        after 10s => 0,
+    };
+    assert(answer == 5);
+    stop(counter);
+}

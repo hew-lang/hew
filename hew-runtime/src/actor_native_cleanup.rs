@@ -170,6 +170,11 @@ impl Cleanup {
         actor
             .actor_state
             .store(HewActorState::Runnable as i32, Ordering::Release);
+        #[cfg(test)]
+        crate::supervisor::order_hooks::hit(
+            crate::supervisor::order_hooks::Point::CleanupQueueing,
+            usize::try_from(actor.id).unwrap_or(0),
+        );
         crate::resume::sched_enqueue(ptr::from_ref(actor).cast_mut());
     }
 }

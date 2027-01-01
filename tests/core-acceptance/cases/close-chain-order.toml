@@ -1,0 +1,20 @@
+[[case]]
+id = "close-chain-order"
+intent = "A value that runs a close and can hold another of its own kind is released in the normative order, with what its close drops released before the body goes on."
+source = "cases/close-chain-order.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = """
+1 [4 4) 4] t401 t400 t41 [5 5) 5] t501 t500 t51 t50 t40 [1 1) 1] t101 t100 [2 2) 2] t201 t200 t21 t20 t11 [3 3] t300 t31 t30 t10 links
+quiet quiet t2 quiet quiet t4 t3 t1 quiet
+<1 51 0 4 3> <2 52 0 3 2> 1 eager
+true t3 t2 t1 t10 t20 t30 plain
+built 3 t2 t1 t10 t20 t30 t3 rows
+1 t1 t2 t3 keyed
+replace [7 7) 7] t701 t700 [8 8) 8] t801 t800 t81 t80 t71 t70 replaced 1 [9 9) 9] t901 t900 t91 t90 replaced
+quiet quiet t2 t1 after explicit
+"""
+exit = 0

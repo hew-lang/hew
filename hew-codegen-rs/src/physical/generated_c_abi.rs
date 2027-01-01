@@ -4,7 +4,7 @@ use hew_mir::physical::c_records;
 
 #[rustfmt::skip]
 pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
-    ("hew_actor_abort_construction", Some(Abi::Scalar("wpv", "")), Some(Abi::Scalar("wpv", ""))),
+    ("hew_actor_abort_construction", Some(Abi::Scalar("wppv", "")), Some(Abi::Scalar("wppv", ""))),
     ("hew_actor_ask_wait_take_request", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_actor_call_cleanup_fault", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_actor_call_cleanup_poll", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),

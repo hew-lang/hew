@@ -1,0 +1,31 @@
+// The restart that `terminate` leads to takes the background child along. While
+// that one stops and starts, nothing else in the program is at work.
+#[background]
+actor Ticker {
+    init() {
+        sleep(30ms);
+    }
+
+    #[on(stop)]
+    fn closing() {
+        sleep(30ms);
+    }
+}
+
+actor Worker {
+    init() {
+        println("started");
+    }
+}
+
+supervisor App {
+    strategy: one_for_all;
+    intensity: 3 within 60s;
+    child ticker: Ticker;
+    child worker: Worker;
+}
+
+fn main() {
+    let app = spawn App;
+    terminate(app.worker);
+}

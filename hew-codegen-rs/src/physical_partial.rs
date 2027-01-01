@@ -462,7 +462,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             };
             self.set_place_initialized(leaf.storage, false)?;
             let value = self.load(leaf.storage, "aggregate.drop.value")?;
-            self.release_loaded(value, self.slot_layout(leaf.storage)?, action)?;
+            self.release_stored(value, leaf.storage, action)?;
             if let Some(next) = next {
                 self.builder
                     .build_unconditional_branch(next)

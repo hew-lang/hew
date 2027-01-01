@@ -224,12 +224,22 @@ pub fn enabled() -> bool {
     }
 }
 
-/// Open a socket, start a process, look up a host name or load a library.
-/// `operation` completes "a generator cannot ...".
+/// Open a socket, start a process or look up a host name for the program.
+/// `operation` completes "a generator cannot ..." and "a deterministic run
+/// cannot ...".
 ///
-/// Every such call in this crate and in `hew-std` runs inside `host`; the
-/// `generator-host-access` contract (`make architecture-contracts`) checks it.
+/// Every such call in this crate and in `hew-std` runs inside `host` or
+/// [`host_for_runtime`]; the `generator-host-access` contract
+/// (`make architecture-contracts`) checks it.
 pub fn host<T>(operation: &str, start: impl FnOnce() -> T) -> T {
+    refuse(operation);
+    crate::driver::refuse_host(operation);
+    start()
+}
+
+/// [`host`] for what the runtime opens on its own account, such as the
+/// observer's listener. A deterministic run may still be observed.
+pub(crate) fn host_for_runtime<T>(operation: &str, start: impl FnOnce() -> T) -> T {
     refuse(operation);
     start()
 }

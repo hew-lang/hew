@@ -36,7 +36,10 @@ pub(crate) enum Deliver {
         ticket: u64,
     },
     /// Publish a parked turn back onto the single-thread process driver.
-    Driver { ticket: u64, background: bool },
+    Driver {
+        ticket: u64,
+        background: Option<crate::lifetime::local_handles::HewLocalPidId>,
+    },
     /// Wake a retained readiness waker (used by process roots).
     Waker(Box<crate::wake::OwnedWaker>),
     /// Callback used by unit tests.
@@ -250,7 +253,7 @@ pub(crate) fn take_wait_park() -> Option<Arc<WaitSignal>> {
     PARKED_FOR.with(RefCell::take)
 }
 
-#[cfg(all(test, hew_stack_switch))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn test_wait_signal() -> Arc<WaitSignal> {
     Arc::new(WaitSignal::new())
 }

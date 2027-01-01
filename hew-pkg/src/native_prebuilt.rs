@@ -329,7 +329,7 @@ pub(crate) fn fetch(
         match client.get_native(&manifest.package.name, &manifest.package.version, identity) {
             Ok(record) => record,
             Err(ApiError::Server { status: 404, .. }) => return Ok(None),
-            Err(error) => return Err(format!("cannot fetch native artifact record: {error}")),
+            Err(error) => return Err(record_failure(manifest, &error)),
         };
     if record.sig.is_empty() || record.key_fp.is_empty() {
         return Err("native artifact requires a publisher signature".to_string());
@@ -389,6 +389,21 @@ pub(crate) fn fetch(
         },
         _pin: pin,
     }))
+}
+
+fn record_failure(manifest: &HewManifest, error: &ApiError) -> String {
+    let message = format!(
+        "cannot look up the prebuilt library of {}@{}: {error}",
+        manifest.package.name, manifest.package.version
+    );
+    if matches!(error, ApiError::Http(_)) {
+        format!(
+            "{message}\n  help: a new version of Hew needs a new library. Build once with a \
+             network connection; later builds work without one"
+        )
+    } else {
+        message
+    }
 }
 
 /// Build an archive using the same source snapshot and non-LTO builder as publication.
@@ -491,6 +506,27 @@ pub(crate) fn inspect(bytes: &[u8], staging_parent: &Path) -> Result<NativeDescr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreachable_registry_says_to_build_once_online() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hew.toml");
+        std::fs::write(
+            &path,
+            "[package]\nname = \"acme.db\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let manifest = crate::manifest::parse_manifest(&path).unwrap();
+
+        let offline = record_failure(&manifest, &ApiError::Http("no route".into()));
+        assert!(offline.contains("acme.db@0.1.0"), "{offline}");
+        assert!(
+            offline.contains("Build once with a network connection"),
+            "{offline}"
+        );
+        let refused = record_failure(&manifest, &ApiError::Parse("bad record".into()));
+        assert!(!refused.contains("help:"), "{refused}");
+    }
 
     #[test]
     fn native_rebuild_preserves_verified_source_archive_identity() {

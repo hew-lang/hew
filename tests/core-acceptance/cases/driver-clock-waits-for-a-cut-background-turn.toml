@@ -1,0 +1,11 @@
+[[case]]
+id = "driver-clock-waits-for-a-cut-background-turn"
+intent = "The virtual clock waits for a background turn that terminate has cut."
+source = "cases/driver-clock-waits-for-a-cut-background-turn.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "within a minute: true\n"
+exit = 0

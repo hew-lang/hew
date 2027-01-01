@@ -4258,3 +4258,26 @@ fn generator_stream_checks_the_producer_before_erasing_it() {
         assert!(error.message.contains(reason), "{error:?}");
     }
 }
+
+#[test]
+fn a_type_that_cannot_be_a_key_is_reported_once_for_each_collection() {
+    let output = check_source(
+        r"
+fn size(set: HashSet<fn(i64) -> i64>) -> i64 { set.len() }
+fn main() {
+    let first: HashSet<fn(i64) -> i64> = HashSet.new();
+    let _ = size(first);
+    let map: HashMap<fn(i64) -> i64, i64> = HashMap.new();
+    let _ = map.len();
+}
+",
+    );
+    let messages: Vec<_> = output.errors.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "`fn(i64) -> i64` cannot be an element of a `HashSet`: it does not implement `Hash` or `Eq`",
+            "`fn(i64) -> i64` cannot be a `HashMap` key: it does not implement `Hash` or `Eq`",
+        ]
+    );
+}

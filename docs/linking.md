@@ -65,9 +65,13 @@ later Hew install, upgrade or removal can break.
 
 Dynamic linking suits machines that run many Hew programs from one Hew
 installation, and container images or packages that ship several Hew
-programs side by side. It is not available on Windows yet, for musl targets
-(those programs link everything statically so they run without any Hew
-files), or for wasm.
+programs side by side. It is not available on Windows yet or for musl
+targets (those programs link everything statically so they run without any
+Hew files).
+
+For `--target wasm32-wasi`, `--link=dynamic` builds a side module that runs
+on that release's `hew_runtime.wasm` in a browser or Node, through
+`@hew-lang/wasm-host`. This needs `wasm-ld` from LLD 15 or later.
 
 `hew run --link=dynamic` builds and runs the same way. `--link` and
 `--rpath` do not apply to `--emit-obj`, which stops before the link.

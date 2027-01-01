@@ -4,7 +4,7 @@ intent = "Both interceptor layers see distinct typed keys, lexical overrides and
 source = "cases/actor-interceptor-metadata.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.env]
 HEW_ACTOR_LEAK_CHECK = "1"

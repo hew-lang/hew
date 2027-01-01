@@ -85,17 +85,8 @@ impl Checker {
         plan: &super::types::PatternPlan,
         source: &IndirectCallCandidates,
     ) {
-        let fields = match &pattern.0 {
-            Pattern::RecordShorthand { fields, .. }
-            | Pattern::NominalPath {
-                payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
-                ..
-            } => fields,
-            Pattern::ContextVariant(context) => match context.payload.as_ref() {
-                Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => fields,
-                _ => return,
-            },
-            _ => return,
+        let Some(fields) = pattern.0.record_fields() else {
+            return;
         };
         let crate::Ty::Named { head, .. } = self.subst.resolve(ty) else {
             return;

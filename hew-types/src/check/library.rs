@@ -248,7 +248,6 @@ impl Checker {
             ))
         };
         state.wasm_target = self.wasm_target;
-        state.sandbox_target = self.sandbox_target;
         state.pointer_width = self.pointer_width;
         state.embedded_prelude = Arc::clone(&self.embedded_prelude);
         state
@@ -728,7 +727,6 @@ impl Checker {
             .values_mut()
             .chain(self.interpolation_display_types.values_mut())
             .chain(self.numeric_operand_coercions.values_mut())
-            .chain(self.is_type_patterns.values_mut())
         {
             close(ty);
         }
@@ -941,7 +939,7 @@ impl Checker {
             unrendered_assertion_operands, structurally_rendered, unbounded_stops,
             user_comparison_dispatch, arithmetic_dispatch, numeric_operand_coercions, extern_method_signatures,
             moves_after_arguments, first_stores, for_loop_plans, borrowed_element_index_reads,
-            borrowed_element_option_reads, is_type_patterns, expr_type_source_modules,
+            borrowed_element_option_reads, expr_type_source_modules,
             method_call_receiver_kinds, method_call_discharges_receiver, trait_qualified_calls,
             pending_offloads, pending_lowering_facts, deferred_hashmap_admission,
             deferred_collection_value_copy, deferred_hashset_admission, deferred_vec_admission,

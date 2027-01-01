@@ -4,7 +4,7 @@ intent = "A stall that holds an unsupervised actor and a supervised child beside
 source = "cases/program-end-stall-reaches-every-phase.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "main done\nunsupervised stop\nsupervised stop\n"

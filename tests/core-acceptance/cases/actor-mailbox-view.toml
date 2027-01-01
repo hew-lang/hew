@@ -4,7 +4,7 @@ intent = "A `mailbox(target)` view submits without waiting for the handler and p
 source = "cases/actor-mailbox-view.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "submitted\n1000\nclosed\n"

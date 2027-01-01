@@ -4,7 +4,7 @@ intent = "A try_recv gets an item that a nested generator has at once, and a nes
 source = "cases/generator-try-recv-nested.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

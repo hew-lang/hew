@@ -3,7 +3,7 @@ id = "callable-generator-nowait"
 intent = "Iterate, pull and release non-waiting generator instances in nowait and deferred code."
 source = "cases/callable-generator-nowait.hew"
 suites = ["acceptance"]
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 timeout_seconds = 30
 
 [case.expected]

@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-objects"
+intent = "A call through a trait object reaches the implementation of its value."
+source = "cases/trait-objects.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "hello Ada\nsalve Grace\n"
+exit = 0

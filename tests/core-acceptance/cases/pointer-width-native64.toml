@@ -1,0 +1,10 @@
+[[case]]
+id = "pointer-width-native64"
+intent = "isize and usize are 64 bits wide on a 64-bit native target."
+source = "cases/pointer-width-native64.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "4294967296\n4294967296\n9223372036854775807 18446744073709551615\n"
+exit = 0

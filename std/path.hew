@@ -52,9 +52,9 @@ pub enum PathError {
 impl Display for PathError {
     fn fmt(self) -> string {
         match self {
-            PathError.InvalidPattern(message) => message,
-            PathError.Io(message) => message,
-            PathError.Unsupported(message) => message,
+            PathError.InvalidPattern(message) => f"InvalidPattern: {message}",
+            PathError.Io(message) => f"Io: {message}",
+            PathError.Unsupported(message) => f"Unsupported: {message}",
         }
     }
 }
@@ -148,7 +148,7 @@ const GLOB_ERR_UNSUPPORTED: i64 = 3;
 
 pub fn glob(pattern: string) -> Result<GlobResult, PathError> {
     if pattern.contains("\0") {
-        return .Err(PathError.InvalidPattern("hew_glob: pattern contains interior NUL"));
+        return .Err(PathError.InvalidPattern("the pattern contains interior NUL"));
     }
     unsafe {
         let handle = hew_glob(pattern);
@@ -369,7 +369,7 @@ pub fn normalize(p: string) -> string {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
-// The VM uses portable '/' paths. Native code supplies only the platform
+// WASI uses portable '/' paths. Native code supplies only the platform
 // separator; lexical interpretation stays here for every consumer.
 fn native_separator() -> string {
     unsafe {

@@ -4,7 +4,7 @@ intent = "A keyless set start accepts empty braces while a direct spawn omits th
 source = "cases/supervisor-children-empty-keys.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

@@ -4,7 +4,7 @@ intent = "Pipe and actor-stream bytes split across Close reach the forwarder int
 source = "cases/program-end-data-through-close.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = ""
 
 [case.expected]

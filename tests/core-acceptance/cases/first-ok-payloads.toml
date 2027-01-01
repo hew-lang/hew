@@ -4,7 +4,7 @@ intent = "std.concurrency.first_ok carries vector, actor-handle and sendable cal
 source = "cases/first-ok-payloads.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "vec:ALPHA,BETA\nactor:42\ncallable:42\n"

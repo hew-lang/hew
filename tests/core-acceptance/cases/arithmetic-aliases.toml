@@ -4,7 +4,7 @@ intent = "Compound assignments normalize aliases on locals, fields and actor sta
 source = "cases/arithmetic-aliases.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "33\nab\n0.5\n"

@@ -535,6 +535,7 @@ impl Checker {
                                             })
                                             .collect(),
                                         m.return_type.as_ref().map_or(Ty::Unit, |ret| {
+                                            self.note_return_annotation(Some(ret));
                                             self.resolve_registered_annotation_ty_no_holes(ret)
                                         }),
                                     )
@@ -941,6 +942,7 @@ impl Checker {
                 self.callable_parameter_type(ty, &p.ty.1, fd)
             })
             .collect();
+        self.note_return_annotation(fd.return_type.as_ref().filter(|_| !fd.is_generator));
         let declared_return = fd.return_type.as_ref().map_or(Ty::Unit, |ret| {
             self.resolve_registered_annotation_ty(ret, &mut hole_vars)
         });
@@ -2179,6 +2181,7 @@ impl Checker {
                 self.callable_parameter_type(ty, &p.ty.1, fd)
             })
             .collect();
+        self.note_return_annotation(fd.return_type.as_ref().filter(|_| !fd.is_generator));
         let declared_return = fd.return_type.as_ref().map_or(Ty::Unit, |ret| {
             self.resolve_registered_annotation_ty(ret, &mut hole_vars)
         });

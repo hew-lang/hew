@@ -5,7 +5,8 @@ A value lacks the `Send` guarantee required at a transfer or call.
 Tasks and actors run independently. Their messages and forked inputs must
 be `Send`. A closure that captures an `Rc<T>` or a borrowed view cannot cross
 that boundary. A user-defined opaque handle can move into one actor at
-`spawn`, but it cannot satisfy a `Send` bound.
+`spawn`, but it cannot satisfy a `Send` bound. A handler whose parameter or reply
+can never be sent is reported at its declaration.
 
 ## Example
 

@@ -4,7 +4,7 @@ intent = "A fault leaving a bounded actor's frame opens its cleanup reserve: aft
 source = "cases/actor-owned-budget-cleanup-reserve.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "defer handler\nclose 2\nclose 4\nclose 1\nerr Trapped: the handler faulted before replying\nclose wide 6 100\nclose wide 5 100\nerr Trapped: the handler faulted before replying\nend main\n"

@@ -1032,7 +1032,6 @@ fn grouped_operands_and_types_keep_their_source_delimiters() {
 #[test]
 fn declarations_keep_source_attributes_and_the_written_extern_abi() {
     for source in [
-        "#[annotation]\nimport \"part.hew\";",
         "#[annotation] const ANSWER: i64 = 42;",
         "#[annotation] type Name = i64;",
         "#[annotation] machine State {}",

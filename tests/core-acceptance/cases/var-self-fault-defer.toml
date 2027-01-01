@@ -1,0 +1,11 @@
+[[case]]
+id = "var-self-fault-defer"
+intent = "A var self method that fails leaves its receiver, as last written, in the caller's place, where a pending defer reads it."
+source = "cases/var-self-fault-defer.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "shift 11\nshape 11\nshift 12\nshape 12\ncount 2\n"
+exit = 1

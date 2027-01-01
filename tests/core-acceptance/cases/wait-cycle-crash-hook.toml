@@ -4,7 +4,7 @@ intent = "A wait cycle through a crashed actor's hook is reported, as one throug
 source = "cases/wait-cycle-crash-hook.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4]
 
 [case.expected]

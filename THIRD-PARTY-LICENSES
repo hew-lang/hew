@@ -7,7 +7,7 @@ MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE in this archive).
 
 License summary by SPDX identifier:
   Apache License 2.0 (437 packages)
-  MIT License (98 packages)
+  MIT License (94 packages)
   Unicode License v3 (19 packages)
   ISC License (9 packages)
   BSD 3-Clause "New" or "Revised" License (8 packages)
@@ -8660,10 +8660,12 @@ Apache License 2.0
   * hew-sir 0.15.0-rc1 — https://github.com/hew-lang/hew
   * hew-std 0.15.0-rc1 — https://github.com/hew-lang/hew
   * hew-symbolize 0.15.0-rc1 — https://github.com/hew-lang/hew
+  * hew-test-runner 0.15.0-rc1
   * hew-testutil 0.15.0-rc1
   * hew-types 0.15.0-rc1 — https://github.com/hew-lang/hew
   * hew-wasm 0.15.0-rc1 — https://github.com/hew-lang/hew
   * hew-wasm-ir 0.15.0-rc1
+  * hew-program-compiler 0.15.0-rc1
   * hew-runtime-protocol-verification 0.1.0
   * xtask 0.15.0-rc1 — https://github.com/hew-lang/hew
   * allocator-api2 0.2.22 — https://github.com/zakarumych/allocator-api2
@@ -8680,7 +8682,6 @@ Apache License 2.0
   * cranelift-srcgen 0.135.12 — https://github.com/bytecodealliance/wasmtime
   * document-features 0.2.12 — https://github.com/slint-ui/document-features
   * dunce 1.0.5 — https://gitlab.com/kornelski/dunce
-  * dyn-clone 1.0.20 — https://github.com/dtolnay/dyn-clone
   * fastbloom 0.17.0 — https://github.com/tomtomwombat/fastbloom/
   * fiat-crypto 0.3.0 — https://github.com/mit-plv/fiat-crypto
   * finl_unicode 1.5.0 — https://github.com/dahosek/finl_unicode
@@ -8721,7 +8722,6 @@ Apache License 2.0
   * serde 1.0.230 — https://github.com/serde-rs/serde
   * serde_core 1.0.230 — https://github.com/serde-rs/serde
   * serde_derive 1.0.230 — https://github.com/serde-rs/serde
-  * serde_derive_internals 0.30.0 — https://github.com/serde-rs/serde
   * serde_json 1.0.157 — https://github.com/serde-rs/json
   * shlex 2.0.1 — https://github.com/comex/rust-shlex
   * simdutf8 0.1.5 — https://github.com/rusticstuff/simdutf8
@@ -10188,34 +10188,6 @@ SOFTWARE.
 
 ================================================================================
 MIT License
-  * schemars 1.2.3 — https://github.com/GREsau/schemars
-  * schemars_derive 1.2.3 — https://github.com/GREsau/schemars
-
-MIT License
-
-Copyright (c) 2019 Graham Esau
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-
-================================================================================
-MIT License
   * ruzstd 0.9.1 — https://github.com/KillingSpark/zstd-rs
 
 MIT License
@@ -10476,8 +10448,6 @@ SOFTWARE.
 ================================================================================
 MIT License
   * libm 0.2.16 — https://github.com/rust-lang/compiler-builtins
-  * ts-rs-macros 12.0.1 — https://github.com/Aleph-Alpha/ts-rs
-  * ts-rs 12.0.1 — https://github.com/Aleph-Alpha/ts-rs
 
 MIT License
 

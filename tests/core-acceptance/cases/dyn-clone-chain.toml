@@ -4,7 +4,7 @@ intent = "An authored Clone recursing through a 100-link trait-object chain, by 
 source = "cases/dyn-clone-chain.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 argv = ["100"]
 
 [case.expected]

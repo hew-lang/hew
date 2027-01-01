@@ -7,10 +7,9 @@ suites = ["acceptance", "safety"]
 not_races = "Thousands of rounds of one call on one actor at a time: nothing to race, and minutes under ThreadSanitizer."
 timeout_seconds = 360
 # Keep the leak workload independent of the host CPU count.
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [2]
 # Run all 200,000 actor replies with the same test allowance as actor-reclaim-finished.
-vm_step_budget = 20_000_000
 
 [case.expected]
 stdout = "done\n"

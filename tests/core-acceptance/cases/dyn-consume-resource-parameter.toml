@@ -4,7 +4,7 @@ intent = "A dyn call moves a resource into a consuming parameter, which closes i
 source = "cases/dyn-consume-resource-parameter.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "close 3\n3\n"

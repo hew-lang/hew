@@ -4,7 +4,7 @@ intent = "An ask that a try_recv leaves open in a generator is no wait of its ca
 source = "cases/generator-try-recv-wait.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "empty true\nread 3\nasked back 5\nempty true\ncycle broken true\n"

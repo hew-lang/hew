@@ -1,8 +1,0 @@
-fn main() {
-    let x: i64 = 9007199254740993;
-    let y = x + 1;
-    println(y);
-    if y == 9007199254740994 {
-        println("matched");
-    }
-}

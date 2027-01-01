@@ -4,7 +4,7 @@ intent = "Splitting a string charges the pieces it returns and no spare capacity
 source = "cases/actor-owned-budget-split.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "byte 5\nword 5\nscalars 5\nlines 5\n"

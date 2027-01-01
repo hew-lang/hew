@@ -4,7 +4,7 @@ intent = "A rendering `where Self: ..` default inherits into an unbounded generi
 source = "cases/trait-default-conditional-impl-clause.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "<W>\n!W!\n<5>\n5\n"

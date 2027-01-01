@@ -4,7 +4,7 @@ intent = "A Clone that panics after a wait, in a generator, in a forked task, ov
 source = "cases/clone-panic-tasks.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

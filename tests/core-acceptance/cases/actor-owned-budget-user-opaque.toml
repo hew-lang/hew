@@ -3,7 +3,7 @@ id = "actor-owned-budget-user-opaque"
 intent = "A 4 KiB bounded actor holds a resource wrapping a user-declared opaque FFI handle, uses it for thousands of turns and closes it once on teardown."
 source = "cases/actor-owned-budget-user-opaque.hew"
 suites = ["acceptance", "safety"]
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 timeout_seconds = 60
 
 [case.env]

@@ -19,10 +19,10 @@ pub enum ServiceError {
 impl Display for ServiceError {
     fn fmt(self) -> string {
         match self {
-            .Discovery(reason) => f"service discovery: {reason}",
-            .Peer(reason) => f"peer session: {reason}",
-            .Incompatible => "service contract mismatch: check the required operations and payloads with hew wire check",
-            .Grant(reason) => f"service grant: {reason}",
+            .Discovery(reason) => f"Discovery: {reason}",
+            .Peer(reason) => f"Peer: {reason}",
+            .Incompatible => "Incompatible: the service contracts differ; check the required operations and payloads with hew wire check",
+            .Grant(reason) => f"Grant: {reason}",
         }
     }
 }

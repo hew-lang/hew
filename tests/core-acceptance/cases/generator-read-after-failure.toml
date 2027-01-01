@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-read-after-failure"
+intent = "Each read after a generator's failure reports it again, and a read after its reader's deadline finds a finished generator."
+source = "cases/generator-read-after-failure.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+workers = [1, 2]
+
+[case.expected]
+stdout = "1\npanics: closed\npanics: failed\npanics: failed again\n1\nloops: closed\nloops: out of time\n0\n1\nstream: closed\nstream: failed\nstream: failed again\nend\n"
+exit = 0

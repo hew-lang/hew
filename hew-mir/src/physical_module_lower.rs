@@ -317,14 +317,8 @@ fn lower_physical_with_inventory(
             continue;
         };
         for block in &function.blocks {
-            if let Some(site) = attribution
-                .sites
-                .get(&(block.id, index_key(block.ops.len())))
-            {
-                fault_sites.insert(hew_sir::SemSourceSite {
-                    file: attribution.file,
-                    offset: site.offset,
-                });
+            if let Some(site) = attribution.terminator_fault_site(block) {
+                fault_sites.insert(site);
             }
         }
         if let Some(offset) = attribution
@@ -1060,7 +1054,7 @@ fn collect_inventory_type(
     {
         // A handle needs no aggregate glue, but its provider can retain a
         // payload even when no instruction reads it. Follow the same shape
-        // that managed lowering and the sandbox use for that payload.
+        // that managed lowering uses for that payload.
         match hew_sir::managed_storage_shape(module, ty) {
             Ok(Shape::Provider { children, .. }) => {
                 for child in children {

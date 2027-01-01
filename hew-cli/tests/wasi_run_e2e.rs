@@ -612,14 +612,13 @@ fn main() {
 
 /// Signed division and remainder of the minimum by -1 trap with
 /// `SignedMinDivNegOne` at every width, optimization level and target, while
-/// the neighbouring operations stay representable. The sandbox VM checks the
-/// same source against native in `hew-wasm`'s parity suite.
+/// the neighbouring operations stay representable.
 #[test]
 fn signed_min_div_neg_one_traps_on_native_and_wasi() {
     require_codegen();
     require_wasi_runner();
     let output_dir = tempdir();
-    let source = repo_root().join("hew-wasm/tests/fixtures/signed_min_div/every_width.hew");
+    let source = repo_root().join("hew-cli/tests/fixtures/signed_min_div.hew");
     let mut expected = String::from(
         "-128 0 127 0 -64 0\n-32768 0 32767 0 -16384 0\n\
          -2147483648 0 2147483647 0 -1073741824 0\n\
@@ -692,7 +691,7 @@ fn signed_min_div_neg_one_traps_on_native_and_wasi() {
             for ((name, _), (line, failure)) in operations.iter().zip(sites.iter().zip(failures)) {
                 assert!(
                     failure.starts_with("hew: failure: SignedMinDivNegOne (203) at ")
-                        && failure.contains(&format!("every_width.hew:{line}:")),
+                        && failure.contains(&format!("signed_min_div.hew:{line}:")),
                     "{name} {label}: {failure}"
                 );
             }
@@ -1095,8 +1094,8 @@ fn raw_errno_helpers_use_the_wasi_errno_space() {
          AlreadyExists(20): File exists\n\
          TimedOut(73): Operation timed out\n\
          Cancelled(11): Operation canceled\n\
-         OS error(17): Destination address required\n\
-         OS error(125): Success\n\
+         Message: OS error(17): Destination address required\n\
+         Message: OS error(125): Success\n\
          NotFound(44): No such file or directory\n",
         "stderr:\n{}",
         String::from_utf8_lossy(&output.stderr)

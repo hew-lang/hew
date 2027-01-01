@@ -1359,25 +1359,15 @@ impl LowerCtx<'_> {
                 }
             }
             Expr::Is { lhs, rhs } => {
-                if self.is_type_patterns.contains_key(&self.mk_key(&rhs.1)) {
-                    // The checker only records this side-table entry after
-                    // proving the static lhs type matches the RHS type pattern.
-                    // Do not lower the RHS identifier through the value namespace.
-                    (
-                        HirExprKind::Literal(HirLiteral::Bool(true)),
-                        ResolvedTy::Bool,
-                    )
-                } else {
-                    let left = self.lower_expr(lhs, IntentKind::Read);
-                    let right = self.lower_expr(rhs, IntentKind::Read);
-                    (
-                        HirExprKind::IdentityCompare {
-                            left: Box::new(left),
-                            right: Box::new(right),
-                        },
-                        ResolvedTy::Bool,
-                    )
-                }
+                let left = self.lower_expr(lhs, IntentKind::Read);
+                let right = self.lower_expr(rhs, IntentKind::Read);
+                (
+                    HirExprKind::IdentityCompare {
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    },
+                    ResolvedTy::Bool,
+                )
             }
             Expr::FieldAccess { object, field } => {
                 // A machine event is a type member: `Tank.Event.Tick` (or

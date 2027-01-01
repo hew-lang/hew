@@ -1,0 +1,11 @@
+[[case]]
+id = "vec-elements-hold-functions"
+intent = "A vector stores, replaces, removes and iterates elements that hold a capturing function in a field, a variant, a tuple or an option, and frees each function once."
+source = "cases/vec-elements-hold-functions.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "17\nadd 3 13\n19\nadd 7\nadd 2\n14\nskip\n2\ndouble 42\n"
+exit = 0

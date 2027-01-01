@@ -1,0 +1,11 @@
+[[case]]
+id = "regex-clone"
+intent = "A cloned regex pattern still matches."
+source = "cases/regex-clone.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "re2.is_match: true\n"
+exit = 0

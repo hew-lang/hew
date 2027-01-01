@@ -1,0 +1,175 @@
+import std.cache;
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type FaultKey {
+    id: i64;
+    fail_hash: bool;
+    fail_clone: bool;
+}
+
+impl Hash for FaultKey {
+    fn hash(self) -> i64 {
+        if self.fail_hash {
+            panic("key hash fault");
+        }
+        self.id * 31
+    }
+}
+
+impl Eq for FaultKey {
+    fn eq(self, other: FaultKey) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Clone for FaultKey {
+    fn clone(self) -> FaultKey {
+        if self.fail_clone {
+            panic("key clone fault");
+        }
+        FaultKey {
+            id: self.id,
+            fail_hash: self.fail_hash,
+            fail_clone: self.fail_clone,
+        }
+    }
+}
+
+fn test_lru_close_order_and_slot_reuse(start: instant) {
+    println("== lru close order ==");
+    var c: cache.Cache<i64, Rc<Ticket>> = cache.new(.Some(2), eviction: .Lru).expect("valid");
+    c.insert(1, Rc.new(Ticket { id: 1 }), start);
+    c.insert(2, Rc.new(Ticket { id: 2 }), start);
+    // Touch 1 via read so LRU order becomes [2, 1].
+    assert(c.get(1, start).is_some());
+    // Evicts 2 immediately.
+    c.insert(3, Rc.new(Ticket { id: 3 }), start);
+    assert(c.get(2, start).is_none());
+    // Replace 1: old ticket 1 closes immediately; order becomes [3, 1].
+    c.insert(1, Rc.new(Ticket { id: 10 }), start);
+    // Reuse freed slot and evict 3 immediately.
+    c.insert(4, Rc.new(Ticket { id: 4 }), start);
+    assert(c.get(3, start).is_none());
+    // Shrink capacity to 1: evicts 1 (ticket 10).
+    c.set_limits(.Some(1), .None, start).expect("shrink");
+    assert(c.len(start) == 1);
+    // Invalidate remaining 4.
+    assert(c.invalidate(4));
+    assert(c.len(start) == 0);
+    println("== slot reuse liveness ==");
+    var reuse: cache.Cache<i64, Rc<Ticket>> = cache.new(.Some(2), eviction: .Lru).expect("valid");
+    let t20 = Rc.new(Ticket { id: 20 });
+    let t21 = Rc.new(Ticket { id: 21 });
+    reuse.insert(1, t20.clone(), start);
+    reuse.insert(2, t21.clone(), start);
+    assert(t20.strong_count() == 2);
+    assert(t21.strong_count() == 2);
+    assert(reuse.invalidate(1));
+    assert(t20.strong_count() == 1);
+    // Reuse the freed slot for key 3, then evict key 2.
+    reuse.insert(3, Rc.new(Ticket { id: 22 }), start);
+    assert(t20.strong_count() == 1);
+    reuse.insert(4, Rc.new(Ticket { id: 23 }), start);
+    assert(t21.strong_count() == 1);
+    // Invalidate key 3 while key 4 remains live: ticket 22 must close now.
+    assert(reuse.invalidate(3));
+    assert(reuse.len(start) == 1);
+    assert(reuse.invalidate(4));
+    assert(reuse.len(start) == 0);
+}
+
+fn test_prune_close_order(start: instant) {
+    println("== prune close order ==");
+    var timed: cache.Cache<i64, Rc<Ticket>> = cache.new(.Some(4), .Some(10ms), eviction: .Lru).expect("valid");
+    timed.insert(1, Rc.new(Ticket { id: 31 }), start);
+    timed.insert(2, Rc.new(Ticket { id: 32 }), start + 1ms);
+    timed.insert(3, Rc.new(Ticket { id: 33 }), start + 6ms);
+    // Move key 1 to newest: eviction order is [2, 3, 1].
+    assert(timed.get(1, start + 7ms).is_some());
+    // At start + 11ms, keys 2 and 1 are expired in eviction order [2, 1].
+    assert(timed.prune(start + 11ms) == 2);
+    assert(timed.len(start + 11ms) == 1);
+    assert(timed.invalidate(3));
+}
+
+fn test_key_faults(start: instant) {
+    println("== key faults ==");
+    var c: cache.Cache<FaultKey, Rc<Ticket>> = cache.new(.Some(2), eviction: .Lru).expect("valid");
+    let k1 = FaultKey { id: 1, fail_hash: false, fail_clone: false };
+    let k2 = FaultKey { id: 2, fail_hash: false, fail_clone: false };
+    let k3 = FaultKey { id: 3, fail_hash: false, fail_clone: false };
+    let bad_hash = FaultKey { id: 99, fail_hash: true, fail_clone: false };
+    let bad_clone = FaultKey { id: 100, fail_hash: false, fail_clone: true };
+    c.insert(k1.clone(), Rc.new(Ticket { id: 41 }), start);
+    c.insert(k2.clone(), Rc.new(Ticket { id: 42 }), start);
+    let f_get = scope {
+        let _ = c.get(bad_hash.clone(), start);
+        "ok"
+    } handle failure {
+        match failure {
+            .Fault { message } => message,
+            _ => "other",
+        }
+    };
+    assert(f_get == "key hash fault");
+    assert(c.len(start) == 2);
+    let f_ins_hash = scope {
+        c.insert(bad_hash.clone(), Rc.new(Ticket { id: 43 }), start);
+        "ok"
+    } handle failure {
+        match failure {
+            .Fault { message } => message,
+            _ => "other",
+        }
+    };
+    assert(f_ins_hash == "key hash fault");
+    assert(c.len(start) == 2);
+    assert(c.get(k1.clone(), start).is_some());
+    let f_ins_clone = scope {
+        c.insert(bad_clone, Rc.new(Ticket { id: 44 }), start);
+        "ok"
+    } handle failure {
+        match failure {
+            .Fault { message } => message,
+            _ => "other",
+        }
+    };
+    assert(f_ins_clone == "key clone fault");
+    assert(c.len(start) == 2);
+    let f_inv = scope {
+        let _ = c.invalidate(bad_hash);
+        "ok"
+    } handle failure {
+        match failure {
+            .Fault { message } => message,
+            _ => "other",
+        }
+    };
+    assert(f_inv == "key hash fault");
+    assert(c.len(start) == 2);
+
+    // Since k1 was read above, LRU order is [k2, k1]. Inserting k3 evicts k2.
+    c.insert(k3.clone(), Rc.new(Ticket { id: 45 }), start);
+    assert(c.get(k2, start).is_none());
+    assert(c.invalidate(k1));
+    assert(c.invalidate(k3));
+    assert(c.len(start) == 0);
+}
+
+fn main() {
+    let start = instant.now();
+    test_lru_close_order_and_slot_reuse(start);
+    test_prune_close_order(start);
+    test_key_faults(start);
+    println("cache eviction and faults passed");
+}

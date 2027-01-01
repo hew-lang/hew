@@ -15,6 +15,3 @@
   waited until the rest of its body had finished. It now cancels the body.
 - When the time limit of a reader's own scope ended a generator, a later read
   outside that scope reported the limit again. It now finds no item.
-- In the browser VM, a generator that waited ran on without a reader, a
-  `try_recv` never returned an item that was ready at once, and dropping a
-  generator could report a fault of its body that no read had reached.

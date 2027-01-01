@@ -1,0 +1,11 @@
+[[case]]
+id = "capture-collections"
+intent = "A closure's inserts and removes on a captured map and set change its own collection on each call and leave the outer binding as it was."
+source = "cases/capture-collections.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "1\n2\n2\n0\ntrue\ntrue\nfalse\n"
+exit = 0

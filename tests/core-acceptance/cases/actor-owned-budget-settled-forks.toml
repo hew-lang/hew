@@ -4,7 +4,7 @@ intent = "A handler that forks thousands of times keeps only unfinished children
 source = "cases/actor-owned-budget-settled-forks.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "3000\n"

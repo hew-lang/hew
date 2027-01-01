@@ -4,7 +4,7 @@ intent = "A supervised child stalls in its stop hook. Cancellation releases its 
 source = "cases/program-end-close-never-returns-supervised.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "main done\nloose stop\nc stop\nholder stop\nlease finish begins\nlease closed\na stop\nfirst stop\n"

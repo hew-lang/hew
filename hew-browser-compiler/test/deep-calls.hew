@@ -1,0 +1,58 @@
+// Exhaust the stack on two different paths, each after a suspension.
+// Each failure must unwind through the resource and the defer.
+#[resource]
+type Token {
+    id: i64;
+}
+
+impl Token {
+    fn close(consume self) {
+        println(f"closed {self.id}");
+    }
+}
+
+trait Step {
+    fn step(self, n: i64) -> i64;
+}
+
+type Walker {
+}
+
+impl Step for Walker {
+    fn step(self, n: i64) -> i64 {
+        through_object(n + 1)
+    }
+}
+
+fn through_object(n: i64) -> i64 {
+    let next: dyn Step = Walker {};
+    next.step(n)
+}
+
+fn apply(f: fn(i64) -> i64, n: i64) -> i64 {
+    f(n)
+}
+
+fn through_closure(n: i64) -> i64 {
+    apply(|i: i64| -> i64 {
+        through_closure(i + 1)
+    }, n)
+}
+
+fn fail(n: i64) -> i64 {
+    let token = Token { id: n };
+    defer {
+        println(f"defer {n}");
+    }
+    if n == 1 { through_object(n) } else { through_closure(n) }
+}
+
+fn main() {
+    for i in 1..3 {
+        sleep(1ms);
+        let result = scope {
+            fail(i)
+        } handle failure { -1 };
+        println(result);
+    }
+}

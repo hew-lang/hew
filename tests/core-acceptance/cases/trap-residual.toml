@@ -1,0 +1,11 @@
+[[case]]
+id = "trap-residual"
+intent = "The ? operator on Result and Option returns the failure or the value, a repeat literal evaluates its value and count once, and numeric casts between widths, signs, floats, bools and chars convert exactly."
+source = "cases/trap-residual.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "repeat-value\nrepeat-count\n3\n7\n7\n7\n65535\n18446744073709551615\n-1\n255\n1\ntrue\n65\n42\nboom\n6\nnone\n"
+exit = 0

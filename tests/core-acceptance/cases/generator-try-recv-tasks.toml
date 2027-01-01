@@ -4,7 +4,7 @@ intent = "Tasks that a try_recv starts in a generator belong to the reading acto
 source = "cases/generator-try-recv-tasks.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "empty true\nread 42\nasked 5\nempty true\ncycle broken true\n"

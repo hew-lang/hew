@@ -4,7 +4,7 @@ intent = "Both declared and tightened submissions return Full while the only dro
 source = "cases/sender-admission.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2]
 deterministic = "schedule=fifo"
 

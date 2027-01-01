@@ -1,0 +1,11 @@
+[[case]]
+id = "named-arguments"
+intent = "Named arguments bind to the parameter they name and evaluate in the order written, on functions, methods, trait objects, math functions and actor handlers."
+source = "cases/named-arguments.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "7\neval end\neval start\n2..9\n[h:1]\n19\neval y\neval x\n-3\neval exp\neval base\n9\neval b\neval a\n1\na/b\n"
+exit = 0

@@ -4,7 +4,7 @@ intent = "Same-key coalescing accepts the incoming submission, while the drop_ne
 source = "cases/mailbox_declared_loss_visible.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [1]
 
 [case.expected]

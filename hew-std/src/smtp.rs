@@ -217,14 +217,14 @@ fn probe_transport(transport: &SmtpTransport, host: &str, port: u16) -> Result<(
     match transport.test_connection() {
         Ok(true) => Ok(()),
         Ok(false) => Err(SmtpFailure::connect(format!(
-            "SMTP connect failed: server at `{host}:{port}` did not accept the connection probe"
+            "server at `{host}:{port}` did not accept the connection probe"
         ))),
         Err(err) => {
             let (kind, code) = classify_lettre_error(&err);
             Err(SmtpFailure::new(
                 kind,
                 code,
-                format!("SMTP connect failed: cannot reach `{host}:{port}`: {err}"),
+                format!("cannot reach `{host}:{port}`: {err}"),
             ))
         }
     }
@@ -300,13 +300,11 @@ impl Account {
         let (host, port) = (self.host.as_str(), self.port);
         let Some(port) = normalize_port(port) else {
             return Err(SmtpFailure::invalid_input(format!(
-                "SMTP connect failed: port {port} out of range (must be 0..=65535)"
+                "port {port} out of range (must be 0..=65535)"
             )));
         };
         if host.is_empty() {
-            return Err(SmtpFailure::invalid_input(
-                "SMTP connect failed: host is empty",
-            ));
+            return Err(SmtpFailure::invalid_input("host is empty"));
         }
         let builder = match security {
             Security::StartTls => SmtpTransport::starttls_relay(host),
@@ -317,7 +315,7 @@ impl Account {
             SmtpFailure::new(
                 kind,
                 code,
-                format!("SMTP connect failed: could not initialize relay for host `{host}`: {err}"),
+                format!("could not initialize relay for host `{host}`: {err}"),
             )
         })?;
         // An empty value means "no credentials" (see `non_empty`).
@@ -364,19 +362,16 @@ impl Mail {
     fn build(&self) -> Result<Message, SmtpFailure> {
         let from_mbox: Mailbox = self.from.parse().map_err(|err| {
             SmtpFailure::invalid_input(format!(
-                "SMTP message build failed: could not parse from address `{}`: {err}",
+                "could not parse from address `{}`: {err}",
                 self.from
             ))
         })?;
         let to_mbox: Mailbox = self.to.parse().map_err(|err| {
-            SmtpFailure::invalid_input(format!(
-                "SMTP message build failed: could not parse to address `{}`: {err}",
-                self.to
-            ))
+            SmtpFailure::invalid_input(format!("could not parse to address `{}`: {err}", self.to))
         })?;
         if self.subject.is_empty() && self.body.is_empty() {
             return Err(SmtpFailure::invalid_input(
-                "SMTP message build failed: subject and body cannot both be empty",
+                "subject and body cannot both be empty",
             ));
         }
         let builder = Message::builder()
@@ -387,18 +382,12 @@ impl Mail {
             builder
                 .header(ContentType::TEXT_HTML)
                 .body(self.body.clone())
-                .map_err(|err| {
-                    SmtpFailure::invalid_input(format!("SMTP HTML message build failed: {err}"))
-                })
+                .map_err(|err| SmtpFailure::invalid_input(format!("HTML body: {err}")))
         } else {
             builder
                 .header(ContentType::TEXT_PLAIN)
                 .body(self.body.clone())
-                .map_err(|err| {
-                    SmtpFailure::invalid_input(format!(
-                        "SMTP plain-text message build failed: {err}"
-                    ))
-                })
+                .map_err(|err| SmtpFailure::invalid_input(format!("plain-text body: {err}")))
         }
     }
 
@@ -448,7 +437,7 @@ unsafe fn transport_of(conn: *const HewSmtpConn) -> Result<SmtpTransport, SmtpFa
     // SAFETY: the caller lends the connection for this call.
     unsafe { conn.as_ref() }
         .map(|conn| conn.transport.clone())
-        .ok_or_else(|| SmtpFailure::invalid_input("SMTP send failed: connection pointer is null"))
+        .ok_or_else(|| SmtpFailure::invalid_input("connection pointer is null"))
 }
 
 type Connected = Result<SmtpTransport, SmtpFailure>;

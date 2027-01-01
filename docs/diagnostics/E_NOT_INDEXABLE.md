@@ -2,8 +2,9 @@
 
 `[]` is used on a value that does not support indexing.
 
-Indexing works on arrays, `Vec`, tuples (with a constant index) and types
-that implement `Index`. Maps are read with `.get(key)` because a key may be
+Indexing works on arrays, `Vec` and types that implement `Index`. A tuple
+element or an unnamed field is read with its position after a dot, `pair.0`,
+because each position has its own type. Maps are read with `.get(key)` because a key may be
 missing. A supervisor's `children` set has no index. Start a member
 with `spawn` on the set and keep the handle that it returns.
 

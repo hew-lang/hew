@@ -4,7 +4,7 @@ intent = "A try_recv runs a generator until it has an item or waits, nothing run
 source = "cases/generator-runs-when-read.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

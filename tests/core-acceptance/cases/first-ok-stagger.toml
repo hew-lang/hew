@@ -4,7 +4,7 @@ intent = "A staggered first_ok starts each operation one interval after the last
 source = "cases/first-ok-stagger.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["driver", "vm"]
+engines = ["driver"]
 deterministic = "schedule=fifo"
 
 [case.expected]

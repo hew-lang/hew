@@ -22,8 +22,8 @@ pub enum TimelineError {
 impl Display for TimelineError {
     fn fmt(self) -> string {
         match self {
-            .InvalidCapacity => "capacity must be positive",
-            .Exhausted => "revision exhausted",
+            .InvalidCapacity => "InvalidCapacity: capacity must be positive",
+            .Exhausted => "Exhausted: no revision numbers are left",
         }
     }
 }

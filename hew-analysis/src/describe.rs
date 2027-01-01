@@ -401,10 +401,17 @@ pub(crate) fn type_text(output: &TypeCheckOutput, head: TypeHead) -> Option<Stri
     };
     let machine = owner.is_some_and(|owner| is_machine(&output.defs, owner));
     let mut text = type_header(&output.defs, &definition, machine, is_interface);
-    let members = type_members(&definition, machine, order)
-        .into_iter()
-        .chain(methods)
-        .collect::<Vec<_>>();
+    let mut members = type_members(&definition, machine, order);
+    if definition.has_unnamed_fields() {
+        let fields: Vec<_> = definition
+            .field_order
+            .iter()
+            .filter_map(|name| Some(definition.fields.get(name)?.user_facing().to_string()))
+            .collect();
+        let _ = write!(text, "({});", fields.join(", "));
+        members.clear();
+    }
+    let members = members.into_iter().chain(methods).collect::<Vec<_>>();
     if !members.is_empty() {
         let _ = write!(text, " {{\n    {}\n}}", members.join("\n    "));
     }
@@ -414,13 +421,12 @@ pub(crate) fn type_text(output: &TypeCheckOutput, head: TypeHead) -> Option<Stri
 fn type_header(defs: &DefTable, definition: &TypeDef, machine: bool, is_interface: bool) -> String {
     let kind = match definition.kind {
         _ if machine => "machine",
-        TypeDefKind::Struct => "type",
+        TypeDefKind::Struct | TypeDefKind::Record => "type",
         TypeDefKind::Enum => "enum",
         TypeDefKind::Actor if is_interface => "interface",
         TypeDefKind::Actor => "actor",
         TypeDefKind::Supervisor => "supervisor",
         TypeDefKind::Machine => "machine",
-        TypeDefKind::Record => "record",
     };
     let parameters = parameters_text(defs, &definition.type_params, &definition.bounds);
     format!("{kind} {}{parameters}", definition.name)

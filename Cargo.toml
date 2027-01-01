@@ -43,6 +43,7 @@ exclude = [
   "hew-runtime/fuzz",
   "hew-std/fuzz",
   "hew-codec/fuzz",
+  "hew-pkg/fuzz",
   "vendor/pulldown-cmark",
 ]
 resolver = "2"

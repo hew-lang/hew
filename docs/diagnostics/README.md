@@ -39,7 +39,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_BLANKET_IMPL`](E_BLANKET_IMPL.md)                                               | An inherent impl targets a bare type parameter.                                                                           |
 | [`E_BLOCKING_ON_SIGNATURE`](E_BLOCKING_ON_SIGNATURE.md)                             | A blocking C call must borrow exactly one opaque resource.                                                                |
 | [`E_BLOCK_STATEMENT_OPERAND`](E_BLOCK_STATEMENT_OPERAND.md)                         | A block at the start of a statement was used as the left side of an operator.                                             |
-| [`E_BLOCK_STATEMENT_VALUE`](E_BLOCK_STATEMENT_VALUE.md)                             | A block at the start of a statement produced a value that is thrown away.                                                 |
+| [`E_BLOCK_STATEMENT_VALUE`](E_BLOCK_STATEMENT_VALUE.md)                             | A statement that is a block, an `if` or a `match` produced a value that is thrown away.                                   |
 | [`E_BORROW_OUTSIDE_EXTERN`](E_BORROW_OUTSIDE_EXTERN.md)                             | `&T` was written outside an `extern` function signature.                                                                  |
 | [`E_BOUNDARY_RESOURCE_MUST_CONSUME`](E_BOUNDARY_RESOURCE_MUST_CONSUME.md)           | A resource is passed to an `extern` function or bodyless trait method that does not say whether it takes ownership.       |
 | [`E_BREAK_OUTSIDE_LOOP`](E_BREAK_OUTSIDE_LOOP.md)                                   | `break` or `continue` is used where there is no enclosing loop.                                                           |
@@ -439,7 +439,6 @@ in the `code` field of `hew check --format json` and in editor diagnostics.
 | `UnusedMut`                           | User     | `hew-types` | Mutable `var` binding is never reassigned.                                               |
 | `StyleSuggestion`                     | User     | `hew-types` | Style warning suggesting a clearer idiomatic Hew construct.                              |
 | `UnusedImport`                        | User     | `hew-types` | An imported module or an individual name in a selective import is unused.                |
-| `RedundantIs`                         | User     | `hew-types` | `is` check is statically known to be tautological.                                       |
 | `UnreachableCode`                     | User     | `hew-types` | Code following a diverging expression or statement is unreachable.                       |
 | `Shadowing`                           | User     | `hew-types` | Binding shadows an existing binding in an enclosing scope.                               |
 | `needless_range_loop`                 | User     | `hew-types` | Range loop `for i in 0 .. xs.len()` only indexes `xs`; iterate `xs` directly.            |

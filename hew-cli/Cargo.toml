@@ -91,7 +91,7 @@ finl_unicode = { version = "=1.5.0", default-features = false, features = [
 hew-compile = { path = "../hew-compile" }
 hew-hir = { path = "../hew-hir" }
 hew-mir = { path = "../hew-mir" }
-hew-types = { path = "../hew-types", features = ["sandbox-schema"] }
+hew-types = { path = "../hew-types" }
 hew-codegen-rs = { path = "../hew-codegen-rs" }
 cc = "1"
 sha2.workspace = true
@@ -111,11 +111,7 @@ futures-util = { version = "0.3", default-features = false, features = [
   "sink",
 ] }
 hashbrown = { version = "0.17", features = ["serde"] }
-hew-codec = { path = "../hew-codec", features = [
-  "markdown",
-  "sandbox-schema",
-  "xml",
-] }
+hew-codec = { path = "../hew-codec", features = ["markdown", "xml"] }
 hew-runtime = { path = "../hew-runtime" }
 hyper-util = { version = "0.1", features = [
   "client-proxy",
@@ -135,7 +131,7 @@ rustls = { version = "0.23", default-features = false, features = [
   "logging",
   "tls12",
 ] }
-serde_json = { workspace = true, features = ["unbounded_depth"] }
+serde_json.workspace = true
 signature = { version = "3", features = ["alloc", "rand_core"] }
 stable_deref_trait = { version = "1", default-features = false, features = [
   "alloc",
@@ -149,7 +145,6 @@ tokio = { version = "1", features = ["full"] }
 toml_edit.workspace = true
 tower = { version = "0.5", features = ["retry", "timeout"] }
 tracing = { version = "0.1", features = ["log"] }
-ts-rs = { version = "12", features = ["serde-json-impl"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [lints]

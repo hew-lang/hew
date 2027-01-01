@@ -4,7 +4,7 @@ intent = "A default-width module constant initialized by a numeric literal adapt
 source = "cases/const-literal-adaptation.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "3\n"

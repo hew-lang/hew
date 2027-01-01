@@ -17,7 +17,7 @@
 //! the place its spawn took in the process, counted from one and never issued
 //! twice. The serial is the identity that programs, diagnostics, observers and
 //! peers see. It depends on spawn order alone, so a program prints the same
-//! one in every run and in the sandbox VM.
+//! one in every run.
 //!
 //! The identity slot is where the runtime finds that actor, and its *address*
 //! never leaves the process. A direct handle token is the address under the

@@ -4,7 +4,7 @@ intent = "Every built-in key kind hashes and compares by its whole value in look
 source = "cases/map-key-kinds.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [2]
 
 [case.expected]

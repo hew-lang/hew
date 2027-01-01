@@ -4,7 +4,7 @@ intent = "A stop requested right after a queued turn faulted applies to the inca
 source = "cases/supervisor-role-stop-after-queued-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 

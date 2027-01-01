@@ -208,6 +208,30 @@ pub(super) fn pattern_arms_from_match(arms: &[hew_parser::ast::MatchArm]) -> Vec
         .collect()
 }
 
+/// The literal fields of a record or struct variant, from its checked plan.
+fn plan_literal_predicates(
+    plan: &hew_types::PatternPlan,
+) -> Result<Vec<HirPayloadPredicate>, String> {
+    let mut predicates = Vec::new();
+    for field in &plan.fields {
+        let hew_types::PlanSub::Literal(test) = &field.sub else {
+            continue;
+        };
+        let ty = ResolvedTy::from_ty(&field.ty).map_err(|err| {
+            format!(
+                "record literal predicate field `{}` has unresolved plan type ({err:?})",
+                field.name
+            )
+        })?;
+        predicates.push(HirPayloadPredicate {
+            field_idx: field.decl_idx,
+            test: literal_test_to_hir(test),
+            ty,
+        });
+    }
+    Ok(predicates)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the exhaustive payload classifier keeps all pattern forms in one match"
@@ -217,6 +241,14 @@ pub(super) fn collect_match_payload_predicates(
     pattern: &Spanned<Pattern>,
     scrutinee_ty: &ResolvedTy,
 ) -> Result<Vec<HirPayloadPredicate>, String> {
+    if matches!(
+        pattern.0,
+        Pattern::NominalPath { .. } | Pattern::ContextVariant(_)
+    ) {
+        if let Some(plan) = ctx.pattern_plans.get(&ctx.mk_key(&pattern.1)) {
+            return plan_literal_predicates(plan);
+        }
+    }
     match &pattern.0 {
         Pattern::NominalPath {
             path: one_path,
@@ -241,33 +273,6 @@ pub(super) fn collect_match_payload_predicates(
                     })
                 })
                 .collect())
-        }
-        Pattern::NominalPath {
-            path: one_path,
-            payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-        } if one_path.segments.len() == 1 => {
-            let key = ctx.mk_key(&pattern.1);
-            let plan = ctx.pattern_plans.get(&key).ok_or_else(|| {
-                "checker did not provide a PatternPlan for record literal predicates".to_string()
-            })?;
-            let mut predicates = Vec::new();
-            for field in &plan.fields {
-                let hew_types::PlanSub::Literal(test) = &field.sub else {
-                    continue;
-                };
-                let ty = ResolvedTy::from_ty(&field.ty).map_err(|err| {
-                    format!(
-                        "record literal predicate field `{}` has unresolved plan type ({err:?})",
-                        field.name
-                    )
-                })?;
-                predicates.push(HirPayloadPredicate {
-                    field_idx: field.decl_idx,
-                    test: literal_test_to_hir(test),
-                    ty,
-                });
-            }
-            Ok(predicates)
         }
         Pattern::Tuple(patterns) => {
             if patterns.is_empty() && *scrutinee_ty == ResolvedTy::Unit {
@@ -325,31 +330,9 @@ pub(super) fn collect_match_payload_predicates(
                     })
                     .collect())
             }
-            Some(hew_parser::ast::NominalPatternPayload::Record { .. }) => {
-                let key = ctx.mk_key(&pattern.1);
-                let plan = ctx.pattern_plans.get(&key).ok_or_else(|| {
-                    "checker did not provide a PatternPlan for nominal record predicates"
-                        .to_string()
-                })?;
-                let mut predicates = Vec::new();
-                for field in &plan.fields {
-                    let hew_types::PlanSub::Literal(test) = &field.sub else {
-                        continue;
-                    };
-                    let ty = ResolvedTy::from_ty(&field.ty).map_err(|err| {
-                        format!(
-                            "nominal record predicate field `{}` has unresolved plan type ({err:?})",
-                            field.name
-                        )
-                    })?;
-                    predicates.push(HirPayloadPredicate {
-                        field_idx: field.decl_idx,
-                        test: literal_test_to_hir(test),
-                        ty,
-                    });
-                }
-                Ok(predicates)
-            }
+            Some(hew_parser::ast::NominalPatternPayload::Record { .. }) => Err(
+                "checker did not provide a PatternPlan for record literal predicates".to_string(),
+            ),
         },
         Pattern::ContextVariant(context) => match context.payload.as_ref() {
             None => Ok(Vec::new()),
@@ -376,31 +359,9 @@ pub(super) fn collect_match_payload_predicates(
                     })
                     .collect())
             }
-            Some(hew_parser::ast::NominalPatternPayload::Record { .. }) => {
-                let key = ctx.mk_key(&pattern.1);
-                let plan = ctx.pattern_plans.get(&key).ok_or_else(|| {
-                    "checker did not provide a PatternPlan for contextual record predicates"
-                        .to_string()
-                })?;
-                let mut predicates = Vec::new();
-                for field in &plan.fields {
-                    let hew_types::PlanSub::Literal(test) = &field.sub else {
-                        continue;
-                    };
-                    let ty = ResolvedTy::from_ty(&field.ty).map_err(|err| {
-                        format!(
-                            "contextual record predicate field `{}` has unresolved plan type ({err:?})",
-                            field.name
-                        )
-                    })?;
-                    predicates.push(HirPayloadPredicate {
-                        field_idx: field.decl_idx,
-                        test: literal_test_to_hir(test),
-                        ty,
-                    });
-                }
-                Ok(predicates)
-            }
+            Some(hew_parser::ast::NominalPatternPayload::Record { .. }) => Err(
+                "checker did not provide a PatternPlan for record literal predicates".to_string(),
+            ),
         },
         Pattern::Wildcard
         | Pattern::Identifier(_)
@@ -429,7 +390,7 @@ fn payload_aggregate_subpattern(pattern: &Pattern) -> bool {
     matches!(
         pattern,
         Pattern::NominalPath {
-            payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
+            payload: Some(_),
             ..
         }
     ) || matches!(pattern, Pattern::Tuple(items) if !items.is_empty())
@@ -512,12 +473,12 @@ impl LowerCtx<'_> {
             Pattern::Tuple(elements) => {
                 self.lower_tuple_pattern_value_into_stmts(elements, value, &value_ty, stmts, span);
             }
-            Pattern::RecordShorthand { fields, .. }
+            Pattern::RecordShorthand { .. }
             | Pattern::NominalPath {
-                payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
-                ..
+                payload: Some(_), ..
             } => {
-                self.lower_record_pattern_value_into_stmts(fields, value, &value_ty, stmts, span);
+                let fields = pattern.0.record_fields().unwrap_or_default();
+                self.lower_record_pattern_value_into_stmts(&fields, value, &value_ty, stmts, span);
             }
             Pattern::Literal(_)
             | Pattern::Range { .. }
@@ -576,8 +537,7 @@ impl LowerCtx<'_> {
             Pattern::Tuple(_)
             | Pattern::RecordShorthand { .. }
             | Pattern::NominalPath {
-                payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-                ..
+                payload: Some(_), ..
             } => (format!("__hew_destructure_{}", self.ids.binding().0), true),
             Pattern::Literal(_)
             | Pattern::Range { .. }

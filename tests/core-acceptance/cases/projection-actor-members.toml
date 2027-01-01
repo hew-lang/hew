@@ -4,7 +4,7 @@ intent = "A generic actor keeps associated types in its fields, takes them as me
 source = "cases/projection-actor-members.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "2\ng3\nh\nnone\n1\n8\n"

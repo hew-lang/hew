@@ -4,7 +4,7 @@ intent = "A deferred action of a cancelled handler sends a message and runs on a
 source = "cases/defer-send-after-cancel.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

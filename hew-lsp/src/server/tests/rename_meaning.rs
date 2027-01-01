@@ -967,3 +967,23 @@ fn main() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_type_with_unnamed_fields_is_renamed_in_patterns_and_a_position_is_not() {
+    let source = "\
+type Span(i64, i64);
+fn main() {
+    let whole = Span(1, 2);
+    let Span(start, _) = whole;
+    match whole { Span(0, _) => println(0), Span(_, end) => println(end) }
+    println(start + whole.0);
+}
+";
+    assert_eq!(
+        renamed(source, "Span", "Range").await,
+        source.replace("Span", "Range")
+    );
+    let workspace = Workspace::new(&[("main.hew", source)]);
+    let message = workspace.refusal("main.hew", "0);\n}", "start").await;
+    assert!(message.contains("this field has no name"), "{message}");
+}

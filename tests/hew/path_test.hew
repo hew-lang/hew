@@ -330,11 +330,11 @@ fn test_glob_try_get_rejects_a_wrapped_index() {
 #[test]
 fn test_path_error_display_prints_the_carried_detail() {
     let invalid = PathError.InvalidPattern("bad pattern");
-    assert(to_string(invalid) == "bad pattern");
+    assert(to_string(invalid) == "InvalidPattern: bad pattern");
     let io_err = PathError.Io("unreadable directory");
-    assert(to_string(io_err) == "unreadable directory");
+    assert(to_string(io_err) == "Io: unreadable directory");
     let unsupported = PathError.Unsupported("generators cannot expand path patterns");
-    assert(to_string(unsupported) == "generators cannot expand path patterns");
+    assert(to_string(unsupported) == "Unsupported: generators cannot expand path patterns");
 }
 
 #[test]

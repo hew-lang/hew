@@ -137,8 +137,18 @@ impl Checker {
         }
     }
 
+    /// Whether the call at `span` builds a type with unnamed fields.
+    fn constructs_record(&self, span: &Span) -> bool {
+        matches!(
+            self.direct_call_targets
+                .get(&SpanKey::in_module(span, self.current_module_idx)),
+            Some(super::dispatch::CallTarget::RecordConstructor(_))
+        )
+    }
+
     fn constant_constructor(&self, expr: &Expr, span: &Span) -> bool {
         if self.is_construct_call(span)
+            || self.constructs_record(span)
             || self
                 .variant_constructor_plans
                 .contains_key(&super::SpanKey::in_module(span, self.current_module_idx))
@@ -886,6 +896,22 @@ impl Checker {
                 let fields =
                     self.eval_named_const_fields(facts, &declared, fields, base.as_deref(), ty)?;
                 Ok(fields.map(ConstantValue::Record))
+            }
+            Expr::Call { args, .. } | Expr::MethodCall { args, .. }
+                if self.constructs_record(span) =>
+            {
+                let Ok((_, declared)) = facts.get().record_fields(ty) else {
+                    return Ok(None);
+                };
+                if declared.len() != args.len() {
+                    return Ok(None);
+                }
+                let mut fields = Vec::with_capacity(declared.len());
+                for ((name, field_ty), arg) in declared.into_iter().zip(args) {
+                    let value = self.eval_typed_const_element(facts, arg.expr(), &field_ty)?;
+                    fields.push((name, value));
+                }
+                Ok(Some(ConstantValue::Record(fields)))
             }
             Expr::Block(block) if block.stmts.is_empty() => {
                 if let Some(value) = &block.trailing_expr {

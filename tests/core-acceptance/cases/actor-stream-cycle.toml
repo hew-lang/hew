@@ -4,7 +4,7 @@ intent = "Calling a producer after one item or a nonblocking pull and before EOF
 source = "cases/actor-stream-cycle.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

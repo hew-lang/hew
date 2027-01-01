@@ -1600,6 +1600,12 @@ pub(crate) fn link_wasm_side_module(
         ])
         .output()
         .map_err(|e| missing_tool(format!("cannot invoke wasm-ld: {e}")))?;
+    if !output.status.success() {
+        let version = probe_command_stdout("WASM linker version", &wasm_ld, &["--version"]);
+        if let Some(message) = version.ok().and_then(|v| outdated_wasm_ld(&wasm_ld, &v)) {
+            return Err(missing_tool(message));
+        }
+    }
     let stderr_text = String::from_utf8_lossy(&output.stderr);
     if !stderr_text.is_empty() {
         hew_compile::err!("{stderr_text}");
@@ -1628,6 +1634,11 @@ pub(crate) fn link_wasm_side_module(
             ),
         ));
     }
+    let side_bytes = with_custom_section(
+        side_bytes,
+        hew_cabi::wasm_side::STACK_SECTION,
+        &side.max_locals.to_le_bytes(),
+    );
     std::fs::write(
         output_path,
         with_custom_section(side_bytes, RUNTIME_SECTION, identity.as_bytes()),
@@ -2303,6 +2314,27 @@ fn symbol_to_feature_hint(symbol: &str) -> Option<(&'static str, &'static str)> 
         return Some(("tcp", "net"));
     }
     None
+}
+
+/// The first LLD whose `--unresolved-symbols` accepts `import-dynamic`.
+const SIDE_MODULE_LLD_MAJOR: u32 = 15;
+
+/// Why `wasm_ld` cannot link side modules, when its version is the reason.
+fn outdated_wasm_ld(wasm_ld: &str, version: &str) -> Option<String> {
+    let major = lld_major(version)?;
+    (major < SIDE_MODULE_LLD_MAJOR).then(|| {
+        format!(
+            "`{wasm_ld}` is LLD {major}; building a side module needs LLD \
+             {SIDE_MODULE_LLD_MAJOR} or later"
+        )
+    })
+}
+
+/// The major version in `wasm-ld --version`, such as `Debian LLD 14.0.6`.
+fn lld_major(version: &str) -> Option<u32> {
+    let mut words = version.split_whitespace();
+    words.find(|word| *word == "LLD")?;
+    words.next()?.split('.').next()?.parse().ok()
 }
 
 fn find_wasm_ld() -> Result<String, LinkerProbeError> {
@@ -3718,6 +3750,27 @@ mod tests {
         let linker = find_wasm_ld_with(|_| false, |path| path == newest || path == older)
             .expect("apt LLVM directory lookup succeeds");
         assert_eq!(linker, newest);
+    }
+
+    #[test]
+    fn lld_major_reads_distribution_and_upstream_versions() {
+        assert_eq!(lld_major("Debian LLD 14.0.6"), Some(14));
+        assert_eq!(
+            lld_major("LLD 19.1.7 (compatible with GNU linkers)"),
+            Some(19)
+        );
+        assert_eq!(lld_major("mold 2.4.0"), None);
+    }
+
+    #[test]
+    fn a_wasm_linker_without_import_dynamic_is_named_as_too_old() {
+        let message = outdated_wasm_ld("/usr/bin/wasm-ld", "Debian LLD 14.0.6").unwrap();
+        assert!(
+            message.contains("`/usr/bin/wasm-ld` is LLD 14;"),
+            "{message}"
+        );
+        assert!(message.contains("needs LLD 15 or later"), "{message}");
+        assert_eq!(outdated_wasm_ld("wasm-ld", "LLD 15.0.0"), None);
     }
 
     #[test]

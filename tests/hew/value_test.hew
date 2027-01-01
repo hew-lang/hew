@@ -206,7 +206,7 @@ fn test_a_document_moves_between_formats_chosen_at_run_time() {
     assert(convert("{\"a\":{\"b\":1.5}}", .Json, .Yaml).expect("YAML holds it") == "a:\n  b: 1.5\n");
     match convert("day = 2026-01-02\n", .Toml, .Json) {
         .Ok(_) => panic("JSON has no dates"),
-        .Err(problem) => assert(f"{problem}".starts_with("json: ")),
+        .Err(problem) => assert(f"{problem}".starts_with("Invalid: json: ")),
     }
     assert(convert("{\"a\":null}", .Json, .Toml).is_err());
     assert(convert("[1]", .Json, .Toml).is_err());

@@ -4,7 +4,7 @@ intent = "A task that a moved generator forked waits for the actor that reads th
 source = "cases/generator-tasks-moved.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "empty true\nread -8\nempty true\ncycle -8\nempty true\n"

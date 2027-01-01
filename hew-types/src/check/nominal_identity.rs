@@ -611,6 +611,10 @@ impl Checker {
         let Some(definition) = self.type_defs.get(&nominal) else {
             return;
         };
+        // A position is not written, so it has no token to resolve.
+        if definition.has_unnamed_fields() {
+            return;
+        }
         for field in fields {
             let Some(index) = definition
                 .field_order

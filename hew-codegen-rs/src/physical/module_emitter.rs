@@ -1239,16 +1239,16 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 ))
             })?;
             let plan = plans.remove(&function.callable).unwrap_or_default();
-            // A ramp that ran the body up to its first suspension would hold
-            // a third copy of it beside the resume and destroy clones. Every
-            // authored body instead suspends at entry and its ramp resumes it
-            // once, so the body is emitted only in its resume part.
+            // LLVM clones the ramp, resume and destroy bodies. Suspend at
+            // entry to keep the authored body in just the resume clone.
+            // The browser compiler shares one body across all three, so
+            // enter it directly and save a nested resume on every call.
             FunctionEmitter::new(
                 self,
                 function,
                 callable,
                 value,
-                callable.is_resumable && self.module.coverage.is_empty(),
+                cfg!(feature = "llvm") && callable.is_resumable && self.module.coverage.is_empty(),
             )?
             .emit(&plan)?;
             if callable.is_resumable {

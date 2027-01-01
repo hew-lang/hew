@@ -212,7 +212,7 @@ impl Display for IoError {
             IoError.Cancelled(code) => format_io_error("Cancelled", code),
             IoError.Unsupported(code) => format_io_error("Unsupported", code),
             IoError.InvalidUtf8(err) => f"InvalidUtf8: {err}",
-            IoError.Message(detail) => detail,
+            IoError.Message(detail) => f"Message: {detail}",
         }
     }
 }

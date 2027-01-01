@@ -923,7 +923,6 @@ mod tests {
             expr_types,
             resolved_expr_types: hew_types::LayeredMap::new(),
             resolved_binding_types: hew_types::LayeredMap::new(),
-            is_type_patterns: HashMap::default(),
             assign_target_kinds: HashMap::default(),
             assign_target_shapes: HashMap::default(),
             errors: vec![],

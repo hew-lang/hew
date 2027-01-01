@@ -17,7 +17,7 @@ facts those checks cannot enforce, and the short path to a working change.
   manual bookkeeping; fix in-scope defects you locate rather than deferring
   them; delete superseded code in the same change.
 - **Validation & parity:** Language-behaviour changes require execution proof.
-  Sandbox parity means successful compilation and matching execution, not
+  Browser parity means successful compilation and matching execution, not
   matching refusals or skips. Report exact revision, scope, and platform tested;
   never call CI green from a subset.
 - **Multi-agent & host safety:** Never run `git checkout --`, `git restore`,
@@ -71,9 +71,9 @@ Runtime and libraries: `hew-runtime` (actor runtime, also built for WASI),
 `hew-std` and `std/` (standard library: `.hew` sources plus Rust FFI),
 `hew-lib` (runtime and std as one native archive, `libhew.a`), `hew-cabi`
 (C ABI), `hew-codec` (serialization formats). Tooling: `hew-pkg`, `hew-lsp`,
-`hew-analysis`, `hew-observe`, `hew-live`, `hew-wasm` and `hew-sandbox-vm`
-(the browser playground), `hew-wasm-host` (runs compiled side modules in
-browsers and Node), `xtask`.
+`hew-analysis`, `hew-observe`, `hew-live`, `hew-wasm` (editor
+analysis in a page), `hew-browser-compiler` (the compiler in a page),
+`hew-wasm-host` (runs compiled side modules in browsers and Node), `xtask`.
 
 Specifications live in `docs/specs/` (the core language is
 `HEW-SPEC-2026.md`, the standard library `HEW-STD-SPEC.md` and the cluster mesh
@@ -119,9 +119,8 @@ now passes is reported for cleanup: delete its row. Do not add a row to make
 a new failure pass.
 
 Regenerate checked-in outputs with their Make targets rather than by hand:
-`make baselines`, `make diagnostics-docs`, `make sandbox-fixtures-record`,
-`make observe-protocol-generate`, `make node-protocol`,
-`make sandbox-bytecode`. Each has a `-check` counterpart that CI runs.
+`make baselines`, `make diagnostics-docs`, `make observe-protocol-generate`,
+`make node-protocol`. Each has a `-check` counterpart that CI runs.
 
 ## Waiting
 
@@ -189,7 +188,7 @@ checks; PRs are squash-merged.
 
 `ci.yml` gates every pull request. The required checks are `Clippy & format`
 and `Build & test (Linux)`, the aggregate of the Linux build, nextest,
-acceptance, documentation-example, corpus and sandbox-parity jobs.
+acceptance, documentation-example, corpus and browser jobs.
 
 A pull request runs the tests of the crates it changes and of every crate that
 depends on them, and the programs that code compiles or runs, and merges on

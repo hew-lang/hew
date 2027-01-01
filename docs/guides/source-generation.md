@@ -63,5 +63,5 @@ then decodes a JSON document using that record. It intentionally supports a
 small schema subset and rejects unsupported shapes.
 
 Generators use compiler admission and runtime path checks, not an OS sandbox.
-Browser and sandbox VM hosts consume supplied generated source files and never
+Browser hosts consume supplied generated source files and never
 run generators themselves.

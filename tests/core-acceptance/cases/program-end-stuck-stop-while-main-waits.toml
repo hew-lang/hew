@@ -4,7 +4,7 @@ intent = "A supervisor stop whose child waits on nothing while main waits for th
 source = "cases/program-end-stuck-stop-while-main-waits.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1]
 
 [case.expected]

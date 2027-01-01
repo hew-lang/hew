@@ -4,7 +4,7 @@ intent = "A #[background] actor sleeping in a handler does not hold the program 
 source = "cases/program-end-background-sleeper.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = ""
 
 [case.expected]

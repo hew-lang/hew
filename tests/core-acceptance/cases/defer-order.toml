@@ -1,0 +1,11 @@
+[[case]]
+id = "defer-order"
+intent = "Deferred work runs at the end of its scope in reverse registration order."
+source = "cases/defer-order.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "first: doing work\nsecond: closing resources\nthird: cleanup done\n"
+exit = 0

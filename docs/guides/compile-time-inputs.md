@@ -129,7 +129,7 @@ package needs, for example `hew = ">=0.6.1"`. The shared frontend checks this
 requirement before parsing source, including manifests supplied to browser
 analysis and compilation.
 
-Browser analysis and sandbox compilation accept an optional
+Browser analysis and compilation accept an optional
 `Map<string, string | Uint8Array>` of package-relative files. They use the
 same frontend and include rules as native compilation. Browser inputs never
 fall back to the host filesystem or a network request.
@@ -137,10 +137,6 @@ fall back to the host filesystem or a network request.
 ```javascript
 const files = new Map([["assets/greeting.txt", "Hello from Hew\n"]]);
 const result = JSON.parse(
-  compileToSandboxBytecode(
-    'fn main() { print(include_str!("assets/greeting.txt")); }',
-    "sandbox-vm-export",
-    files,
-  ),
+  analyze('fn main() { print(include_str!("assets/greeting.txt")); }', files),
 );
 ```

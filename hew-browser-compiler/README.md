@@ -209,22 +209,23 @@ their own module. Other modules still run.
 
 ## Deep recursion
 
-A browser sets the native stack size, often about 1 MB, and a page cannot
-raise it. If the engine runs out of stack before Hew's own check fires,
-`@hew-lang/wasm-host` writes `hew: failure: StackOverflow (215)` to stderr
-and returns exit code 1. The guest stack is already gone, so deferred cleanup
-and supervisor recovery cannot run. The Node runner `hew-wasm-run` gives the
-same module a larger stack.
-[`browser-stack-limited.txt`](https://github.com/hew-lang/hew/blob/main/hew-wasm-host/test/browser-stack-limited.txt)
-lists the 15 acceptance cases that reach the limit.
+A browser sets the worker's stack size. With the current host, a function
+that finds too little room at entry raises `StackOverflow`. Its callers
+unwind normally, and a supervisor can restart a crashed actor. Very deep
+finite calls can still fail before reaching their base case, including
+some programs that make 10,000 calls. The Node runner gives the same
+module a larger stack.
+
+Copy the entire host `src/` directory, including `stack.js`. See the
+[browser comparison](https://github.com/hew-lang/hew/blob/main/docs/browser-compiler-parity.md) for measured
+depths and the distinction between a guest fault and a host stop.
 
 ## One worker for the editor and compiler
 
 Import the default initializer and named editor functions from
 `@hew-lang/browser-compiler` in place of `@hew-lang/wasm`. The editor uses the
 same inputs, UTF-8 byte offsets and JSON results, including optional input
-files for `analyze`, `type_check` and `semantic_tokens`. Pages that use the
-sandbox bytecode VM and its host bridges still need `@hew-lang/wasm`.
+files for `analyze`, `type_check` and `semantic_tokens`.
 
 A worker does not use the page's import map. Without a bundler, copy
 `hew_browser_compiler.js`, `hew_browser_compiler_bg.wasm` and
@@ -276,8 +277,7 @@ self.onmessage = async ({ data: { source, offset } }) => {
 Wait for `{ ready: true }` before enabling Run. The optional `warm_up()`
 compiles an empty `main` to prepare the implicit standard library and the
 code generator. It discards the module without running it. Editor calls
-reuse their own checked library because they check 64-bit sandbox programs
-and the compiler targets 32-bit WASI.
+and compilation share the checked library.
 
 Post `{ source }` to run or `{ source, offset }` for a hover. Decode the
 output chunks with a streaming `TextDecoder`. The runtime module can be
@@ -358,10 +358,10 @@ host's larger worker stack. Only an expected stack trap with matching Node
 output and exit status is accepted.
 
 `make fuzz-parity` runs the same compiler bundle in Node as the `browser`
-engine, alongside native O0 and O2, Wasmtime and the sandbox VM. Set
+engine, alongside native O0 and O2 and Wasmtime. Set
 `FUZZ_PARITY_SEEDS=0..100` to compare 100 generated programs.
 
-For the full [browser parity comparison](../docs/browser-compiler-parity.md),
+For the full [browser parity comparison](https://github.com/hew-lang/hew/blob/main/docs/browser-compiler-parity.md),
 use the same prerequisites, Wasmtime and the standard Hew development setup.
 
 ```sh

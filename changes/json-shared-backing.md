@@ -6,8 +6,3 @@
   it is edited.
 - `json.Value.keys()` counts one slot per key against `max_heap`, not at least
   four.
-
-### Fixed
-
-- In the browser sandbox, adding a JSON, TOML or YAML value to a document no
-  longer counts that value twice against `max_heap` during the edit.

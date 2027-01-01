@@ -1,0 +1,11 @@
+[[case]]
+id = "const-reference"
+intent = "A function reads a module constant."
+source = "cases/const-reference.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "100\n"
+exit = 0

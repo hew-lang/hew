@@ -4,7 +4,7 @@ intent = "Reading a () field of a temporary runs its effects and releases the re
 source = "cases/unit-field-of-temporary.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """se

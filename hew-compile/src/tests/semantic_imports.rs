@@ -875,7 +875,7 @@ fn same_named_actor_replies_use_their_exact_import_owner_in_either_order() {
                     &diagnostic.kind,
                     FrontendDiagnosticKind::Type(error)
                         if error.kind == hew_types::error::TypeErrorKind::InvalidSend
-                            && error.message.contains("E_DUPLEX_NON_SEND")
+                            && error.message.contains("`hew.replynonsend.Reply`")
                 )
             })
             .collect();

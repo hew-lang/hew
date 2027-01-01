@@ -4,7 +4,7 @@ intent = "Wiring gives a singleton and a dynamically started observer the same l
 source = "cases/supervisor-children-wiring.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

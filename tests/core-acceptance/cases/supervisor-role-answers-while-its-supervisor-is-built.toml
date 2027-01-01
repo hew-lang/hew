@@ -4,7 +4,7 @@ intent = "Calls and stopped read the same incarnation of a role while its superv
 source = "cases/supervisor-role-answers-while-its-supervisor-is-built.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = """

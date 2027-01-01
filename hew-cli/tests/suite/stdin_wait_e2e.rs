@@ -509,7 +509,7 @@ fn expecting_a_read_error_traps_instead_of_ending_input() {
         .raw_os_error()
         .expect("EISDIR raw os error");
     assert!(
-        stderr.contains(&format!("standard I/O: OS error({eisdir}): ")),
+        stderr.contains(&format!("standard I/O: Message: OS error({eisdir}): ")),
         "{stderr}"
     );
 }

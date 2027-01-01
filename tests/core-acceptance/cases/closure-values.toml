@@ -1,0 +1,11 @@
+[[case]]
+id = "closure-values"
+intent = "A lambda is built, passed to a function that takes a callable and called there."
+source = "cases/closure-values.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "25\n-42\n81\n"
+exit = 0

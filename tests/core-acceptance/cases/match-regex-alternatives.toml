@@ -4,7 +4,7 @@ intent = "Regex alternatives share the same fields even when the capture order a
 source = "cases/match-regex-alternatives.hew"
 suites = ["acceptance"]
 timeout_seconds = 35
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "a/b\nd/c\n"

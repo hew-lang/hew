@@ -4,7 +4,7 @@ intent = "A generator read again after its fault was handled reports the same fa
 source = "cases/generator-fault-repeats.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

@@ -633,7 +633,8 @@ holds one, even inside a `#[resource]` wrapper, is `E_OPAQUE_MESSAGE_PAYLOAD`
 (§3.9.6). Such a handle may instead be an actor's init field, moved in at
 `spawn` and closed by the actor's drop glue at stop, so one actor can own one
 connection and serve many requests over it. `Rc` and `Weak` are never payloads,
-because an actor's heap is its own, and a task cannot be named as a parameter
+because an actor's heap is its own: a parameter or reply type that holds one is
+`E_NOT_SEND` at the handler's declaration, and a task cannot be named as a parameter
 type at all (§4.1). Across nodes the rule is the wire rule: a remote payload
 must be CBOR-serializable, so handles and callables never cross. A remote
 payload is a scalar, a collection of such values, or a `#[wire]` type with
@@ -847,9 +848,8 @@ ActorSpawn      = "spawn" Path TypeArgs? [ "{" FieldInitList "}" ] ;  (* spawn C
 
 **Type system:**
 
-A lambda actor expression evaluates to an `actor(M) -> R` handle — a PID-like
-handle in the same family as `Pid` ("a pid you ask, `M` in →
-`R` out"), where:
+A lambda actor expression evaluates to an `actor(M) -> R` handle that is called
+like a function and answers like an actor, where:
 
 - `M` is the message type (from the parameter list: a single param's type, a
   tuple of the param types for multiple params, or `()` for no params)
@@ -1324,7 +1324,9 @@ function:
   1 MiB linear-memory stack, where every checked frame occupies at least 16
   bytes so that recursion always reaches the limit. `hew run` lets the engine
   use up to 48 MiB of native stack, so the module's own check fails first.
-- **Sandbox VM.** A call more than 20,000 frames below its task's root fails.
+- **Web page.** The WASI check applies, but the browser's own stack can run out
+  first. The host then stops the program with the same report and exit 1,
+  without running its cleanup.
 
 Code in foreign functions is not checked. Exhausting the stack inside an
 `extern` call remains a hardware fault (§5.7).
@@ -1343,7 +1345,7 @@ callable: functions, methods, trait methods, `receive fn` handlers, closures,
 `fn(T) -> U fails E` and `fn(T) fails E`.
 
 `error` remains an ordinary binding name. Member access, calls, indexing,
-propagation and operators take priority after `return`: `return error.fmt();`
+propagation and operators take priority after `return`: `return error.code();`
 returns that method's result, and `return error + 1;` returns the sum. For an
 ambiguous failure payload, use a named local or a block, such as
 `return error { -1 };` or `return error { .Invalid };`.
@@ -1594,6 +1596,36 @@ equality, hashing, construction, pattern, and tuple-constructor capabilities
 previously associated with the removed `record` keyword. `record` is not a
 keyword or declaration form; source using it is rejected with a migration hint
 to use `type`.
+
+**Unnamed fields (normative).** The fields of a positional product are known by
+position, as a tuple's elements are, and the type is still its own type. On
+`type Span(i64, i64);`, `Span(1, 9)` builds a value, `s.0` reads the first
+field, `s.0 = 4` replaces it through a `var` binding, and the pattern
+`Span(from, to)` takes both apart wherever a pattern stands (§12.12). `:?`
+renders the value as `Span(1, 9)`. A positional product has at least one field.
+
+```hew
+type Span(i64, i64);
+
+fn main() {
+    var span = Span(1, 9);
+    span.0 = 4;
+    let Span(from, to) = span;
+    println(f"{to - from} {span:?}");
+    match span {
+        Span(0, _) => println("from the start"),
+        Span(at, _) => println(f"from {at}"),
+    }
+}
+// Output:
+// 5 Span(4, 9)
+// from 4
+```
+
+Brackets read elements of one type at an index the running program computes, so
+they do not read a tuple element or an unnamed field: `s[0]` is
+`E_NOT_INDEXABLE` with a fix-it to `s.0`, and `s[i]` is the same error, saying
+that the position must be known when the program compiles.
 
 A named field is accessible wherever its record type is visible. Prefix a field
 with `private` to restrict explicit access to the declaring module, including
@@ -2384,7 +2416,7 @@ value may not be dropped. `resource` is an ordinary identifier and never was a
 token.
 
 `is` admits handles only. It answers "are these two names the same actor,
-count, or resource?" — see §12.2. There is no `expr is TypeName` form.
+count or foreign object?" (§12.2). There is no `expr is TypeName` form.
 
 Ordinary data copies preserve both bindings. If a value contains an affine
 owner without a copy contract, it must be transferred instead. Loans inferred
@@ -3036,7 +3068,11 @@ impl PointRenderer for Point {
 
 - `Send` - Type can safely cross actor boundaries (§3.3).
 
-- `Sync` - Type is safe to share across concurrent actors without synchronisation. Derived structurally from field types; the compiler determines this automatically. A type is `Sync` if all its fields are `Sync`. Value types are always `Sync`; mutable containers (`Vec<T>`, `HashMap<K,V>`) are not.
+- `Sync` - Type is safe to share across concurrent actors without synchronisation.
+  The compiler derives it from the type's parts: a record, enum, tuple or
+  collection is `Sync` if its fields and elements are. Copy-on-write keeps the
+  values of a `Vec<T>` or `HashMap<K, V>` independent, so they follow their
+  elements. `Rc<T>`, `Weak<T>` and raw pointers are never `Sync`.
 
 - `Copy` - Type is copied on assignment rather than moved.
   - Only value types (integers, floats, bool, char)
@@ -3977,7 +4013,7 @@ Semantics:
    as an ordinary record's are.
 4. **Normal exits still consume.** On a normal exit, including `return`,
    `break` and `?`, every live linear value must already be consumed:
-   leaving one live is `E_MUST_CONSUME` (`MustConsumeAtScopeExit`). The
+   leaving one live is `E_MUST_CONSUME`. The
    action is never a silent substitute for a consuming call. A
    consuming method, the abandonment action and a resource's `close` each
    consume every linear field of their receiver before they return, by a
@@ -4223,7 +4259,7 @@ impl Conn {
 
 2. **Unit return required.** The inherent-impl `close` body must return
    unit. A `close` declared to return `Result<(), E>` (or any non-unit
-   type) is rejected at HIR with `ResourceCloseMustReturnUnit`. The
+   type) is `E_RESOURCE_CLOSE_MUST_RETURN_UNIT`. The
    implicit drop contract dispatches `close` on every scope-exit path
    including `Trap` and `Cancel`; propagating a value off those edges has
    no defined semantics. Report fallible completion separately before cleanup;
@@ -5246,9 +5282,7 @@ release the handle. Only after both have returned may the caller observe
 resource. A deadline cannot force a foreign function to return.
 
 WASI preview1 uses the synchronous `#[offload]` path for linked functions.
-It checks expiry before entry and cannot interrupt a running call. The
-browser VM runs registered synchronous operations under the same rules
-and refuses the `blocking-on` capability for other endpoints before execution.
+It checks expiry before entry and cannot interrupt a running call.
 
 #### 3.9.2 C-Compatible Struct Layout
 
@@ -7273,8 +7307,7 @@ accepts nothing when it loses.
 **Semantics:**
 
 1. **Exhaustive arm set.** Each arm's source must be one of the five
-   forms above. Anything else is `SelectArmInvalid` at parse or type-
-   check time.
+   forms above. Any other source is `E_SELECT_ARM`.
 2. **First-completion wins.** The first arm whose source completes (or
    whose timer fires) wins. The bound identifier is in scope for that
    arm's `=>` expression.
@@ -8466,7 +8499,7 @@ the incarnation that last failed in the same role, when there was one. An
 actor that ends because a linked actor crashed has a last line that names the
 linked actor, `hew:   while handling the crash of linked actor Peer#1`. Native
 runs add the source location to the failure line when the build carries it,
-and the worker thread to the actor line; the sandbox has neither. Everything
+and the worker thread to the actor line. Everything
 else in these lines is the same on every engine. The actor named is the one
 whose incarnation the fault ends:
 
@@ -8915,18 +8948,17 @@ continues waiting.
 **Timers and ready turns.** Every engine follows two rules. A timer that is
 due fires before the next ready turn runs, so an actor that keeps itself busy
 never starves a sleeper. Where time is virtual, as under the deterministic
-driver and in the sandbox, it moves on to the next timer only when no
+driver, it moves on to the next timer only when no
 foreground turn is ready, so ready `#[background]` turns (§5.9.1) do not hold
 it; apart from that, only the tick for a spent scheduling budget (§9.0)
 advances it. A foreground actor that never
 stops being ready therefore holds a virtual clock: the program ends when the
-step budget is spent, with the held-open report and exit 1, on the driver and
-in the sandbox alike. On a real clock the same program runs its timers and
+step budget is spent, with the held-open report and exit 1. On a real clock the same program runs its timers and
 finishes.
 
 Virtual time moves both clocks. Under the deterministic driver, which `hew
-test` uses unless a test is marked `#[real_time]` (§12.6), and in the
-sandbox, `instant.now()` and `timestamp.now()` advance together, so code that
+test` uses unless a test is marked `#[real_time]` (§12.6),
+`instant.now()` and `timestamp.now()` advance together, so code that
 schedules by the calendar, such as a cron-style job, runs under a virtual
 clock exactly as code that schedules by `instant` does.
 
@@ -8939,7 +8971,7 @@ test` never requests it.
 
 **Report format.** Every report goes to stderr. Each line, a continuation line
 included, begins `hew: `, and a continuation line adds two further spaces after
-the prefix. Native and sandbox execution print the same lines. A count reads
+the prefix. Native and WebAssembly execution print the same lines. A count reads
 `1 actor` or `N actors`, `0 actors` included.
 
 A duration that was requested prints as the Hew literal that spells it, in the
@@ -8949,7 +8981,7 @@ unit it reaches, rounded down (`42s`, `58m`).
 
 The **held-open report** says what keeps a program running. It is printed for
 SIGQUIT, SIGINFO and Ctrl-Break, for a `hew test` or `hew run --timeout` that
-runs out of time, and when the sandbox or the deterministic driver spends its
+runs out of time, and when the deterministic driver spends its
 step budget, which then ends the program with status 1:
 
 ```text
@@ -9346,8 +9378,8 @@ the cancelled turn and exits 1. `exit(0)` leaves now and runs nothing.
 
 This section is the one statement of how an actor ends, what its supervised
 role answers while it ends, and what each observer sees. §5.3, §5.6, §5.7.1
-and §5.9 refer to it. Native threads, the deterministic driver, WASI and the
-sandbox follow it alike.
+and §5.9 refer to it. Native threads, the deterministic driver and WASI
+follow it alike.
 
 #### 5.10.1 States of an incarnation
 
@@ -10064,26 +10096,25 @@ the following named intermediate representations:
 source → lexer → parser → type checker → typed HIR
                                          ↓
                                     ownership SIR
+                                         ↓
+                                    physical MIR
                                      ↙         ↘
-                          sandbox backend    physical MIR
-                                                 ↓
-                                                LLVM
-                                                 ↓
-                                         object + runtime
-                                                 ↓
-                                            executable
+                                  LLVM     browser code generator
+                                    ↓           ↓
+                          object + runtime   WASM module + runtime module
+                                    ↓           ↓
+                               executable    web page
 ```
 
-The sandbox consumes the same verified semantics before native layout. This
-is the shared compiler architecture, not a statement that sandbox execution
-parity is complete.
+Both code generators consume the same verified physical MIR and link against
+the same runtime.
 
 **What each stage guarantees:**
 
 - **AST.** Concrete syntactic structure. No name resolution; no type
   information. Comments and whitespace stripped.
 - **Typed HIR.** Every name binding has a stable identifier; every
-  use site resolves to a binding or to a `NameNotFound` diagnostic.
+  use site resolves to a binding or is reported as undefined.
   Capabilities (Send, Copy) attach here. Module structure is
   fully resolved.
 - **Ownership SIR.** Semantic SSA: typed values, effects, and the CFG.
@@ -10102,7 +10133,7 @@ parity is complete.
   - Actor-send escape (a value captured into an outgoing message that
     aliases live state in the sending actor).
   `#[linear]` must-consume obligations are discharged here; unconsumed
-  `#[linear]` values surface as `MustConsumeAtScopeExit`. No later stage
+  `#[linear]` values are `E_MUST_CONSUME`. No later stage
   re-derives an ownership decision; each one consumes SIR's facts.
 - **Checked physical MIR.** The function body is a control-flow graph of
   basic blocks, concrete storage, call carriers and transfer operations.
@@ -10124,17 +10155,14 @@ stages.
 
 The authoritative WASM capability matrix lives in
 [`docs/wasm-capability-matrix.md`](../wasm-capability-matrix.md). The
-specification tracks three target tiers:
+specification tracks two target tiers:
 
 - **Tier 1** (`wasm32-unknown-unknown` via `wasm-bindgen`, crate `hew-wasm`):
-  editor analysis and verified SIR package compilation. The same shared
-  frontend checks source for native and sandbox execution.
-- **sandbox-vm** (`hew-sandbox-vm` TypeScript worker): admits and executes
-  verified SIR packages using deterministic scheduling and virtual time.
-  Its loader reports native-only capabilities and missing implementations
-  before executing the package.
+  editor analysis. The same shared frontend checks source for native and
+  WebAssembly execution.
 - **Tier 2** (`wasm32-wasip1`): WASI execution runtime with a
   single-threaded cooperative actor scheduler. Actor failures use §5.7.
+  Programs that a web page compiles use this tier.
 
 The Tier 2 checker admits supported operations and rejects those requiring
 native services. An admitted operation may require a host grant. For
@@ -10259,7 +10287,7 @@ and timer operations use this mechanism without a public yield keyword.
 Compute-only loops and recursive calls share a 4000-poll scheduling budget
 (§4.5). A spent budget yields only when another continuation or actor is runnable.
 This physical scheduling does not change a function's written suspension effect.
-The deterministic native driver and sandbox advance virtual time by one tick
+The deterministic driver advances virtual time by one tick
 per spent budget, allowing deadlines to interrupt compute-only work.
 On x86_64 and aarch64 Linux, macOS and FreeBSD, each turn runs on a pooled
 stack of its own. A turn that waits in an ordinary function, at a sleep, an
@@ -10842,8 +10870,8 @@ not make them recommended alternatives.
 | ------------------------- | ------------- | ----------------------- |
 | `i8`, `i16`, `i32`, `i64` | 1/2/4/8 bytes | Signed integers (fixed-width) |
 | `u8`, `u16`, `u32`, `u64` | 1/2/4/8 bytes | Unsigned integers (fixed-width) |
-| `isize`                   | 4/8 bytes     | Pointer-width signed integer: 64-bit on 64-bit native targets and in the sandbox, 32-bit on `wasm32-wasi`. Distinct from any fixed-width integer type. |
-| `usize`                   | 4/8 bytes     | Pointer-width unsigned integer: 64-bit on 64-bit native targets and in the sandbox, 32-bit on `wasm32-wasi`. Distinct from any fixed-width integer type. |
+| `isize`                   | 4/8 bytes     | Pointer-width signed integer: 64-bit on 64-bit native targets, 32-bit on `wasm32-wasi`. Distinct from any fixed-width integer type. |
+| `usize`                   | 4/8 bytes     | Pointer-width unsigned integer: 64-bit on 64-bit native targets, 32-bit on `wasm32-wasi`. Distinct from any fixed-width integer type. |
 | `f32`, `f64`              | 4/8 bytes     | IEEE 754 floating point |
 | `bool`                    | 1 byte        | Boolean (true/false)    |
 | `char`                    | 4 bytes       | Unicode scalar value    |
@@ -11087,7 +11115,7 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 8. Bitwise XOR: `^`
 9. Bitwise OR: `|`
 10. Relational: `<`, `<=`, `>`, `>=`
-11. Equality: `==`, `!=`, `is` (`is` is **handle identity only** — it admits the pid, counted, opaque, and resource handle categories of §3.4.3 and answers whether two names denote the same actor, count, or resource. Every value-category and callable-category operand is rejected with `E_IS_VALUE_TYPE`, including scalars, `string`, `bytes`, tuples, records, enums, `Vec`, `HashMap`, and `HashSet`: these are copy-on-write values with no identity to compare, so `==` is their comparison. Two `HashMap`s are equal when they have the same length and every key of one is present in the other with an equal value, which needs `V: Eq`; two `HashSet`s are equal when they have the same length and every element of one is in the other. Iteration and insertion order never matter. A fixed array has no `==`; compare its elements. On an actor reference `==` and `!=` compare that same handle identity, so `a == b` agrees with `a is b`, and a record, option, tuple or result that carries actor references compares them by identity; an actor's state is never compared. There is no `expr is TypeName` form; regex matching is via `Pattern.is_match`)
+11. Equality: `==`, `!=`, `is` (`is` is **handle identity only** — it admits the actor references, counted handles and `#[opaque]` handles of §3.4.3 and answers whether two names denote the same actor, count or foreign object. A pipe half or `#[resource]` has one owner, so no second name exists to compare. Every value-category and callable-category operand is rejected with `E_IS_VALUE_TYPE`, including scalars, `string`, `bytes`, tuples, records, enums, `Vec`, `HashMap`, and `HashSet`: these are copy-on-write values with no identity to compare, so `==` is their comparison. Two `HashMap`s are equal when they have the same length and every key of one is present in the other with an equal value, which needs `V: Eq`; two `HashSet`s are equal when they have the same length and every element of one is in the other. Iteration and insertion order never matter. A fixed array has no `==`; compare its elements. On an actor reference `==` and `!=` compare that same handle identity, so `a == b` agrees with `a is b`, and a record, option, tuple or result that carries actor references compares them by identity; an actor's state is never compared. There is no `expr is TypeName` form; regex matching is via `Pattern.is_match`)
 12. Logical AND: `&&`
 13. Logical OR: `||`
 14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§12.1, Numeric conversions); a `char`, float, generic type parameter or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. `.into_iter()` gives that sequence as an `Iterator`, for a function that takes one. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
@@ -11120,8 +11148,11 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 > `E_BLOCK_STATEMENT_OPERAND` and that fix-it. A block-like statement that is
 > not the block's tail and has no `;` must have type `()`; a value it would
 > drop is `E_BLOCK_STATEMENT_VALUE`, fixed by parenthesizing or by
-> `let _ = …`. The same forms in operand position (`let n = { s }.len();`) are
-> ordinary expressions.
+> `let _ = …`. An `if`, `if let` or `match` reports each branch whose value it
+> would drop, and a `;` after that value discards it. A `;` after the closing
+> `}` of the `if` or `match` itself discards no branch's value; it only keeps
+> the form from being the value of the enclosing block. The same forms in
+> operand position (`let n = { s }.len();`) are ordinary expressions.
 
 ### 12.3 Duration Literals
 
@@ -11191,6 +11222,7 @@ up to whole milliseconds, keeping positive sub-millisecond deadlines positive
 at millisecond-grained APIs. `duration` implements `Display`: it prints
 exactly, in its largest unit, as `999ns`, `1.5us`, `10ms`, `1.156299313s`,
 `1m30s` or `1h2m5.5s`, with a leading `-` when negative and `0s` for zero.
+From a minute up it prints every smaller part, so one hour is `1h0m0s`.
 
 **`instant`:** a monotonic timestamp in nanoseconds read with
 `instant.now()` (no import required). `instant + duration` and
@@ -11392,10 +11424,11 @@ loop-as-expression model the language does not have. Loop-as-expression
 (`let x = loop { break 42; }`) is not supported and has no reserved spelling.
 
 This is orthogonal to where `break`, `continue`, and `return` may be *written*.
-All three are `!`-typed (`Ty::Never`) and may appear wherever an expression is
+All three have the type `Never` and may appear wherever an expression is
 expected — a match-arm body, an `else` block's tail, an operand of `&&`/`||` —
-not only as the last statement of a block. A diverging arm's `!` type unifies
-with any other arm's type, so `match d { 0 => break, _ => d }` type-checks
+not only as the last statement of a block. A call of a function declared
+`-> Never` diverges the same way, and the body of such a function must not
+reach its end. A diverging arm's type unifies with any other arm's type, so `match d { 0 => break, _ => d }` type-checks
 exactly like `match d { 0 => { break; } _ => d }`; the two spellings parse to
 the identical tree. This does not make loops value-producing — `break`'s
 `Never` type describes control flow leaving the match, not a value the loop
@@ -11762,7 +11795,9 @@ Other pattern tokens match literally. `$(...),*`, `$(...),+` and `$(...)?`
 express non-nested repetition. The optional form has no separator. An expression
 capture may be followed only by `,`, `;` or a closing delimiter; a type capture
 additionally permits `=`; a pattern capture permits `=>`, `,`, `|`, `if` or a
-closing delimiter. These follow sets are checked at definition. A template
+closing delimiter. What follows a capture at the end of a repetition is the
+separator, the start of the next round and whatever stands after the repetition,
+and each must be permitted. These follow sets are checked at definition. A template
 repetition must reference repeated captures from one pattern repetition group.
 
 Captured identifiers retain their caller context. Template identifiers carry an
@@ -11850,8 +11885,8 @@ Output files must be `.hew` source, parse successfully and start with
 `// @generated by hew generate (<step>) from <inputs>; do not edit`. The driver
 formats them before publication. The formatter preserves marked files. The LSP
 analyses them normally and reports their provenance and stale stamps; it runs
-generation only for an explicit editor command. Browser and VM compilation
-accept supplied generated source without executing generators.
+generation only for an explicit editor command. Browser compilation
+accepts supplied generated source without executing generators.
 
 ### 12.11 Evaluation order
 
@@ -12041,6 +12076,11 @@ A written payload follows the variant's declaration:
 - Braces on a tuple or unit variant, and parentheses on a struct variant, are
   errors.
 
+A type with unnamed fields is matched the way a tuple variant is, with its own
+name in front: `Span(from, _)` lists one subpattern for each field of
+`type Span(i64, i64);` (§3.1). Braces on such a type, parentheses on a type with
+named fields, and any other number of subpatterns are errors.
+
 A record pattern `Type { field: p, ... }` names a record type, the
 scrutinee's own. It names every field or ends with `..`: on
 `type Point { x: i64; y: i64; }`, `Point { x }` is an error and
@@ -12106,6 +12146,8 @@ A row is removed when the toolchain enforces its rule.
 
 | Rule | Section | Current behaviour |
 | --- | --- | --- |
+| `is` compares counted handles (`Rc`, `Weak`, `actor(M) -> R`) and `#[opaque]` handles by identity | §3.4.3, §12.2 | `is` compares actor references. On any other handle it is `E_IS_VALUE_TYPE`. |
+| A linear value must be consumed on every normal exit | §3.7.8 | In a program with a `main`, a function that nothing calls is not checked for it. A package without a `main` is checked throughout. |
 | Packages on different editions depend on each other | [Editions and release alignment](#editions-and-release-alignment) | Only edition 2026 exists, so no build mixes editions yet. |
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"

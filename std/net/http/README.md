@@ -102,6 +102,6 @@ and release them through consuming `close()` or scope cleanup.
 These codecs buffer HTTP/1.1 bodies and use a connection per request. They do
 not provide HTTPS or connection pooling. The `std.net.http.client` module uses a
 blocking native engine. Codec declarations and examples are not evidence that
-all native or sandbox networking paths have passed acceptance.
+all native networking paths have passed acceptance.
 
 See the [standard library overview](../../README.md) for all modules.

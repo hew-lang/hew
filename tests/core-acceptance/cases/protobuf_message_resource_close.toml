@@ -4,7 +4,7 @@ intent = "An empty Protocol Buffers message can be closed explicitly."
 source = "../vertical-slice/accept/protobuf_message_resource_close.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [4]
 
 [case.expected]

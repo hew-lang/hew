@@ -1022,6 +1022,7 @@ mod tests {
     use super::*;
     use crate::profiler::actor_registry::ActorSnapshot;
     use serde_json::json;
+    use std::io::{Read, Write};
 
     fn make_snapshot(actor_type: &str, state: &'static str) -> ActorSnapshot {
         ActorSnapshot {
@@ -1398,102 +1399,110 @@ mod tests {
         );
     }
 
-    #[test]
-    fn slowloris_timeout_and_connection_cap_are_enforced() {
-        use std::io::{Read, Write};
-        use std::net::TcpStream;
+    /// A profiler server on a free loopback port, stopped by `stop`.
+    struct TestServer {
+        addr: std::net::SocketAddr,
+        shutdown: oneshot::Sender<()>,
+        thread: std::thread::JoinHandle<()>,
+    }
 
-        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
-        let addr = std_listener.local_addr().expect("local addr");
-        std_listener.set_nonblocking(true).expect("nonblocking");
-
-        let ctx = Arc::new(ProfilerContext {
-            ring: Arc::new(Mutex::new(MetricsRing::new())),
-        });
-        let (shutdown_tx, shutdown_rx) = oneshot::channel();
-        let rt = build_runtime().expect("tokio runtime");
-        let limits = ServerLimits {
-            max_connections: 2,
-            header_read_timeout: Duration::from_millis(80),
-        };
-
-        let server_thread = std::thread::spawn(move || {
-            rt.block_on(async move {
-                let listener = TcpListener::from_std(std_listener).expect("tokio listener");
-                serve_loop_with_limits(Listener::Tcp(listener), ctx, shutdown_rx, limits).await;
+    impl TestServer {
+        fn start(limits: ServerLimits) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+            let addr = listener.local_addr().expect("local addr");
+            listener.set_nonblocking(true).expect("nonblocking");
+            let ctx = Arc::new(ProfilerContext {
+                ring: Arc::new(Mutex::new(MetricsRing::new())),
             });
-        });
-
-        // Hold both connection slots with incomplete HTTP headers (Slowloris).
-        let mut slow_one = TcpStream::connect(addr).expect("connect slow 1");
-        slow_one
-            .write_all(b"GET /api/metrics HTTP/1.1\r\nHost: 127.0.0.1\r\n")
-            .expect("write partial headers 1");
-        let mut slow_two = TcpStream::connect(addr).expect("connect slow 2");
-        slow_two
-            .write_all(b"GET /api/metrics HTTP/1.1\r\nHost: 127.0.0.1\r\n")
-            .expect("write partial headers 2");
-
-        // Give the accept loop a moment to admit the two connections and exhaust
-        // the 2-slot semaphore, then verify the 3rd connection is dropped or
-        // fails while the 2 Slowloris sockets are open, and succeeds once they
-        // time out.
-        std::thread::sleep(Duration::from_millis(20));
-        if let Ok(mut extra) = TcpStream::connect(addr) {
-            let _ = extra.set_read_timeout(Some(Duration::from_millis(200)));
-            let _ = extra.write_all(
-                b"GET /api/metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-            );
-            let mut buf = Vec::new();
-            let read_res = extra.read_to_end(&mut buf);
-            assert!(
-                read_res.is_err() || buf.is_empty(),
-                "3rd connection must not be served while cap=2 is saturated, got {buf:?}"
-            );
+            let (shutdown, stopped) = oneshot::channel();
+            let runtime = build_runtime().expect("tokio runtime");
+            let thread = std::thread::spawn(move || {
+                runtime.block_on(async move {
+                    let listener = TcpListener::from_std(listener).expect("tokio listener");
+                    serve_loop_with_limits(Listener::Tcp(listener), ctx, stopped, limits).await;
+                });
+            });
+            Self {
+                addr,
+                shutdown,
+                thread,
+            }
         }
 
-        // Wait past the 80ms header_read_timeout: both Slowloris sockets must be
-        // closed by the server and their permits released.
-        slow_one
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .expect("timeout");
-        let mut slow_buf = Vec::new();
-        let _ = slow_one.read_to_end(&mut slow_buf);
-        assert!(
-            slow_buf.is_empty(),
-            "timed-out Slowloris connection must not get a 200 response"
-        );
-        drop(slow_two);
+        /// Open a connection that never finishes its request headers.
+        fn stall(&self) -> std::net::TcpStream {
+            let mut stream = std::net::TcpStream::connect(self.addr).expect("connect");
+            stream
+                .write_all(b"GET /api/actors HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+                .expect("write partial headers");
+            stream
+        }
 
-        // Now a normal request succeeds, and a non-loopback Host gets 403.
-        let mut valid_conn = TcpStream::connect(addr).expect("connect after timeout");
-        write!(
-            valid_conn,
-            "GET /api/actors HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-        )
-        .expect("write valid request");
-        let mut valid_resp = String::new();
-        valid_conn
-            .read_to_string(&mut valid_resp)
-            .expect("read valid response");
-        assert!(valid_resp.starts_with("HTTP/1.1 200 OK"), "{valid_resp}");
+        /// The response to a complete request, empty when the server drops it.
+        fn request(&self, host: &str) -> String {
+            let mut stream = std::net::TcpStream::connect(self.addr).expect("connect");
+            let mut response = String::new();
+            // A dropped connection can fail either call.
+            let _ = write!(
+                stream,
+                "GET /api/actors HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.read_to_string(&mut response);
+            response
+        }
 
-        let mut rebind_conn = TcpStream::connect(addr).expect("connect rebind");
-        write!(
-            rebind_conn,
-            "GET /api/actors HTTP/1.1\r\nHost: evil.example:6060\r\nConnection: close\r\n\r\n"
-        )
-        .expect("write rebind request");
-        let mut rebind_resp = String::new();
-        rebind_conn
-            .read_to_string(&mut rebind_resp)
-            .expect("read rebind response");
-        assert!(
-            rebind_resp.starts_with("HTTP/1.1 403 Forbidden"),
-            "{rebind_resp}"
-        );
+        /// Repeat a request until a connection slot is free for it. The server
+        /// frees a slot just after its client sees the connection end.
+        fn request_when_free(&self, host: &str) -> String {
+            loop {
+                let response = self.request(host);
+                if !response.is_empty() {
+                    return response;
+                }
+                std::thread::yield_now();
+            }
+        }
 
-        let _ = shutdown_tx.send(());
-        server_thread.join().expect("server thread exits cleanly");
+        fn stop(self) {
+            let _ = self.shutdown.send(());
+            self.thread.join().expect("server thread exits cleanly");
+        }
+    }
+
+    /// The server accepts connections in order, so both stalled ones hold
+    /// their slots before it sees the third.
+    #[test]
+    fn a_connection_past_the_cap_is_dropped() {
+        let server = TestServer::start(ServerLimits {
+            max_connections: 2,
+            header_read_timeout: Duration::from_hours(1),
+        });
+        let first = server.stall();
+        let second = server.stall();
+        assert_eq!(server.request("127.0.0.1"), "");
+
+        drop(first);
+        let response = server.request_when_free("127.0.0.1");
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        let rebound = server.request_when_free("evil.example:6060");
+        assert!(rebound.starts_with("HTTP/1.1 403 Forbidden"), "{rebound}");
+        drop(second);
+        server.stop();
+    }
+
+    #[test]
+    fn unfinished_headers_time_out_and_free_their_slot() {
+        let server = TestServer::start(ServerLimits {
+            max_connections: 1,
+            header_read_timeout: Duration::from_millis(20),
+        });
+        let mut stalled = server.stall();
+        let mut before_timeout = Vec::new();
+        let _ = stalled.read_to_end(&mut before_timeout);
+        assert!(before_timeout.is_empty(), "{before_timeout:?}");
+
+        let response = server.request_when_free("127.0.0.1");
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        server.stop();
     }
 }

@@ -352,7 +352,7 @@ pub unsafe extern "C" fn hew_checked_scope_new(
         actor_turn: crate::owned_value_budget::transfer::current_binding().actor_turn,
         rc_owner: crate::rc::current_allocations(),
         value_owner: crate::owned_value_budget::current_owner(),
-        turn_scopes: crate::actor_native::open_turn_scope(),
+        counted: crate::actor_native::ScopeCount::open(),
         cancelled: AtomicBool::new(false),
     }))
 }
@@ -1489,9 +1489,7 @@ pub unsafe extern "C" fn hew_checked_scope_close(scope: *mut HewTaskScope) {
             task = (*task).next;
         }
         free_scope_tasks(children);
-        if let Some(open) = scope.turn_scopes.as_ref() {
-            open.fetch_sub(1, Ordering::Relaxed);
-        }
+        scope.counted.close();
     }
 }
 

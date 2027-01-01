@@ -410,6 +410,7 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor, base: Option<&TurnBa
         actor_message_type: message_type,
         actor_link_target: link_target,
         task_wait: std::ptr::null(),
+        generator_scopes: std::ptr::null(),
         deferred_actor_stream: crate::execution_context::DeferredActorStream::default(),
     };
     let prev_context = resume_context.prev_context;
@@ -912,6 +913,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor, base: Option<&TurnBase
                     actor_message_type: msg_type,
                     actor_link_target: link_target,
                     task_wait: std::ptr::null(),
+                    generator_scopes: std::ptr::null(),
                     deferred_actor_stream: crate::execution_context::DeferredActorStream::default(),
                 };
                 let prev_context = execution_context.prev_context;

@@ -1,7 +1,7 @@
 use super::*;
 use crate::callable::{hew_callable_drop, hew_callable_env_alloc, HewCallableDescriptor};
 use hew_cabi::value::HewTypeOwnershipKind;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 #[derive(Default)]
 struct Counts {

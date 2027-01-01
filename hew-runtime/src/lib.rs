@@ -568,8 +568,6 @@ pub mod host_value;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod live_session;
 pub mod mailbox;
-/// Mailbox envelope payload classification and cross-node send guards.
-pub mod mailbox_envelope;
 /// Target-independent in-process mailbox message-header bit logic.
 pub mod mailbox_header;
 mod mpsc;
@@ -713,7 +711,6 @@ pub mod process;
 pub mod reactor;
 #[cfg(not(target_arch = "wasm32"))]
 mod reactor_wait;
-pub mod registry;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod routing;
 /// Session-scoped reset-hook registry.  Unconditionally compiled — both the

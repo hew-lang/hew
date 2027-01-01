@@ -1269,8 +1269,6 @@ pub extern "C" fn hew_runtime_cleanup() {
 
     crate::lifetime::local_handles::assert_current_supervisors_empty();
 
-    crate::registry::hew_registry_clear();
-
     // Cleanup itself can print, including from a live session's last close.
     // An embedding host may exit immediately after releasing the runtime.
     // Once all producers have stopped, wait for the independent output thread.
@@ -1759,7 +1757,7 @@ const WORKER_STACK_BYTES: usize = crate::stack_limit::HEW_STACK_BYTES;
 ///
 /// `rt` is the [`RuntimeInner`] that owns this worker. The worker `enter()`s it
 /// for the loop's entire lifetime so every in-dispatch `rt_current()` read
-/// (the live-actor registry, name registry, shutdown phase, timers, node slot)
+/// (the live-actor registry, shutdown phase, timers, node slot)
 /// resolves through the per-thread [`crate::runtime::CURRENT_RUNTIME`] slot
 /// rather than the default-slot fallback. In single-runtime the entered runtime
 /// equals the default, so behaviour is preserved; the value is the TLS path

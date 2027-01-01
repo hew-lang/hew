@@ -1,8 +1,7 @@
 //! Runtime instance state: the owned home for process-wide authorities.
 //!
-//! Runtime authorities (the scheduler, the live-actor table, the name registry,
-//! shutdown phase, timers, the reactor, the node slot, …) need a single owned
-//! teardown root. That keeps teardown order explicit and makes multi-runtime
+//! Runtime authorities (the scheduler, the live-actor table, shutdown phase,
+//! timers, the reactor, the node slot, …) need a single owned teardown root. That keeps teardown order explicit and makes multi-runtime
 //! support possible without shared-global test serialization.
 //!
 //! [`RuntimeInner`] gathers those authorities into one owned struct. A single
@@ -26,7 +25,6 @@ use crate::hew_node::NodeSlot;
 use crate::lifetime::live_actors::LiveActors;
 use crate::lifetime::local_handles::LocalHandles;
 use crate::lifetime::poison_safe::PoisonSafe;
-use crate::registry::ShardedRegistry;
 use crate::scheduler::Scheduler;
 use crate::supervisor::roots::SupervisorPtr;
 
@@ -50,10 +48,6 @@ pub(crate) struct RuntimeInner {
     /// Routes contain IDs only; raw allocation liveness remains owned by
     /// `live_actors` and the supervisor controls.
     pub(crate) local_handles: LocalHandles,
-    /// Name registry mapping actor names to pointers (256 `RwLock` shards). Was
-    /// the `REGISTRY` global. Swept by `hew_registry_clear` during cleanup while
-    /// the runtime is still installed, then dropped with the runtime.
-    pub(crate) registry: ShardedRegistry,
     /// Published program-end phase (running/requested/stopping/done).
     /// `PHASE_RUNNING == 0`, so a freshly-constructed runtime starts running.
     pub(crate) shutdown_phase: AtomicI32,
@@ -118,7 +112,6 @@ impl RuntimeInner {
             scheduler,
             live_actors: LiveActors::new(),
             local_handles: LocalHandles::new(),
-            registry: ShardedRegistry::new(),
             shutdown_phase: AtomicI32::new(crate::shutdown::PHASE_RUNNING),
             shutdown_ingress: crate::shutdown::ExternalIngress::default(),
             supervisor_roots: PoisonSafe::new(Vec::new()),

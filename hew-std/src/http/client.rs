@@ -2616,7 +2616,7 @@ mod tests {
         };
 
         for _ in 0..20 {
-            assert_eq!(ask("GET"), Ok("ok".to_owned()));
+            assert_eq!(ask("GET"), Ok(b"ok".to_vec()));
         }
         let lost = (0..20)
             .filter(|_| match ask("POST") {

@@ -1,16 +1,50 @@
 // A stop of a nested supervisor waits while its group is still being
 // restarted. A child that crashes below it meanwhile gets no restart of its own
 // (HEW-SPEC-2026 §5.3).
+//
+// The gate holds the group's restart open at its last child until the later
+// crash is settled, and the worker's crash hook until `main` has shown the
+// result of its call.
 import std.failure.{CrashAction, CrashInfo};
+
+actor Gate {
+    var slow_starts: i64;
+    var shown: bool;
+    var answered: bool;
+    var open: bool;
+    receive fn slow_start() -> i64 {
+        slow_starts += 1;
+        slow_starts
+    }
+    receive fn restarting() -> bool {
+        slow_starts == 2
+    }
+    receive fn show() {
+        shown = true;
+    }
+    receive fn is_shown() -> bool {
+        shown
+    }
+    receive fn answer() {
+        answered = true;
+    }
+    receive fn is_answered() -> bool {
+        answered
+    }
+    receive fn let_through() {
+        open = true;
+    }
+    receive fn is_open() -> bool {
+        open
+    }
+}
 
 actor Job {
     let name: string;
-    let delay: duration;
-    let escalates: bool;
-    init(called: string, after: duration, gives_up_above: bool) {
+    let gate: Gate;
+    init(called: string, held_by: Gate) {
         name = called;
-        delay = after;
-        escalates = gives_up_above;
+        gate = held_by;
         println(f"{called} starts");
     }
     receive fn fail() {
@@ -18,43 +52,61 @@ actor Job {
     }
     #[on(crash)]
     fn crashed(info: CrashInfo) -> CrashAction {
-        sleep(delay);
+        if name == "worker" {
+            while !gate.is_shown().expect("the gate runs") {
+                sleep(1ms);
+            }
+        }
         println(f"{name} answers");
-        if escalates { .Escalate } else { .Restart }
+        if name == "worker" {
+            let _ = gate.answer();
+        }
+        .Restart
     }
 }
 
 actor Slow {
-    init() {
-        sleep(500ms);
+    init(gate: Gate) {
+        if gate.slow_start().expect("the gate runs") == 2 {
+            while !gate.is_open().expect("the gate runs") {
+                sleep(1ms);
+            }
+        }
         println("slow starts");
     }
 }
 
-supervisor Inner {
+supervisor Inner(gate: Gate) {
     strategy: one_for_one;
     intensity: 5 within 60s;
-    child worker: Job { called: "worker", after: 10ms, gives_up_above: false };
+    child worker: Job { called: "worker", held_by: gate };
 }
 
-supervisor App {
+supervisor App(gate: Gate) {
     strategy: one_for_all;
     intensity: 5 within 60s;
-    child first: Job { called: "first", after: 10ms, gives_up_above: false };
-    child inner: Inner restart: transient;
-    child slow: Slow;
+    child first: Job { called: "first", held_by: gate };
+    child inner: Inner { gate: gate } restart: transient;
+    child slow: Slow { gate: gate };
 }
 
 fn main() {
-    let app = spawn App;
+    let gate = spawn Gate { slow_starts: 0, shown: false, answered: false, open: false };
+    let app = spawn App { gate: gate };
     let _ = app.first.fail();
-    sleep(200ms);
-    stop(app.inner);
-    for _ in 0..2 {
-        println(f"{app.inner.worker.fail():?}");
-        sleep(50ms);
+    while !gate.restarting().expect("the gate runs") {
+        sleep(1ms);
     }
+    stop(app.inner);
+    println(f"{app.inner.worker.fail():?}");
+    let _ = gate.show();
+    while !gate.is_answered().expect("the gate runs") {
+        sleep(1ms);
+    }
+    println(f"{app.inner.worker.fail():?}");
+    let _ = gate.let_through();
     println(f"{stopped(app.inner):?}");
     stop(app);
     println(f"{stopped(app):?}");
+    stop(gate);
 }

@@ -66,6 +66,10 @@
   no longer ends the run with an internal error while a caller waits for it.
 - A generator can be read again after a deadline ended a read while the generator
   was in a `close`. The program could abort without a message.
+- A `GET` or `HEAD` request of `std.net.http.client` that meets a kept
+  connection which its server is closing goes out again on a new connection.
+  It used to fail now and then with `Protocol: error sending request`, for
+  example when the server had just stopped.
 
 ### Changed
 

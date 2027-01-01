@@ -265,3 +265,153 @@ pub unsafe extern "C" fn hew_stream_from_generator(
     }
     super::into_boxed_stream_ptr(backing)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::native;
+    use super::*;
+    use crate::callable::{hew_callable_drop, hew_callable_env_alloc, HewCallableDescriptor};
+    use hew_cabi::callable::HewCallableValue;
+    use hew_cabi::value::HewTypeOwnershipKind;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C-unwind" fn drop_item(_slot: *mut c_void) {
+        DROPPED.fetch_add(1, Ordering::SeqCst);
+    }
+
+    const PLAIN: HewValueLayout = HewValueLayout {
+        code_owner: ptr::null(),
+        managed: ptr::null(),
+        release_start: None,
+        size: size_of::<i64>(),
+        align: align_of::<i64>(),
+        ownership_kind: HewTypeOwnershipKind::Plain,
+        release_flags: 0,
+        clone_fn: None,
+        drop_fn: None,
+    };
+    const ITEM: HewValueLayout = HewValueLayout {
+        ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        drop_fn: Some(drop_item),
+        ..PLAIN
+    };
+    const BODY: HewCallableDescriptor = HewCallableDescriptor {
+        environment: &PLAIN,
+        invoke_borrow: None,
+        invoke_once: Some(yield_once),
+        invoke_borrow_sync: None,
+        invoke_once_sync: None,
+        specializations: ptr::null(),
+    };
+
+    /// A suspended body: a continuation's two entry points, then its state.
+    #[repr(C)]
+    struct Frame {
+        resume: Option<unsafe extern "C-unwind" fn(*mut c_void)>,
+        destroy: Option<unsafe extern "C-unwind" fn(*mut c_void)>,
+        state: *mut HewCoroState,
+        output: *mut i64,
+    }
+
+    unsafe extern "C" fn yield_once(
+        environment: *mut c_void,
+        _arguments: *const *mut c_void,
+        output: *mut c_void,
+        _fault: *mut *mut c_void,
+        state: *mut c_void,
+    ) -> *mut c_void {
+        let mut callable = HewCallableValue {
+            environment,
+            descriptor: &BODY,
+        };
+        // SAFETY: the generator hands this body its environment, output and state.
+        unsafe {
+            hew_callable_drop(&raw mut callable);
+            output.cast::<i64>().write(1);
+            coro_state::hew_coro_state_publish(state.cast(), CoroStatus::Yielded as i32);
+        }
+        Box::into_raw(Box::new(Frame {
+            resume: Some(finish),
+            destroy: Some(free_frame),
+            state: state.cast(),
+            output: output.cast(),
+        }))
+        .cast()
+    }
+
+    unsafe extern "C-unwind" fn finish(frame: *mut c_void) {
+        // SAFETY: the generator resumes its one suspended frame.
+        unsafe {
+            let frame = &mut *frame.cast::<Frame>();
+            frame.output.write(0);
+            coro_state::hew_coro_state_finish(frame.state, 0);
+            frame.resume = None;
+        }
+    }
+
+    unsafe extern "C-unwind" fn free_frame(frame: *mut c_void) {
+        // SAFETY: `yield_once` allocated this frame, which has ended.
+        drop(unsafe { Box::from_raw(frame.cast::<Frame>()) });
+    }
+
+    /// A deadline can end a read after the body has published its item and
+    /// before the reader takes it.
+    #[test]
+    fn a_read_cancelled_after_its_item_drops_it_and_ends_the_generator() {
+        let (_readiness, waker) = crate::wake::blocking::Readiness::new();
+        // SAFETY: the test owns every handle and frees each one once.
+        unsafe {
+            let mut body = HewCallableValue {
+                environment: hew_callable_env_alloc(&BODY),
+                descriptor: &BODY,
+            };
+            let generator = generator_checked::hew_checked_generator_new(
+                &raw mut body,
+                &ITEM,
+                &PLAIN,
+                8,
+                ptr::null(),
+            );
+            let stream = super::super::into_boxed_stream_ptr(Box::new(GeneratorStream {
+                _code: crate::code_owner::CodeRoot::acquire(ptr::null()),
+                generator,
+                layout: ITEM,
+                polling: coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut()),
+                released: false,
+                progress: Progress::Running,
+                owner: None,
+            }));
+            let reader = coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
+            let read = || {
+                native::hew_stream_read_start_native(
+                    stream,
+                    waker.descriptor(),
+                    &ITEM,
+                    reader,
+                    ptr::null(),
+                )
+            };
+
+            let cut = read();
+            assert_eq!(native::hew_stream_read_poll_native(cut), 1, "an item");
+            native::hew_stream_cancel_native(cut);
+            assert_eq!(
+                native::hew_stream_cleanup_status_native(cut, waker.descriptor()),
+                1
+            );
+            native::hew_stream_operation_free_native(cut);
+            assert_eq!(DROPPED.load(Ordering::SeqCst), 1, "the untaken item");
+
+            let later = read();
+            assert_eq!(native::hew_stream_read_poll_native(later), 2, "no item");
+            native::hew_stream_operation_free_native(later);
+
+            (*stream).inner.owned_values();
+            generator_checked::hew_checked_generator_free(generator);
+            drop(Box::from_raw(stream));
+            coro_state::hew_coro_state_free(reader);
+        }
+    }
+}

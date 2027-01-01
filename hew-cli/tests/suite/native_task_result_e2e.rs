@@ -189,7 +189,7 @@ fn run_task_with(
         let binary = hew_testutil::compiled_binary_path(dir.path(), &format!("tasks-{opt}"));
         let mut build = Command::new(hew_binary());
         build
-            .args(["build"])
+            .args(["build", crate::support::LINK])
             .arg(&input)
             .args(["--opt-level", opt, "-o"])
             .arg(&binary);

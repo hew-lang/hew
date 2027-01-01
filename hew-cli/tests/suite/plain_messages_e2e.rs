@@ -18,7 +18,7 @@ fn run_both_opts_expect_status(name: &str, source: &str, expect_success: bool) -
             hew_testutil::compiled_binary_path(directory.path(), &format!("{name}-o{opt}"));
         let mut build = Command::new(hew_binary());
         build
-            .arg("build")
+            .args(["build", crate::support::LINK])
             .arg(&input)
             .args(["--opt-level", opt, "-o"])
             .arg(&binary);

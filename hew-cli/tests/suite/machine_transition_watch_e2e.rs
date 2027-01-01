@@ -603,7 +603,7 @@ fn awaited_ask_select_machine_heap_payload_stays_clean_under_scribble() {
     let binary = hew_testutil::compiled_binary_path(dir.path(), "awaited_ask_select_machine");
     let mut build = Command::new(hew_binary());
     build
-        .arg("build")
+        .args(["build", crate::support::LINK])
         .arg(&path)
         .arg("-o")
         .arg(&binary)

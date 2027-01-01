@@ -19,7 +19,7 @@ fn compile(source: &str, dir: &Path, opt_level: u8) -> PathBuf {
     std::fs::write(&path, source).expect("write fixture");
     let binary = hew_testutil::compiled_binary_path(dir, "descriptor_readiness");
     let output = Command::new(hew_binary())
-        .args(["build", "-o"])
+        .args(["build", crate::support::LINK, "-o"])
         .arg(&binary)
         .arg(&path)
         .arg("--opt-level")

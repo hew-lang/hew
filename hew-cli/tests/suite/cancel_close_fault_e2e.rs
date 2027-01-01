@@ -15,7 +15,7 @@ fn run_case(name: &str, source: &str, opt: &str) -> (Option<i32>, String, String
 
     let mut build = Command::new(hew_binary());
     build
-        .arg("build")
+        .args(["build", crate::support::LINK])
         .arg(&input)
         .args(["--opt-level", opt, "-o"])
         .arg(&binary);

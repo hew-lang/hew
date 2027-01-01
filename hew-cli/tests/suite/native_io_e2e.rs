@@ -12,7 +12,7 @@ fn build(source: &str, directory: &Path, opt: &str) -> std::path::PathBuf {
     let binary = hew_testutil::compiled_binary_path(directory, &format!("io-{opt}"));
     let mut command = Command::new(hew_binary());
     command
-        .arg("build")
+        .args(["build", crate::support::LINK])
         .arg(input)
         .args(["--opt-level", opt, "-o"])
         .arg(&binary);

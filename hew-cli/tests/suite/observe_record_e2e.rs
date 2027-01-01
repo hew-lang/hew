@@ -20,7 +20,7 @@ fn record_with(source: &str, env: &[(&str, &str)]) -> (Option<i32>, Recording) {
     std::fs::write(&input, source).unwrap();
     let binary = hew_testutil::compiled_binary_path(dir.path(), "recorded");
     let built = hew_command()
-        .arg("build")
+        .args(["build", crate::support::LINK])
         .arg(&input)
         .arg("-o")
         .arg(&binary)

@@ -30,7 +30,7 @@ fn run_join_with(
         let binary = hew_testutil::compiled_binary_path(dir.path(), &format!("actor-{opt}"));
         let mut build = Command::new(hew_binary());
         build
-            .arg("build")
+            .args(["build", crate::support::LINK])
             .arg(&input)
             .arg("--opt-level")
             .arg(opt)

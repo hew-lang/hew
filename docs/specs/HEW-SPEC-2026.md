@@ -8530,8 +8530,10 @@ keep the restart from settling, because the held stop answers it `Stopping`
 replacements that have not started never run, and the crash stays
 unrecovered. A replacement that a stop overtakes when no crash holds the stop,
 such as one that answers a requested end, stops like its siblings: its stop
-hook runs once it has started. An `init` still running is cancelled, and what
-it still returns never runs. A shutdown request or a termination signal (§5.9) does not
+hook runs once its `init` has returned. An `init` still running is cancelled;
+one that returns all the same counts as returned, so its actor's stop hook
+runs. Only a `terminate`, or a cut that ends the program's wait, leaves the
+hook out. A shutdown request or a termination signal (§5.9) does not
 wait either: a held stop applies at once and a replacement still in its
 `init` is cancelled, which leaves its crash unrecovered. A restart still
 stopping siblings is not cut: they finish within their own bounds and the

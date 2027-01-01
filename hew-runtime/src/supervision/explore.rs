@@ -472,9 +472,17 @@ impl World {
                     actor.asked = actor.asked.max(Some(request));
                 }
             }
-            Command::DiscardActor { actor } => {
+            Command::DiscardActor { actor, request } => {
+                let node = self.actors.get(&actor).map(|actor| actor.node);
+                let terminated = node.is_some_and(|node| self.is_terminated(node));
+                assert_eq!(
+                    request == Request::Terminate,
+                    terminated || self.forest.cut,
+                    "a replacement whose init returned ends without its stop hook, or runs \
+                     one after a terminate"
+                );
                 if let Some(actor) = self.actors.get_mut(&actor) {
-                    actor.asked = Some(Request::Terminate);
+                    actor.asked = Some(request);
                 }
             }
             Command::EndNode { node, request, .. } => {
@@ -582,7 +590,8 @@ impl World {
             held || request == Request::Stop
                 || sup.failed
                 || self.asked_nodes.contains(&(node, request))
-                || self.is_terminated(parent),
+                || self.is_terminated(parent)
+                || self.forest.cut,
             "a rebuild nothing waits for ends without its stop hooks"
         );
     }

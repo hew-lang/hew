@@ -148,11 +148,9 @@ impl Tree {
                 Command::EndNode { .. } => self.ending.store(true, Ordering::SeqCst),
                 // An actor stops admitting before a reader can see the ruling
                 // its end brings.
-                Command::EndActor { actor, request, .. } => {
+                Command::EndActor { actor, request, .. }
+                | Command::DiscardActor { actor, request } => {
                     closed.extend(shut(*actor, *request));
-                }
-                Command::DiscardActor { actor } => {
-                    closed.extend(shut(*actor, Request::Terminate));
                 }
                 _ => {}
             }

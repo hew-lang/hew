@@ -117,9 +117,9 @@ unsafe extern "C-unwind" fn spawn_meeting(
 }
 
 /// `over` ends restarts while a worker runs a replacement's `init`, which
-/// hears that it was cancelled. What it still returns never runs, so its stop
-/// hook does not either (spec 5.3).
-fn a_running_init_is_cancelled(over: fn()) {
+/// hears that it was cancelled and returns all the same. Then the actor's stop
+/// hook runs, unless `over` cuts what it ends (spec 5.3).
+fn a_running_init_is_cancelled(over: fn(), hooks: usize) {
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(1);
     let gate = reset();
@@ -143,21 +143,21 @@ fn a_running_init_is_cancelled(over: fn()) {
     assert!(CANCELLED.load(Ordering::Acquire), "the running init hears");
     assert_eq!(
         STOP_HOOKS.load(Ordering::Acquire),
-        0,
-        "a replacement nobody waits for never ran"
+        hooks,
+        "stop hooks of a replacement nobody waits for"
     );
     tree::resume_restarts();
     crate::exit_status::reset_process_exit_status();
 }
 
 #[test]
-fn the_program_end_cancels_a_running_init_and_discards_what_it_returns() {
-    a_running_init_is_cancelled(tree::program_end);
+fn the_program_end_cancels_a_running_init_and_stops_what_it_returns() {
+    a_running_init_is_cancelled(tree::program_end, 1);
 }
 
 #[test]
-fn the_end_of_restarts_cancels_a_running_init_and_discards_what_it_returns() {
-    a_running_init_is_cancelled(|| tree::cut_restarts().carry_out());
+fn the_cut_of_restarts_cancels_a_running_init_and_terminates_what_it_returns() {
+    a_running_init_is_cancelled(|| tree::cut_restarts().carry_out(), 0);
 }
 
 /// Notes whether `main` was cancelled each time a wait for a role is woken.

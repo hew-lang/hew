@@ -378,6 +378,7 @@ pub(crate) enum Command {
     /// End a replacement nothing waits for any more.
     DiscardActor {
         actor: u64,
+        request: Request,
     },
     Arm {
         node: NodeId,
@@ -727,25 +728,24 @@ impl Forest {
         }
     }
 
-    /// End a replacement that no role waits for any more. The children of a
-    /// supervisor have started, so only a terminate leaves out their stop hooks.
+    /// End a replacement that no role waits for any more. Its `init` has
+    /// returned, so only a terminate or the cut leaves out its stop hook.
     fn discard(&mut self, node: NodeId, occupant: Occupant) {
-        let below = match occupant {
-            Occupant::Actor(actor) => {
-                self.commands.push(Command::DiscardActor { actor });
-                return;
-            }
-            Occupant::Supervisor(below) => below,
-        };
-        let terminated = self
-            .upward(node)
-            .any(|at| self.nodes.get(&at).is_some_and(|state| state.terminated));
+        let terminated = self.cut
+            || self
+                .upward(node)
+                .any(|at| self.nodes.get(&at).is_some_and(|state| state.terminated));
         let request = if terminated {
             Request::Terminate
         } else {
             Request::Stop
         };
-        self.begin_end(below, End::Asked(request));
+        match occupant {
+            Occupant::Actor(actor) => {
+                self.commands.push(Command::DiscardActor { actor, request });
+            }
+            Occupant::Supervisor(below) => self.begin_end(below, End::Asked(request)),
+        }
     }
 
     fn crashed(

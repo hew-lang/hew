@@ -99,8 +99,6 @@ gen fn functions(k: i64) -> fn(i64) -> i64 {
     yield |n| n * k;
 }
 
-// A deterministic test can't call a function that a generator hands it.
-#[real_time]
 #[test]
 fn test_gen_fn_yields_functions() {
     var results: Vec<i64> = [];

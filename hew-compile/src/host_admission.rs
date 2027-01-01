@@ -1803,6 +1803,7 @@ fn body_site(
     Some((site, source, filename))
 }
 
+/// `admission` is `None` at a confined boundary.
 fn endless_type_diagnostic(
     output: &TypeCheckOutput,
     root: DefId,
@@ -1810,17 +1811,30 @@ fn endless_type_diagnostic(
     site: SourceSite,
     source: &std::sync::Arc<str>,
     filename: &str,
-    code: &'static str,
+    admission: Option<&HostAdmission>,
 ) -> FrontendDiagnostic {
     let root = output.defs.name(root);
     let method = output.defs.name(body.method);
-    FrontendDiagnostic::coded_message_at(
-        code,
+    let mut diagnostic = FrontendDiagnostic::coded_message_at(
+        match admission {
+            None => "E_CONFINED_INDIRECT_CALL",
+            Some(HostAdmission::Generate) => "E_GENERATE_INDIRECT_CALL",
+            Some(_) => "E_DETERMINISTIC_INDIRECT_CALL",
+        },
         format!("`{root}` reaches `{method}`, which handles a larger type each time it runs, so its calls have no end"),
         site.span,
         source.clone(),
         filename,
-    )
+    );
+    if let crate::FrontendDiagnosticKind::Message(detail) = &mut diagnostic.kind {
+        if matches!(admission, Some(HostAdmission::Tests(_))) {
+            detail.help.push(format!("mark `{root}` `#[real_time]`"));
+        }
+        detail.help.push(format!(
+            "give `{method}` only types of a fixed size to handle"
+        ));
+    }
+    diagnostic
 }
 
 /// Whether `body` belongs to an actor.
@@ -1848,6 +1862,7 @@ fn in_actor(output: &TypeCheckOutput, body: &CallableNode) -> bool {
 }
 
 fn confinement_diagnostic(
+    path: &AdmissionPath,
     output: &TypeCheckOutput,
     root: DefId,
     site: SourceSite,
@@ -1855,7 +1870,7 @@ fn confinement_diagnostic(
     filename: &str,
     reason: &str,
 ) -> FrontendDiagnostic {
-    FrontendDiagnostic::coded_message_at(
+    let mut diagnostic = FrontendDiagnostic::coded_message_at(
         "E_CONFINED_AUTHORITY",
         format!(
             "confined `{}` reaches `{}`: {reason}; supply a narrow resource or service at construction",
@@ -1865,7 +1880,11 @@ fn confinement_diagnostic(
         site.span,
         source.clone(),
         filename,
-    )
+    );
+    if let crate::FrontendDiagnosticKind::Message(detail) = &mut diagnostic.kind {
+        detail.help.extend(path.type_body_help(output, root));
+    }
+    diagnostic
 }
 
 /// A fresh callback may invoke an enclosing higher-order function with
@@ -1967,14 +1986,14 @@ impl AdmissionPath {
             _ => "using",
         };
         let trigger = if output.linear_abandon.values().any(|hook| hook == method) {
-            format!("abandoning a `{ty}` runs its `{name}`")
+            format!("abandoning a value of type `{ty}` runs its `{name}`")
         } else if name == "from" {
             format!("`?` can convert an error into `{ty}` with its `from`")
         } else {
-            format!("{operator} a `{ty}` runs its `{name}`")
+            format!("{operator} a value of type `{ty}` runs its `{name}`")
         };
         Some(format!(
-            "`{root}` handles a `{ty}` value, and {trigger}. This counts even if `{root}` never does it."
+            "`{root}` handles a value of type `{ty}`, and {trigger}. This counts even if `{root}` never does it."
         ))
     }
 
@@ -2336,6 +2355,13 @@ fn check_profile(
             })
             .flatten()
     }) {
+        // Nothing outside hands a function to an entry without parameters, so
+        // every function it can call is one that a reached body makes.
+        let closed_program = !confined
+            && output
+                .fn_sigs
+                .get(&root)
+                .is_some_and(|sig| sig.params.is_empty());
         let mut queue: VecDeque<Visit> = VecDeque::from([(
             CallableNode::Declaration(root),
             None,
@@ -2400,6 +2426,7 @@ fn check_profile(
                     )
                 }) {
                     diagnostics.push(confinement_diagnostic(
+                        &ancestors,
                         output,
                         diagnostic_root,
                         site,
@@ -2429,6 +2456,7 @@ fn check_profile(
                     )
                 }) {
                     diagnostics.push(confinement_diagnostic(
+                        &ancestors,
                         output,
                         diagnostic_root,
                         site,
@@ -2560,6 +2588,7 @@ fn check_profile(
                             span,
                         ) {
                             diagnostics.push(confinement_diagnostic(
+                                &ancestors,
                                 output,
                                 diagnostic_root,
                                 site,
@@ -2599,6 +2628,7 @@ fn check_profile(
                             span,
                         ) {
                             diagnostics.push(confinement_diagnostic(
+                                &ancestors,
                                 output,
                                 diagnostic_root,
                                 site,
@@ -2685,6 +2715,7 @@ fn check_profile(
                             &span,
                         ) {
                             diagnostics.push(confinement_diagnostic(
+                                &ancestors,
                                 output,
                                 diagnostic_root,
                                 site,
@@ -2780,13 +2811,7 @@ fn check_profile(
                                     site,
                                     &source,
                                     &filename,
-                                    if confined {
-                                        "E_CONFINED_INDIRECT_CALL"
-                                    } else if generating {
-                                        "E_GENERATE_INDIRECT_CALL"
-                                    } else {
-                                        "E_DETERMINISTIC_INDIRECT_CALL"
-                                    },
+                                    (!confined).then_some(&options.host_admission),
                                 ));
                             }
                             continue;
@@ -2927,7 +2952,7 @@ fn check_profile(
                                                         )
                                                     })
                                                 {
-                                                    diagnostics.push(confinement_diagnostic(
+                                                    diagnostics.push(confinement_diagnostic( &ancestors,
                                                         output,
                                                         diagnostic_root,
                                                         site,
@@ -2965,6 +2990,7 @@ fn check_profile(
                                                     "cleanup of a callable with unknown captured authority".into()
                                                 };
                                                 diagnostics.push(confinement_diagnostic(
+                                                    &ancestors,
                                                     output,
                                                     diagnostic_root,
                                                     site,
@@ -3022,6 +3048,7 @@ fn check_profile(
                                 })
                             {
                                 diagnostics.push(confinement_diagnostic(
+                                    &ancestors,
                                     output,
                                     diagnostic_root,
                                     site,
@@ -3062,7 +3089,8 @@ fn check_profile(
                                     site.span.start,
                                     reason,
                                 )) {
-                                    let mut diagnostic = confinement_diagnostic(
+                                    let diagnostic = confinement_diagnostic(
+                                        &ancestors,
                                         output,
                                         diagnostic_root,
                                         site,
@@ -3070,13 +3098,6 @@ fn check_profile(
                                         &filename,
                                         reason,
                                     );
-                                    if let crate::FrontendDiagnosticKind::Message(detail) =
-                                        &mut diagnostic.kind
-                                    {
-                                        detail.help.extend(
-                                            ancestors.type_body_help(output, diagnostic_root),
-                                        );
-                                    }
                                     diagnostics.push(diagnostic);
                                 }
                             }
@@ -3200,7 +3221,9 @@ fn check_profile(
                             })
                         })
                     {
-                        if (ancestors.implicit || runs_builtin_callback(output, &call.span))
+                        if (ancestors.implicit
+                            || runs_builtin_callback(output, &call.span)
+                            || closed_program)
                             && !untraced_functions
                         {
                             made.add_call(
@@ -3417,7 +3440,7 @@ fn check_profile(
                         .is_some_and(|ty| unbound_parameter(ty, &substitutions));
                     if checking && confined && !matched && !deferred_receiver {
                         if let Some((site, source, filename)) = selected_site.clone() {
-                            diagnostics.push(confinement_diagnostic(output, diagnostic_root, site, &source, &filename, "a trait service implementation whose authority is not known in this construction"));
+                            diagnostics.push(confinement_diagnostic( &ancestors,output, diagnostic_root, site, &source, &filename, "a trait service implementation whose authority is not known in this construction"));
                         }
                     }
                 } else if let CallTarget::DynamicVtable { method, .. } = &call.target {
@@ -3452,7 +3475,7 @@ fn check_profile(
                                 ));
                             } else if checking {
                                 if let Some((site, source, filename)) = selected_site.clone() {
-                                    diagnostics.push(confinement_diagnostic(output, diagnostic_root, site, &source, &filename, "a dynamic service implementation without a checked authority summary"));
+                                    diagnostics.push(confinement_diagnostic( &ancestors,output, diagnostic_root, site, &source, &filename, "a dynamic service implementation without a checked authority summary"));
                                 }
                             }
                         }
@@ -4619,6 +4642,38 @@ fn main() { run(); }";
         for admission in [HostAdmission::Generate, HostAdmission::Off] {
             let error = check_source(source, admission).expect_err("the types have no end");
             assert!(error.contains("have no end"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_function_a_reached_body_makes_is_known_wherever_it_is_called() {
+        for (items, body) in [
+            (
+                "gen fn make() -> fn(i64) -> i64 { yield held; }",
+                "for f in make() { let _ = f(1); }",
+            ),
+            (
+                "actor Holder { let f: fn[send](i64) -> i64; #[on(start)] fn begin() { let _ = f(1); } }",
+                "let h = spawn Holder { f: held }; stop(h);",
+            ),
+            (
+                "actor Holder { let f: fn[send](i64) -> i64; #[every(1s)] receive fn tick() { let _ = f(1); } }",
+                "let h = spawn Holder { f: held }; stop(h);",
+            ),
+            (
+                "actor Holder { let f: fn[send](i64) -> i64; #[on(link)] fn ended(note: failure.CrashNotification) { let _ = f(1); } }",
+                "let h = spawn Holder { f: held }; stop(h);",
+            ),
+        ] {
+            let program = |host: &str| {
+                format!("import std.net;\nimport std.failure;\nfn held(n: i64) -> i64 {{ {host} n }}\n{items}\nfn main() {{ {body} }}")
+            };
+            for admission in [HostAdmission::ProcessEntry, HostAdmission::Generate] {
+                check_source(&program(""), admission.clone()).unwrap();
+                let error = check_source(&program("let _ = net.listen(\":0\");"), admission)
+                    .expect_err("the function listens");
+                assert!(error.contains("HOST_OPERATION"), "{error}");
+            }
         }
     }
 

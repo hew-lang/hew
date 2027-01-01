@@ -1,0 +1,20 @@
+[package]
+name = "hew-supervision"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "What the supervisors of a Hew program decide, as one function without I/O"
+repository = "https://github.com/hew-lang/hew"
+publish = false
+
+[features]
+# Counts the roles that a decision looks at, for tests of its cost.
+count-looks = []
+
+[dependencies]
+
+[dev-dependencies]
+rustc-hash.workspace = true
+
+[lints]
+workspace = true

@@ -3,12 +3,14 @@
 //! Input: one selector byte, a two-byte output limit, then the stream.
 //! Properties: decompression never panics and never returns more than the
 //! caller's limit, so a small bomb is refused rather than inflated; below the
-//! limit it agrees with `flate2` read directly; and compressing any input
-//! then decompressing it gives the input back.
+//! limit it reads every gzip member, refuses bytes after the compressed data
+//! and otherwise agrees with `flate2`; and compressing any input then
+//! decompressing it gives the input back.
 #![no_main]
 
 use std::io::Read;
 
+use flate2::bufread::{DeflateDecoder, GzDecoder, ZlibDecoder};
 use hew_std::compress::{
     hew_compress_free, hew_deflate_compress, hew_deflate_decompress, hew_gzip_compress,
     hew_gzip_decompress, hew_zlib_compress, hew_zlib_decompress,
@@ -29,21 +31,45 @@ fn collect(ptr: *mut u8, len: usize) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// What `flate2` reads from the whole of `stream`, or `None` when it is corrupt,
+/// gives more than `limit` bytes or goes on after the compressed data.
 fn reference(selector: u8, stream: &[u8], limit: usize) -> Option<Vec<u8>> {
-    let take = u64::try_from(limit).ok()? + 1;
     let mut out = Vec::new();
-    let read = match selector {
-        0 => flate2::read::GzDecoder::new(stream)
-            .take(take)
-            .read_to_end(&mut out),
-        1 => flate2::read::DeflateDecoder::new(stream)
-            .take(take)
-            .read_to_end(&mut out),
-        _ => flate2::read::ZlibDecoder::new(stream)
-            .take(take)
-            .read_to_end(&mut out),
+    let rest = match selector {
+        0 => return gzip_members(stream, limit),
+        1 => {
+            let mut decoder = DeflateDecoder::new(stream);
+            read_up_to(&mut decoder, limit, &mut out)?;
+            decoder.into_inner()
+        }
+        _ => {
+            let mut decoder = ZlibDecoder::new(stream);
+            read_up_to(&mut decoder, limit, &mut out)?;
+            decoder.into_inner()
+        }
     };
-    (read.is_ok() && out.len() <= limit).then_some(out)
+    rest.is_empty().then_some(out)
+}
+
+/// A gzip file is one member after another, and may end in zero padding.
+fn gzip_members(mut rest: &[u8], limit: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let mut member = GzDecoder::new(rest);
+        read_up_to(&mut member, limit, &mut out)?;
+        member.header()?;
+        rest = member.into_inner();
+        if rest.iter().all(|&byte| byte == 0) {
+            return Some(out);
+        }
+    }
+}
+
+/// Append all of `decoder` to `out` unless that makes it longer than `limit`.
+fn read_up_to(decoder: &mut impl Read, limit: usize, out: &mut Vec<u8>) -> Option<()> {
+    let allowed = u64::try_from(limit - out.len()).ok()?;
+    decoder.take(allowed + 1).read_to_end(out).ok()?;
+    (out.len() <= limit).then_some(())
 }
 
 fuzz_target!(|data: &[u8]| {

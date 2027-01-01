@@ -985,10 +985,71 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 "stream send committed slot disagrees with admission".into(),
             ));
         }
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        if let Some(frame) = &self.frame {
+            let probe = self
+                .ctx
+                .append_basic_block(self.value, "stream.send.ready.probe");
+            let accepted = self
+                .ctx
+                .append_basic_block(self.value, "stream.send.ready.accepted");
+            let stopping = self
+                .ctx
+                .append_basic_block(self.value, "stream.send.ready.cancel");
+            let done = self
+                .ctx
+                .append_basic_block(self.value, "stream.send.ready.done");
+            let start = self.ctx.append_basic_block(self.value, "stream.send.start");
+            let cancelled = self.stream_cancelled("stream.send.ready.cancelled.before")?;
+            self.builder
+                .build_conditional_branch(cancelled, start, probe)
+                .llvm_ctx("preserve cancellation before send")?;
+            self.builder.position_at_end(probe);
+            let write_ready = get_or_declare_external(
+                self.llvm,
+                "hew_stream_write_ready_native",
+                self.ctx.i32_type().fn_type(&[pointer.into(); 4], false),
+            )?;
+            let status = suspend::call_value(
+                &self.builder,
+                write_ready,
+                &[
+                    handle.into(),
+                    self.slots[value.0 as usize].into(),
+                    witness.into(),
+                    frame.state.into(),
+                ],
+                "stream.send.ready.status",
+            )?
+            .into_int_value();
+            let ok = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    status,
+                    self.ctx.i32_type().const_zero(),
+                    "stream.send.ready.ok",
+                )
+                .llvm_ctx("test immediate send completion")?;
+            self.builder
+                .build_conditional_branch(ok, accepted, start)
+                .llvm_ctx("select parked send lifecycle")?;
+            self.builder.position_at_end(accepted);
+            self.clear_owned(*value)?;
+            let cancelled_after = self.stream_cancelled("stream.send.ready.cancelled.after")?;
+            self.builder
+                .build_conditional_branch(cancelled_after, stopping, done)
+                .llvm_ctx("admit ready send after cancellation check")?;
+            self.builder.position_at_end(stopping);
+            self.initialize_cancellation_fault()?;
+            self.emit_edge(cancel)?;
+            self.builder.position_at_end(done);
+            self.emit_edge(normal)?;
+            self.builder.position_at_end(start);
+        }
         // A resumable body suspends its frame; an ordinary function parks
         // the turn's stack on a wait state of its own.
         let wait = self.begin_wait()?;
-        let pointer = self.ctx.ptr_type(AddressSpace::default());
         let waker = self.task_pointer_call("hew_coro_state_waker", &[wait.state().into()])?;
         let quota_status =
             self.body_storage(self.ctx.i32_type().into(), "stream.write.quota.status")?;

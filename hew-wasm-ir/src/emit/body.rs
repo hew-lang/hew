@@ -269,6 +269,19 @@ impl ModulePlan<'_> {
             return Err("function exceeds wasm local limit".into());
         }
         self.max_locals = self.max_locals.max(params as usize + locals.len());
+        if self.suspends {
+            // Browsers give the separate stack about 1 MiB, as much as the
+            // linear stack, and unoptimized code keeps each local in 8 bytes.
+            // Charge a call's frames here so the entry check sees them.
+            const FRAME: u32 = 96;
+            let mut slots = params + locals.len() as u32;
+            let mut frames = 1;
+            if callback_base.is_some() {
+                slots += params;
+                frames += 1;
+            }
+            stack += slots * 8 + frames * FRAME;
+        }
         if stack > 1024 * 1024 {
             return Err(format!(
                 "frame of {stack} bytes exceeds the WASI shadow stack"

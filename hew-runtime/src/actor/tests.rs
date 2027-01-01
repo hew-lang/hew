@@ -1397,7 +1397,6 @@ fn make_stop_test_actor_with_id(
             coalesce_match_fn: None,
             terminate_fn: None,
             state_drop_fn: None,
-            state_clone_fn: None,
             terminate_called: AtomicBool::new(false),
             terminate_finished: AtomicBool::new(false),
             dispatch_active: AtomicBool::new(false),
@@ -3611,12 +3610,11 @@ fn free_waits_for_send_pin_drain_before_finalize() {
 /// install a system dispatch pointer, because the slot has no parameter in
 /// any spawn argument list.
 ///
-/// All four entry points are exercised, including both `HewActorOpts`
-/// forms — `HewActorOpts` is the only spawn argument that is a struct, so
-/// it is the only one where a field could be added without changing a
-/// function signature, and it is therefore the one worth pinning. Add a
-/// system-dispatch parameter or field to any of them and wire it through,
-/// and this test fails on that entry point.
+/// All three entry points are exercised. `HewActorOpts` is the only spawn
+/// argument that is a struct, so it is the only one where a field could be
+/// added without changing a function signature, and it is therefore the one
+/// worth pinning. Add a system-dispatch parameter or field to any of them and
+/// wire it through, and this test fails on that entry point.
 #[test]
 fn no_spawn_entry_point_installs_a_system_dispatch() {
     let _guard = crate::runtime_test_guard();
@@ -3635,10 +3633,8 @@ fn no_spawn_entry_point_installs_a_system_dispatch() {
     };
 
     // SAFETY: null state with size 0 and a valid dispatch are valid spawn
-    // arguments for every entry point; `opts` outlives both calls, and the
-    // adopt form is documented to take ownership of the cloned-state
-    // pointer, which is null here.
-    let spawned: [(&str, *mut HewActor); 4] = unsafe {
+    // arguments for every entry point; `opts` outlives the call.
+    let spawned: [(&str, *mut HewActor); 3] = unsafe {
         [
             (
                 "hew_actor_spawn",
@@ -3651,10 +3647,6 @@ fn no_spawn_entry_point_installs_a_system_dispatch() {
             (
                 "hew_actor_spawn_opts",
                 hew_actor_spawn_opts(&raw const opts),
-            ),
-            (
-                "hew_actor_spawn_opts_adopt",
-                hew_actor_spawn_opts_adopt(&raw const opts, ptr::null_mut()),
             ),
         ]
     };
@@ -4355,24 +4347,6 @@ fn native_graceful_stop_drains_accepted_turns_before_completion() {
         unsafe { std::ptr::drop_in_place(state.cast::<StopState>()) };
     }
 
-    unsafe extern "C-unwind" fn clone_state(state: *const c_void) -> *mut c_void {
-        // SAFETY: the source is an initialized StopState owned by the actor.
-        let source = unsafe { &*state.cast::<StopState>() };
-        let copy = crate::mem::buf_try_alloc(std::mem::size_of::<StopState>()).cast::<StopState>();
-        if !copy.is_null() {
-            // SAFETY: the allocation has room for one StopState.
-            unsafe {
-                copy.write(StopState {
-                    entered: source.entered.clone(),
-                    release: source.release.clone(),
-                    turns: source.turns.clone(),
-                    drops: source.drops.clone(),
-                });
-            }
-        }
-        copy.cast()
-    }
-
     unsafe extern "C-unwind" fn dispatch(
         _ctx: *mut crate::execution_context::HewExecutionContext,
         state: *mut c_void,
@@ -4421,7 +4395,6 @@ fn native_graceful_stop_drains_accepted_turns_before_completion() {
             std::mem::size_of::<StopState>(),
             dispatch,
             drop_state,
-            clone_state,
             None,
             0,
             0,
@@ -6397,10 +6370,9 @@ unsafe extern "C" fn authority_state_drop_callback(_state: *mut c_void) {
 }
 
 #[test]
-fn externally_crashed_actor_without_escrow_runs_state_drop_once() {
-    // An actor may be marked Crashed while idle, before dispatch has opened
-    // or consumed any state escrow. Lifecycle state cannot suppress its
-    // still-live typed owner.
+fn externally_crashed_actor_runs_state_drop_once() {
+    // An actor may be marked Crashed while idle. That does not release its
+    // state; its free still must.
     let _guard = crate::runtime_test_guard();
     STATE_DROP_AUTHORITY_COUNT.store(0, Ordering::SeqCst);
 
@@ -6435,136 +6407,6 @@ fn externally_crashed_actor_without_escrow_runs_state_drop_once() {
         STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst),
         1,
         "an externally crashed actor retained final typed-drop authority"
-    );
-}
-
-#[test]
-fn crash_escrow_consumed_state_is_not_dropped_twice_at_free() {
-    let _guard = crate::runtime_test_guard();
-    STATE_DROP_AUTHORITY_COUNT.store(0, Ordering::SeqCst);
-
-    // SAFETY: malloc returns a valid 8-byte allocation or null.
-    let src = crate::mem::buf_try_alloc(8);
-    assert!(!src.is_null());
-    // SAFETY: spawn deep-copies initialized bytes; src is released below.
-    let actor = unsafe { hew_actor_spawn(src, 8, Some(noop_dispatch)) };
-    assert!(!actor.is_null());
-    // SAFETY: spawn completed its deep copy and retains no source pointer.
-    unsafe { crate::mem::buf_free(src) };
-
-    // Model the scheduler's post-drain authority transfer. The callback
-    // count represents the escrow's exactly-once typed drop.
-    // SAFETY: the test exclusively owns the live actor and intentionally
-    // models the scheduler's ordered drop-then-authority transfer.
-    unsafe {
-        hew_actor_set_state_drop(actor, authority_state_drop_callback);
-        authority_state_drop_callback((*actor).state);
-        record_dispatch_state_drop_consumed(actor);
-        (*actor)
-            .actor_state
-            .store(HewActorState::Crashed as i32, Ordering::Release);
-        assert_eq!(hew_actor_free(actor), 0);
-    }
-    assert_eq!(
-        STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst),
-        1,
-        "final free must not retry state already consumed by crash escrow"
-    );
-}
-
-#[test]
-fn caught_unwind_after_state_clear_transfers_final_drop_authority() {
-    let _guard = crate::runtime_test_guard();
-    STATE_DROP_AUTHORITY_COUNT.store(0, Ordering::SeqCst);
-
-    let src = 41_u64;
-    // SAFETY: spawn copies the initialized scalar bytes into actor state.
-    let actor = unsafe {
-        hew_actor_spawn(
-            std::ptr::from_ref(&src).cast_mut().cast(),
-            std::mem::size_of::<u64>(),
-            Some(noop_dispatch),
-        )
-    };
-    assert!(!actor.is_null());
-
-    // Model the caught-Rust-unwind window after generated code neutralized
-    // the escrow field but before it completed the live-field overwrite.
-    // Recovery(false) must consume the now-authoritative snapshot and
-    // transfer that fact to final actor teardown.
-    // SAFETY: the test exclusively owns the actor and brackets one complete
-    // dispatch escrow before terminal free.
-    unsafe {
-        hew_actor_set_state_drop(actor, authority_state_drop_callback);
-        assert!(crate::cont::begin_dispatch_crash_cleanup(
-            (*actor).state,
-            (*actor).state_size,
-            Some(authority_state_drop_callback),
-        ));
-        assert!(crate::cont::hew_dispatch_state_cleanup_clear(
-            (*actor).state,
-            std::mem::size_of::<u64>() as u64,
-        ));
-        let outcome = crate::cont::recover_dispatch_crash_cleanup_with_outcome(false);
-        assert!(outcome.registry_found);
-        assert!(
-            outcome.state_authority_consumed,
-            "a begun state mutation makes false-recovery one-way"
-        );
-        assert_eq!(STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst), 1);
-        record_dispatch_state_drop_consumed(actor);
-        (*actor)
-            .actor_state
-            .store(HewActorState::Crashed as i32, Ordering::Release);
-        assert_eq!(hew_actor_free(actor), 0);
-    }
-    assert_eq!(
-        STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst),
-        1,
-        "final free must not retry live bytes after a cleared escrow consumed state authority"
-    );
-}
-
-#[test]
-fn caught_unwind_before_state_mutation_preserves_final_drop_authority() {
-    let _guard = crate::runtime_test_guard();
-    STATE_DROP_AUTHORITY_COUNT.store(0, Ordering::SeqCst);
-
-    let src = 42_u64;
-    // SAFETY: spawn copies the initialized scalar bytes into actor state.
-    let actor = unsafe {
-        hew_actor_spawn(
-            std::ptr::from_ref(&src).cast_mut().cast(),
-            std::mem::size_of::<u64>(),
-            Some(noop_dispatch),
-        )
-    };
-    assert!(!actor.is_null());
-
-    // Untouched false-recovery remains the control: discard only escrow
-    // bytes and leave the original state callback for final actor free.
-    // SAFETY: the test exclusively owns the actor and brackets one complete
-    // dispatch escrow before terminal free.
-    unsafe {
-        hew_actor_set_state_drop(actor, authority_state_drop_callback);
-        assert!(crate::cont::begin_dispatch_crash_cleanup(
-            (*actor).state,
-            (*actor).state_size,
-            Some(authority_state_drop_callback),
-        ));
-        let outcome = crate::cont::recover_dispatch_crash_cleanup_with_outcome(false);
-        assert!(outcome.registry_found);
-        assert!(!outcome.state_authority_consumed);
-        assert_eq!(STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst), 0);
-        (*actor)
-            .actor_state
-            .store(HewActorState::Crashed as i32, Ordering::Release);
-        assert_eq!(hew_actor_free(actor), 0);
-    }
-    assert_eq!(
-        STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst),
-        1,
-        "untouched false-recovery must preserve final live-state drop authority"
     );
 }
 
@@ -7011,9 +6853,6 @@ fn native_actor_construction_refuses_a_null_construction_and_drops_the_state() {
     unsafe extern "C" fn drop_state_count(_state: *mut c_void) {
         STATE_DROPS.fetch_add(1, Ordering::SeqCst);
     }
-    unsafe extern "C-unwind" fn clone_noop(_state: *const c_void) -> *mut c_void {
-        ptr::null_mut()
-    }
 
     let _guard = crate::runtime_test_guard();
     // SAFETY: every refused call takes a null or a state that it releases.
@@ -7043,7 +6882,6 @@ fn native_actor_construction_refuses_a_null_construction_and_drops_the_state() {
                 8,
                 noop_dispatch,
                 drop_state_count,
-                clone_noop,
                 None,
                 0,
                 0,
@@ -7119,9 +6957,6 @@ fn publish_native_test_actor_with(
     overflow: i32,
 ) -> crate::lifetime::local_handles::HewLocalPidId {
     unsafe extern "C" fn release_state(_state: *mut c_void) {}
-    unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
-        crate::mem::buf_alloc(1)
-    }
     let mut fault = ptr::null_mut();
     let (_construction_ready, construction_waker) = crate::wake::blocking::Readiness::new();
     // SAFETY: the test retains this descriptor throughout synchronous construction.
@@ -7136,7 +6971,6 @@ fn publish_native_test_actor_with(
             1,
             dispatch,
             release_state,
-            clone_state,
             None,
             capacity,
             capacity,

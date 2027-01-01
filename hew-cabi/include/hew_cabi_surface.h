@@ -4753,9 +4753,9 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1395] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_native_actor_observe_new",
      "{\"native\": \"fn hew_native_actor_observe_new( HewLocalPidId, u8, "
-     "*const HewWaker, ) -> *mut HewNativeActorObservation\", "
+     "*const HewCoroState, ) -> *mut HewNativeActorObservation\", "
      "\"wasm32-wasip1\": \"fn hew_native_actor_observe_new( HewLocalPidId, u8, "
-     "*const HewWaker, ) -> *mut HewNativeActorObservation\"}",
+     "*const HewCoroState, ) -> *mut HewNativeActorObservation\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_native_actor_observe_poll",
@@ -4773,10 +4773,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1395] = {
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_native_actor_unlink",
-     "{\"native\": \"fn hew_native_actor_unlink( HewLocalPidId)\", "
-     "\"wasm32-wasip1\": \"fn hew_native_actor_unlink( HewLocalPidId)\"}",
+     "{\"native\": \"fn hew_native_actor_unlink( *const HewCoroState, "
+     "HewLocalPidId, )\", \"wasm32-wasip1\": \"fn hew_native_actor_unlink( "
+     "*const HewCoroState, HewLocalPidId, )\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_native_runtime_finish",
      "{\"native\": \"fn hew_native_runtime_finish( i32) -> i32\", "
      "\"wasm32-wasip1\": \"fn hew_native_runtime_finish( i32) -> i32\"}",

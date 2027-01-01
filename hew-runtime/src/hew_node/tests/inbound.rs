@@ -1584,6 +1584,23 @@ fn mailbox_admission_precedes_dispatch_and_preserves_queued_authority() {
     }
 }
 
+/// An invocation that runs for `actor`, as its generated body would hold.
+///
+/// # Safety
+/// `actor` is live; the caller frees the state before `waker`.
+unsafe fn invocation_of(
+    actor: *mut crate::actor::HewActor,
+    waker: &crate::wake::OwnedWaker,
+) -> *mut crate::coro_state::HewCoroState {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        let state = crate::coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
+        (*state).execution_mut().actor_turn =
+            crate::lifetime::live_actors::ActorIncarnation::of(actor);
+        state
+    }
+}
+
 fn await_observation_setup(
     operation: *mut crate::actor_observe::HewNativeActorObservation,
     readiness: &crate::wake::blocking::Readiness,
@@ -1673,14 +1690,8 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
         hew_actor_wait_free(detached);
         let _ = detached_ready.take_ready();
 
-        let mut context = crate::execution_context::HewExecutionContext {
-            actor: watcher,
-            actor_id: (*watcher).id,
-            ..Default::default()
-        };
-        let previous = crate::execution_context::set_current_context(&raw mut context);
-        let monitor =
-            crate::actor_observe::hew_native_actor_observe_new(token, 0, waker.descriptor());
+        let state = invocation_of(watcher, &waker);
+        let monitor = crate::actor_observe::hew_native_actor_observe_new(token, 0, state);
         await_observation_setup(monitor, &readiness);
         let mut monitor_id = 0;
         assert_eq!(
@@ -1691,8 +1702,7 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
         crate::actor_observe::hew_native_actor_observe_free(monitor);
 
         // A counterfeit grant cannot subscribe even though it has the exact Location.
-        let refused =
-            crate::actor_observe::hew_native_actor_observe_new(same, 0, waker.descriptor());
+        let refused = crate::actor_observe::hew_native_actor_observe_new(same, 0, state);
         await_observation_setup(refused, &readiness);
         assert!(
             crate::actor_observe::hew_native_actor_observe_take(refused, &raw mut monitor_id) < 0
@@ -1700,14 +1710,14 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
         crate::actor_observe::hew_native_actor_observe_free(refused);
 
         // The reciprocal half completes before the original link is acknowledged.
-        let link = crate::actor_observe::hew_native_actor_observe_new(token, 1, waker.descriptor());
+        let link = crate::actor_observe::hew_native_actor_observe_new(token, 1, state);
         await_observation_setup(link, &readiness);
         assert_eq!(
             crate::actor_observe::hew_native_actor_observe_take(link, &raw mut monitor_id),
             0
         );
         crate::actor_observe::hew_native_actor_observe_free(link);
-        crate::link::hew_native_actor_unlink(token);
+        crate::link::hew_native_actor_unlink(state, token);
         wait_for("unlink to release the reciprocal observation", || {
             crate::runtime::rt_current()
                 .monitors
@@ -1720,14 +1730,13 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
             1,
             "identity survives grant revocation"
         );
-        let revoked =
-            crate::actor_observe::hew_native_actor_observe_new(token, 1, waker.descriptor());
+        let revoked = crate::actor_observe::hew_native_actor_observe_new(token, 1, state);
         await_observation_setup(revoked, &readiness);
         assert!(
             crate::actor_observe::hew_native_actor_observe_take(revoked, &raw mut monitor_id) < 0
         );
         crate::actor_observe::hew_native_actor_observe_free(revoked);
-        let _ = crate::execution_context::set_current_context(previous);
+        crate::coro_state::hew_coro_state_free(state);
         assert_eq!(hew_actor_wait_poll(stopped), 0);
 
         // The target's terminal owner publishes only after state cleanup.
@@ -1813,17 +1822,9 @@ fn close_overtakes_repeated_setup(link: bool) {
         ))
         .unwrap();
         let (readiness, waker) = crate::wake::blocking::Readiness::new();
-        let mut context = crate::execution_context::HewExecutionContext {
-            actor: watcher,
-            actor_id: (*watcher).id,
-            ..Default::default()
-        };
-        let previous = crate::execution_context::set_current_context(&raw mut context);
-        let monitor = crate::actor_observe::hew_native_actor_observe_new(
-            token,
-            u8::from(link),
-            waker.descriptor(),
-        );
+        let state = invocation_of(watcher, &waker);
+        let monitor =
+            crate::actor_observe::hew_native_actor_observe_new(token, u8::from(link), state);
         await_observation_setup(monitor, &readiness);
         let mut monitor_id = 0;
         assert_eq!(
@@ -1849,11 +1850,11 @@ fn close_overtakes_repeated_setup(link: bool) {
         let resumed = monitors.resume_held_owner(node, session, publication);
         assert_eq!(resumed.len(), 1);
         if link {
-            crate::link::hew_native_actor_unlink(token);
+            crate::link::hew_native_actor_unlink(state, token);
         } else {
             crate::monitor::hew_actor_demonitor(monitor_id);
         }
-        let _ = crate::execution_context::set_current_context(previous);
+        crate::coro_state::hew_coro_state_free(state);
         wait_for("the peer to drop the closed observation", || {
             monitors.remote_watcher_count() == 0
         });
@@ -1908,12 +1909,7 @@ fn linking_to_an_unreachable_peer_crashes_the_linker_unless_it_unlinks() {
         );
         let token = register_current_imported_actor(service).unwrap();
         let (_readiness, waker) = crate::wake::blocking::Readiness::new();
-        let mut context = crate::execution_context::HewExecutionContext {
-            actor: linker,
-            actor_id: (*linker).id,
-            ..Default::default()
-        };
-        let previous = crate::execution_context::set_current_context(&raw mut context);
+        let state = invocation_of(linker, &waker);
         (*linker).actor_state.store(
             crate::internal::types::HewActorState::Running as i32,
             Ordering::Release,
@@ -1924,8 +1920,7 @@ fn linking_to_an_unreachable_peer_crashes_the_linker_unless_it_unlinks() {
             (LINK, true, true, false),
             (LINK_UNLESS_PARTITIONED, false, false, false),
         ] {
-            let link =
-                crate::actor_observe::hew_native_actor_observe_new(token, kind, waker.descriptor());
+            let link = crate::actor_observe::hew_native_actor_observe_new(token, kind, state);
             assert_eq!(crate::actor_observe::hew_native_actor_observe_poll(link), 0);
             let mut unused = 0;
             assert_eq!(
@@ -1934,7 +1929,7 @@ fn linking_to_an_unreachable_peer_crashes_the_linker_unless_it_unlinks() {
             );
             crate::actor_observe::hew_native_actor_observe_free(link);
             if unlink {
-                crate::link::hew_native_actor_unlink(token);
+                crate::link::hew_native_actor_unlink(state, token);
             }
             let exit = crate::mailbox::hew_mailbox_try_recv_sys(mailbox);
             assert_eq!(!exit.is_null(), sent);
@@ -1950,7 +1945,7 @@ fn linking_to_an_unreachable_peer_crashes_the_linker_unless_it_unlinks() {
                 "kind {kind}, unlinked {unlink}"
             );
         }
-        let _ = crate::execution_context::set_current_context(previous);
+        crate::coro_state::hew_coro_state_free(state);
         (*linker).actor_state.store(
             crate::internal::types::HewActorState::Idle as i32,
             Ordering::Release,

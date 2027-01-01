@@ -1,0 +1,93 @@
+// A member whose init returned waits to join its set behind a group restart
+// that is still stopping a sibling. A stop of the supervisor answers the start,
+// so the built member runs its own #[on(stop)] hook. A later terminate cuts
+// that hook, as it cuts the hook of a child its supervisor took in.
+import std.stream;
+
+#[resource]
+type Seat {
+    number: i64;
+}
+
+impl Seat {
+    fn close(consume self) {
+        println(f"close seat {self.number}");
+    }
+}
+
+actor Named {
+    receive fn fail() {
+        panic("named failed");
+    }
+}
+
+/// Its stop hook announces itself, then waits for a release.
+actor Slow {
+    let entered: Sink<i64>;
+    let wait: Stream<i64>;
+    #[on(stop)]
+    fn stopping() {
+        entered.send(1).expect("announce stop");
+        let _ = wait.recv();
+    }
+}
+
+actor Job {
+    let seat: Seat;
+    let entered: Sink<i64>;
+    let wait: Stream<i64>;
+    init(s: Seat, e: Sink<i64>, w: Stream<i64>, built: Sink<i64>) {
+        seat = s;
+        entered = e;
+        wait = w;
+        // Nothing after this announcement suspends, so the init returns.
+        built.send(1).expect("announce built");
+    }
+    #[on(stop)]
+    fn stopping() {
+        println("job stops");
+        entered.send(1).expect("announce stop");
+        let _ = wait.recv();
+        println("job stopped");
+    }
+}
+
+supervisor Farm {
+    strategy: one_for_all;
+    intensity: 3 within 60s;
+    child named: Named;
+    children slows: Slow;
+    children jobs: Job;
+}
+
+fn start_job(farm: Farm, consume entered: Sink<i64>, consume wait: Stream<i64>, consume built: Sink<i64>) -> string {
+    match spawn farm.jobs { s: Seat { number: 1 }, e: entered, w: wait, built } {
+        .Ok(_) => "started",
+        .Err(.Stopping(.None)) => "stopping",
+        .Err(_) => "other",
+    }
+}
+
+fn main() {
+    let (stop_entered, stop_seen): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (stop_release, stop_wait): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (job_entered, job_seen): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (job_release, job_wait): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (built, built_seen): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let farm = spawn Farm;
+    match spawn farm.slows { entered: stop_entered, wait: stop_wait } {
+        .Ok(_) => {}
+        .Err(_) => panic("slow sibling"),
+    }
+    let _ = farm.named.fail();
+    stop_seen.recv().expect("group stopping");
+    let pending = fork start_job(farm, job_entered, job_wait, built);
+    built_seen.recv().expect("init returns");
+    stop(farm);
+    job_seen.recv().expect("job stopping");
+    terminate(farm);
+    stop_release.send(1).expect("release stop");
+    println(f"farm {stopped(farm):?}");
+    println(await pending);
+    job_release.close();
+}

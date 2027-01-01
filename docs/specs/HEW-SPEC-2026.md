@@ -8029,7 +8029,12 @@ own bound (§5.5). A member start that a replacement's `init` waits on does not
 keep the restart from settling, because the held stop answers it `Stopping`
 (§5.1). A restart waiting out a backoff delay does not hold it. `terminate` is never held: it cuts the restart, the
 replacements that have not started never run, and the crash stays
-unrecovered. A shutdown request or a termination signal (§5.9) does not
+unrecovered. A replacement that a stop overtakes when no crash holds the stop,
+such as one that answers a requested end, stops like its siblings: once its
+`init` has finished, its stop hook runs unless a `terminate`, or a cut that
+ends the program's wait, leaves it out. An `init` that the cancellation finds
+still running, even in its last statement, is cancelled, and that child has no
+stop hook to run. A shutdown request or a termination signal (§5.9) does not
 wait either: a held stop applies at once and a replacement still in its
 `init` is cancelled, which leaves its crash unrecovered. A restart still
 stopping siblings is not cut: they finish within their own bounds and the

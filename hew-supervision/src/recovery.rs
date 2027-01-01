@@ -749,7 +749,7 @@ impl Forest {
         }
         if !self.recoveries.contains(id) {
             if let Built::Up(occupant) = built {
-                self.discard(occupant);
+                self.discard(node, occupant);
             }
             if let Some(fault) = fault {
                 self.dispose(fault, Answer::Restart);

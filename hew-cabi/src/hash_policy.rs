@@ -22,6 +22,7 @@ pub enum InsertionPlan {
 /// (`len < cap / 2`) to clear tombstones without growing, or doubles capacity
 /// otherwise. Returns `None` if doubling would overflow `usize`.
 #[must_use]
+#[inline]
 pub const fn insertion_plan(cap: usize, len: usize, tombstones: usize) -> Option<InsertionPlan> {
     if len.saturating_add(tombstones) >= cap - cap / 4 - 1 {
         if len < cap / 2 {
@@ -41,6 +42,7 @@ pub const fn insertion_plan(cap: usize, len: usize, tombstones: usize) -> Option
 /// low half lets every bit of both inputs reach every bit of the result, and
 /// keeps two inputs apart whatever the state when the state is secret.
 #[must_use]
+#[inline]
 #[expect(clippy::cast_possible_truncation, reason = "both halves are kept")]
 pub const fn mix(state: u64, word: u64) -> u64 {
     let product = (state ^ word) as u128 * HASH_SPREAD as u128;
@@ -49,13 +51,23 @@ pub const fn mix(state: u64, word: u64) -> u64 {
 
 /// Hash a byte range: its length, then its little-endian words.
 #[must_use]
+#[inline]
 pub fn hash_bytes(state: u64, bytes: &[u8]) -> u64 {
-    let state = mix(state, bytes.len() as u64);
-    bytes.chunks(8).fold(state, |state, chunk| {
-        let mut word = [0; 8];
-        word[..chunk.len()].copy_from_slice(chunk);
-        mix(state, u64::from_le_bytes(word))
-    })
+    let mut state = mix(state, bytes.len() as u64);
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let word = u64::from_le_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+        state = mix(state, word);
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut word = [0u8; 8];
+        word[..rem.len()].copy_from_slice(rem);
+        state = mix(state, u64::from_le_bytes(word));
+    }
+    state
 }
 
 /// Return the initial slot for a hash in a power-of-two table.
@@ -65,6 +77,7 @@ pub fn hash_bytes(state: u64, bytes: &[u8]) -> u64 {
 /// order of a larger one would otherwise pile the entries up at one end. It is
 /// spread first, because slots at capacities one bit apart would stay related.
 #[must_use]
+#[inline]
 #[expect(clippy::cast_possible_truncation, reason = "mask fits in usize")]
 pub const fn home_slot(state: u64, hash: u64, cap: usize) -> usize {
     let spread = (cap as u64).wrapping_mul(HASH_SPREAD);
@@ -73,6 +86,7 @@ pub const fn home_slot(state: u64, hash: u64, cap: usize) -> usize {
 
 /// Advance a linear probe, wrapping at the end of a power-of-two table.
 #[must_use]
+#[inline]
 pub const fn next_slot(slot: usize, cap: usize) -> usize {
     (slot + 1) & (cap - 1)
 }

@@ -38,7 +38,7 @@ fn run_vector_with(driver: Option<&str>, source: &str, check: impl Fn(&str)) {
             hew_testutil::compiled_binary_path(directory.path(), &format!("vectors-{opt}"));
         let mut build = Command::new(hew_binary());
         build
-            .arg("build")
+            .args(["build", crate::support::LINK])
             .arg(&input)
             .args(["--opt-level", opt, "-o"])
             .arg(&binary);

@@ -63,7 +63,7 @@ fn compile_fixture(source: &str, dir: &Path, opt_level: u8) -> PathBuf {
     std::fs::write(&source_path, source).expect("write shutdown drain fixture");
     let binary = hew_testutil::compiled_binary_path(dir, "shutdown_drain_tcp");
     let output = Command::new(hew_binary())
-        .args(["build", "-o"])
+        .args(["build", crate::support::LINK, "-o"])
         .arg(&binary)
         .arg(&source_path)
         .arg("--opt-level")

@@ -206,7 +206,7 @@ fn build(dir: &Path, name: &str, source: &str) -> PathBuf {
     let out = hew_testutil::compiled_binary_path(dir, name);
     let output = Command::new(hew_binary())
         .current_dir(repo_root())
-        .args(["build", "--opt-level", "0"])
+        .args(["build", crate::support::LINK, "--opt-level", "0"])
         .arg(&src)
         .arg("-o")
         .arg(&out)

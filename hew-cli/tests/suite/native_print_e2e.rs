@@ -87,7 +87,7 @@ fn check_print_output(source: &str, expected: &str) {
         let binary = hew_testutil::compiled_binary_path(directory.path(), &format!("print-{opt}"));
         let mut build = Command::new(hew_binary());
         build
-            .arg("build")
+            .args(["build", crate::support::LINK])
             .arg(&input)
             .args(["--opt-level", opt, "-o"])
             .arg(&binary);

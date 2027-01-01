@@ -230,7 +230,7 @@ fn run_leak_checked_case(name: &str, source: &str, rounds: i64) {
 
         let mut compile_cmd = Command::new(hew_binary());
         compile_cmd
-            .arg("build")
+            .args(["build", crate::support::LINK])
             .arg(&input)
             .args(["--opt-level", opt, "-o"])
             .arg(&binary);

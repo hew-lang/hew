@@ -518,7 +518,7 @@ fn main() {
     std::fs::write(&input, "fn main() { let n = 0; var counter = move || -> i64 { sleep(1ms); n += 1; n }; let result = select { a from counter() => a, b from counter() => b }; println(result); }").unwrap();
     let mut build = Command::new(hew_binary());
     build
-        .arg("build")
+        .args(["build", crate::support::LINK])
         .arg(&input)
         .arg("-o")
         .arg(hew_testutil::compiled_binary_path(
@@ -559,7 +559,7 @@ fn run_task_with(
         let binary = hew_testutil::compiled_binary_path(dir.path(), &format!("tasks-{opt}"));
         let mut build = Command::new(hew_binary());
         build
-            .args(["build"])
+            .args(["build", crate::support::LINK])
             .arg(&input)
             .args(["--opt-level", opt, "-o"])
             .arg(&binary);
@@ -775,7 +775,7 @@ fn main() { choose(false); }
         std::fs::write(&input, source).unwrap();
         let mut build = Command::new(hew_binary());
         build
-            .arg("build")
+            .args(["build", crate::support::LINK])
             .arg(&input)
             .arg("-o")
             .arg(dir.path().join("escape"));

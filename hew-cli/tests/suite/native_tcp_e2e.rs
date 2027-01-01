@@ -14,7 +14,7 @@ fn run_tcp(source: &str, expected: &str) {
         let binary = hew_testutil::compiled_binary_path(dir.path(), &format!("tcp-{opt}"));
         let mut build = Command::new(hew_binary());
         build
-            .arg("build")
+            .args(["build", crate::support::LINK])
             .arg(&input)
             .args(["--opt-level", opt, "-o"])
             .arg(&binary);

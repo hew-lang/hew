@@ -340,7 +340,7 @@ fn a_deadline_is_a_value_but_a_pipe_producer_crash_still_faults() {
         let binary = hew_testutil::compiled_binary_path(dir.path(), name);
         let mut command = Command::new(support::hew_binary());
         command
-            .arg("build")
+            .args(["build", crate::support::LINK])
             .arg(&path)
             .args(["--opt-level", "0", "-o"])
             .arg(&binary);

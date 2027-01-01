@@ -71,7 +71,7 @@ fn main() {
 fn build(source: &Path, dir: &Path, opt_level: u8) -> PathBuf {
     let binary = hew_testutil::compiled_binary_path(dir, "server");
     let built = Command::new(hew_binary())
-        .args(["build", "-o"])
+        .args(["build", crate::support::LINK, "-o"])
         .arg(&binary)
         .arg(source)
         .args(["--opt-level", &opt_level.to_string()])

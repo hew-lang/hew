@@ -882,11 +882,8 @@ impl Forest {
         }
         let was = state.state;
         let returns = state.declared.returns;
-        let late = match (fault, self.nodes[&node].failing.get(&role)) {
-            (Some(fault), _) => self.faults[&fault].late,
-            (None, Some(failing)) => failing.late,
-            (None, None) => was == State::Up && self.holds_stop(node),
-        };
+        let late = self.ends_late(node, role, fault, was);
+        let ruled_out = self.is_ruled_out(node, role);
         if let Some(state) = self.nodes.get_mut(&node) {
             state.roles.vacate(role);
         }
@@ -905,7 +902,7 @@ impl Forest {
         match was {
             State::Up | State::Requested(_) | State::Crashing | State::Taken if late => {
                 let declared = fault.is_some() && answer == Answer::GiveUp;
-                if returns_after && !declared {
+                if returns_after && !declared && !ruled_out {
                     self.fail_late(node, role, fault.map(|fault| (fault, answer)));
                 } else {
                     self.spend(node, role);
@@ -966,6 +963,23 @@ impl Forest {
                 _ => self.fail(node, role, fault, true, now),
             },
             State::Vacant | State::Gone => self.spend(node, role),
+        }
+    }
+
+    /// Whether `role` began to fail with no restart left for it: it stays gone,
+    /// also when its occupant crashes before its end is over.
+    pub(crate) fn is_ruled_out(&self, node: NodeId, role: RoleIx) -> bool {
+        let failing = &self.nodes[&node].failing;
+        failing.get(&role).is_some_and(|failing| failing.beyond)
+    }
+
+    /// Whether what ends in `role`, which `was` in this state, failed while a
+    /// stop waited.
+    fn ends_late(&self, node: NodeId, role: RoleIx, fault: Option<FaultId>, was: State) -> bool {
+        match (fault, self.nodes[&node].failing.get(&role)) {
+            (Some(fault), _) => self.faults[&fault].late,
+            (None, Some(failing)) => failing.late,
+            (None, None) => was == State::Up && self.holds_stop(node),
         }
     }
 

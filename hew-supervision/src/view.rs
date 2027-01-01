@@ -84,7 +84,7 @@ impl Forest {
                 State::Requested(request) => !returns.after(request),
                 _ => !returns.crashed,
             };
-            if slot.declared.set || stays_down {
+            if slot.declared.set || stays_down || self.is_ruled_out(at, role) {
                 return false;
             }
             if late && self.is_to_be_taken(at, role) {
@@ -604,7 +604,7 @@ impl Forest {
         let Some(slot) = state.roles.get(role) else {
             return false;
         };
-        if state.failing.get(&role).is_some_and(|at| at.beyond) {
+        if self.is_ruled_out(node, role) {
             return false;
         }
         // Another restart can still take one that failed late.

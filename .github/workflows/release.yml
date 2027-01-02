@@ -885,10 +885,6 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: ./.github/actions/name-release-commit
-        with:
-          tag: ${{ needs.validate.outputs.tag }}
-
       - name: Set up Python for packaged SDK acceptance
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         env:
@@ -908,6 +904,10 @@ jobs:
         # the hew-cli build script cannot read git metadata and the shipped
         # binary reports `unknown` for its commit hash.
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - uses: ./.github/actions/name-release-commit
+        with:
+          tag: ${{ needs.validate.outputs.tag }}
 
       - name: Install LLVM
         # Official upstream tarball via the pinned setup-llvm action — the

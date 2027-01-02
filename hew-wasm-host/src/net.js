@@ -77,6 +77,8 @@ export function createNet({ outside = false, onListen, onWait, elapse, fetch: go
   const exchanges = new Map();
   /** What each fetch in progress needs: its abort and, once it is answered, its body. */
   const fetches = new Map();
+  /** The fetches whose bodies the program still sends. */
+  const uploads = new Map();
   let nextExchange = 1;
   let taken = NO_BYTES;
   let wake = null;
@@ -255,6 +257,7 @@ export function createNet({ outside = false, onListen, onWait, elapse, fetch: go
   };
 
   const cancel = (id) => {
+    uploads.delete(id);
     const open = fetches.get(id);
     fetches.delete(id);
     open?.abort.abort();
@@ -265,8 +268,19 @@ export function createNet({ outside = false, onListen, onWait, elapse, fetch: go
     const exchange = exchanges.get(message.id);
     switch (message.type) {
       case "fetch":
-        fetchFor(message, body);
+        if (message.stream) uploads.set(message.id, { message, parts: [] });
+        else fetchFor(message, body);
         return;
+      case "part":
+        uploads.get(message.id)?.parts.push(body);
+        return;
+      case "sent": {
+        // Browsers send a body as it is made only over HTTP/2, and not all do.
+        const { message: start, parts } = uploads.get(message.id);
+        uploads.delete(message.id);
+        fetchFor(start, concat(parts));
+        return;
+      }
       case "cancel":
         cancel(message.id);
         return;
@@ -372,6 +386,7 @@ export function createNet({ outside = false, onListen, onWait, elapse, fetch: go
     },
     end: () => {
       for (const id of fetches.keys()) cancel(id);
+      uploads.clear();
       for (const { reject } of exchanges.values()) {
         reject(new Failure(PROTOCOL, "the program ended before it answered"));
       }

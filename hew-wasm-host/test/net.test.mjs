@@ -89,6 +89,26 @@ test('private addresses stay out of reach, however they are written', async () =
   }
 });
 
+test('a request whose body comes in parts goes out once it is sent', async () => {
+  const sent = [];
+  const fetch = async (url, { method, body }) => {
+    sent.push([url, method, Buffer.from(body).toString()]);
+    return new Response('');
+  };
+  const { send, next } = guest({ outside: true, fetch });
+  for (const id of [1, 2]) {
+    send({ type: 'fetch', id, method: 'POST', url: `https://example.com/${id}`, headers: [], stream: true });
+    send({ type: 'part', id }, 'in ');
+    send({ type: 'part', id }, 'parts');
+  }
+  send({ type: 'cancel', id: 1 });
+  assert.equal(await next(20n), null);
+  assert.deepEqual(sent, []);
+  send({ type: 'sent', id: 2 });
+  assert.deepEqual(await next(), { type: 'response', id: 2, status: 200, headers: [['content-type', 'text/plain;charset=UTF-8']], body: '' });
+  assert.deepEqual(sent, [['https://example.com/2', 'POST', 'in parts']]);
+});
+
 test('a body arrives as the program reads it, and stops when it does', async () => {
   let pulled = 0;
   let cancelled = false;

@@ -1,0 +1,66 @@
+// The last expression of a `handle` block may make values of its own. They end
+// before the code after the block goes on.
+#[resource]
+type Note {
+    name: string;
+}
+
+impl Note {
+    fn close(consume self) {
+        println(f"close {self.name}");
+    }
+
+    fn size(self) -> i64 {
+        self.name.len()
+    }
+}
+
+fn note(name: string) -> Note {
+    Note { name: name }
+}
+
+fn late() -> i64 {
+    sleep(1h);
+    0
+}
+
+fn element(held: Vec<string>) -> string {
+    scope within 1ms {
+        sleep(1h);
+        "on time"
+    } handle _ { f"first has {held[0].len()}" }
+}
+
+fn number(held: Vec<string>) -> i64 {
+    scope within 1ms {
+        late()
+    } handle _ { held[1].len() }
+}
+
+fn resource() -> i64 {
+    let size = scope within 1ms {
+        late()
+    } handle _ { note("handler").size() };
+    println("after");
+    size
+}
+
+fn both(quick: bool) -> i64 {
+    scope within 1h {
+        if !quick {
+            panic("slow");
+        }
+        note("body").size()
+    } handle _ {
+        note("failure").size() + "ab".repeat(2).len()
+    }
+}
+
+fn main() {
+    let held = ["h".repeat(40), "k"];
+    println(element(held));
+    println(number(held));
+    println(resource());
+    println(both(true));
+    println(both(false));
+}

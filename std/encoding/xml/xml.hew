@@ -13,7 +13,7 @@
 //!         .Ok(node) => node,
 //!         .Err(reason) => panic(f"{reason}"),
 //!     };
-//!     let title = root.get_child(0);
+//!     let title = root.get_child(0).expect("title child");
 //!     println(title.get_text());
 //!     title.close();
 //!     root.close();
@@ -50,10 +50,16 @@ impl Node {
         }
     }
 
-    /// Get an attribute value by name. Returns empty string if not found.
-    pub fn get_attribute(self, name: string) -> string {
-        unsafe {
-            hew_xml_get_attribute(self.handle, name)
+    /// Get an attribute value by name, or `None` if not present.
+    pub fn get_attribute(self, name: string) -> Option<string> {
+        if unsafe {
+            hew_xml_has_attribute(self.handle, name)
+        } {
+            .Some(unsafe {
+                hew_xml_get_attribute(self.handle, name)
+            })
+        } else {
+            .None
         }
     }
 
@@ -64,15 +70,25 @@ impl Node {
         }
     }
 
-    /// Get a child node by index. Returns a new Node that must be freed.
-    pub fn get_child(self, index: i64) -> Node {
+    /// Get a child node by index, or `None` if out of range.
+    ///
+    /// Returns an independently owned `Node` that closes at scope exit or via
+    /// `close()`.
+    pub fn get_child(self, index: i64) -> Option<Node> {
         if index < 0 || index > 2147483647 {
-            panic(f"xml.Node.get_child: index {index} is outside the supported range");
+            return .None;
         }
-        unsafe {
-            Node { handle: hew_xml_get_child(self.handle, index as i32) }
+        let handle = unsafe {
+            hew_xml_get_child(self.handle, index as i32)
+        }; // INTERNAL-ABI: C ABI index is i32
+        if unsafe {
+            hew_xml_is_element(handle)
+        } < 0 {
+            .None
+        } else {
+            .Some(Node { handle: handle })
         }
-    } // INTERNAL-ABI: C ABI index is i32
+    }
 
     /// Get the concatenated text content of this node and its descendants.
     pub fn get_text(self) -> string {
@@ -81,11 +97,12 @@ impl Node {
         }
     }
 
-    /// Return 1 if this is an element node, 0 if text, -1 if null.
-    pub fn is_element(self) -> i32 { // INTERNAL-ABI: tri-state kind (1=element, 0=text, -1=null)
-        unsafe {
+    /// Return `true` if this is an element node, or `false` if it is a text
+    /// node.
+    pub fn is_element(self) -> bool {
+        (unsafe {
             hew_xml_is_element(self.handle)
-        }
+        }) == 1 // INTERNAL-ABI: C ABI returns 1=element, 0=text, -1=null
     }
 }
 
@@ -131,6 +148,7 @@ extern "C" {
     fn hew_xml_last_error() -> string;
     fn hew_xml_to_string(node: NodeHandle) -> string;
     fn hew_xml_get_tag(node: NodeHandle) -> string;
+    fn hew_xml_has_attribute(node: NodeHandle, name: string) -> bool;
     fn hew_xml_get_attribute(node: NodeHandle, name: string) -> string;
     fn hew_xml_children_count(node: NodeHandle) -> i32;
     fn hew_xml_get_child(node: NodeHandle, index: i32) -> NodeHandle;

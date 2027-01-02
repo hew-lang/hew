@@ -305,6 +305,25 @@ pub unsafe extern "C" fn hew_proto_msg_get_bytes(
     }
 }
 
+/// Return whether a field with the given number exists as a valid UTF-8
+/// string field in the message.
+///
+/// # Safety
+///
+/// `msg` must be a valid pointer to a [`HewProtoMsg`], or null.
+#[no_mangle]
+pub unsafe extern "C" fn hew_proto_msg_has_string(
+    msg: *const HewProtoMsg,
+    field_number: u32,
+) -> bool {
+    if msg.is_null() {
+        return false;
+    }
+    // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
+    let m = unsafe { &(*msg).message };
+    m.string(field_number).is_some()
+}
+
 /// Get a string field as an owned managed string.
 /// The caller must release the returned pointer with `hew_string_drop`.
 /// Returns canonical empty (null) if the field is missing, has a different
@@ -405,14 +424,22 @@ mod tests {
             let decoded = hew_proto_msg_decode(encoded, out_len);
             assert!(!decoded.is_null());
 
+            assert!(hew_proto_msg_has_string(decoded, 1));
             let s1 = read_and_free_string(hew_proto_msg_get_string(decoded, 1));
             assert_eq!(s1, "Hew language");
 
             assert!(hew_proto_msg_has_field(decoded, 2) == 1);
+            assert!(hew_proto_msg_has_string(decoded, 2));
             assert!(hew_proto_msg_get_string(decoded, 2).is_null());
 
-            // Missing string returns null.
+            // Missing string returns null and has_string returns false.
+            assert!(!hew_proto_msg_has_string(decoded, 99));
             assert!(hew_proto_msg_get_string(decoded, 99).is_null());
+
+            // Varint field is present but is not a string.
+            hew_proto_msg_set_varint_checked(decoded, 3, 7);
+            assert!(hew_proto_msg_has_field(decoded, 3) == 1);
+            assert!(!hew_proto_msg_has_string(decoded, 3));
 
             hew_cabi::mem::buf_free(encoded.cast()); // CSTRING-FREE: sized-block (encoded)
             hew_proto_msg_free(decoded);

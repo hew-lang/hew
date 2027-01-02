@@ -682,6 +682,7 @@ stable-stdlib = [
   "hew_proto_msg_get_string",
   "hew_proto_msg_get_varint",
   "hew_proto_msg_has_field",
+  "hew_proto_msg_has_string",
   "hew_proto_msg_new",
   "hew_proto_msg_set_string_checked",
   "hew_proto_msg_set_varint_checked",
@@ -805,6 +806,7 @@ stable-stdlib = [
   "hew_xml_get_child",
   "hew_xml_get_tag",
   "hew_xml_get_text",
+  "hew_xml_has_attribute",
   "hew_xml_is_element",
   "hew_xml_last_error",
   "hew_xml_parse",
@@ -4974,6 +4976,13 @@ discharge-depth = "shallow"
 result-retention = "transferred"
 
 [[ownership.contracts]]
+symbol = "hew_xml_has_attribute"
+result = "none"
+params = ["borrow", "borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
 symbol = "hew_xml_is_element"
 result = "none"
 params = ["borrow"]
@@ -5112,6 +5121,13 @@ discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_proto_msg_has_field"
+result = "none"
+params = ["borrow", "borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_proto_msg_has_string"
 result = "none"
 params = ["borrow", "borrow"]
 release-symbol = ""

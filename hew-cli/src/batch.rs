@@ -246,10 +246,154 @@ fn claim_streams() -> std::io::Result<(std::fs::File, std::fs::File)> {
     Ok((input.into(), output.into()))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn duplicate_win_handle(
+    source: windows_sys::Win32::Foundation::HANDLE,
+    inherit: bool,
+) -> std::io::Result<windows_sys::Win32::Foundation::HANDLE> {
+    use windows_sys::Win32::Foundation::{
+        DuplicateHandle, DUPLICATE_SAME_ACCESS, FALSE, HANDLE, INVALID_HANDLE_VALUE, TRUE,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    if source.is_null() || source == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "standard handle is unavailable",
+        ));
+    }
+    let mut cloned: HANDLE = std::ptr::null_mut();
+    // SAFETY: `source` is valid per the check above and the pseudo-handle
+    // refers to this process.
+    let ok = unsafe {
+        let process = GetCurrentProcess();
+        DuplicateHandle(
+            process,
+            source,
+            process,
+            &raw mut cloned,
+            0,
+            if inherit { TRUE } else { FALSE },
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    if ok == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(cloned)
+    }
+}
+
+#[cfg(windows)]
+fn redirect_win_fd(
+    target_fd: std::ffi::c_int,
+    source: windows_sys::Win32::Foundation::HANDLE,
+    flags: std::ffi::c_int,
+) -> std::io::Result<windows_sys::Win32::Foundation::HANDLE> {
+    use std::ffi::c_int;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+    };
+
+    extern "C" {
+        fn _open_osfhandle(osfhandle: isize, flags: c_int) -> c_int;
+        fn _dup2(fd1: c_int, fd2: c_int) -> c_int;
+        fn _close(fd: c_int) -> c_int;
+        fn _get_osfhandle(fd: c_int) -> isize;
+    }
+
+    let cloned = duplicate_win_handle(source, true)?;
+    // SAFETY: `_open_osfhandle` takes ownership of `cloned` on success; on
+    // failure we close it here.
+    let temp_fd = unsafe { _open_osfhandle(cloned as isize, flags) };
+    if temp_fd < 0 {
+        let error = std::io::Error::last_os_error();
+        // SAFETY: `_open_osfhandle` did not take ownership.
+        unsafe {
+            CloseHandle(cloned);
+        }
+        return Err(error);
+    }
+    // SAFETY: `temp_fd` is live and `target_fd` is 0 or 1.
+    let status = unsafe { _dup2(temp_fd, target_fd) };
+    let dup_error = (status != 0).then(std::io::Error::last_os_error);
+    // SAFETY: `target_fd` owns its own handle after `_dup2` succeeds.
+    unsafe {
+        _close(temp_fd);
+    }
+    if let Some(error) = dup_error {
+        return Err(error);
+    }
+    // SAFETY: `target_fd` is open after `_dup2`.
+    let installed = unsafe { _get_osfhandle(target_fd) };
+    if installed == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let installed = installed as HANDLE;
+    // Ensure child processes inheriting stdio receive the redirected
+    // standard handle.
+    // SAFETY: `installed` is the live handle owned by `target_fd`.
+    if unsafe { SetHandleInformation(installed, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(installed)
+}
+
+#[cfg(windows)]
+fn claim_streams() -> std::io::Result<(std::fs::File, std::fs::File)> {
+    use std::ffi::c_int;
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+
+    const O_RDONLY: c_int = 0x0000;
+    const O_WRONLY: c_int = 0x0001;
+
+    // Clone the protocol pipes first, non-inheritable, before replacing the
+    // standard handles and CRT descriptors.
+    // SAFETY: `GetStdHandle` queries the process standard handles.
+    let (raw_stdin, raw_stdout, raw_stderr) = unsafe {
+        (
+            GetStdHandle(STD_INPUT_HANDLE),
+            GetStdHandle(STD_OUTPUT_HANDLE),
+            GetStdHandle(STD_ERROR_HANDLE),
+        )
+    };
+    let input_handle = duplicate_win_handle(raw_stdin, false)?;
+    let output_handle = match duplicate_win_handle(raw_stdout, false) {
+        Ok(handle) => handle,
+        Err(error) => {
+            // SAFETY: `input_handle` is not yet wrapped in a `File`.
+            unsafe {
+                CloseHandle(input_handle);
+            }
+            return Err(error);
+        }
+    };
+    // SAFETY: `input_handle` is freshly duplicated and owned uniquely here.
+    let input = unsafe { std::fs::File::from_raw_handle(input_handle) };
+    // SAFETY: `output_handle` is freshly duplicated and owned uniquely here.
+    let output = unsafe { std::fs::File::from_raw_handle(output_handle) };
+
+    let null = std::fs::File::open("NUL")?;
+    let null_installed = redirect_win_fd(0, null.as_raw_handle(), O_RDONLY)?;
+    let err_installed = redirect_win_fd(1, raw_stderr, O_WRONLY)?;
+    // SAFETY: `null_installed` stays open in CRT descriptor 0.
+    let stdin_ok = unsafe { SetStdHandle(STD_INPUT_HANDLE, null_installed) } != 0;
+    // SAFETY: `err_installed` stays open in CRT descriptor 1.
+    let stdout_ok = stdin_ok && unsafe { SetStdHandle(STD_OUTPUT_HANDLE, err_installed) } != 0;
+    if !stdout_ok {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((input, output))
+}
+
+#[cfg(not(any(unix, windows)))]
 #[expect(
     clippy::unnecessary_wraps,
-    reason = "the Unix version can fail, and both have one caller"
+    reason = "Unix and Windows can fail, and all targets share one caller"
 )]
 fn claim_streams() -> std::io::Result<(std::io::Stdin, std::io::Stdout)> {
     Ok((std::io::stdin(), std::io::stdout()))
@@ -668,5 +812,84 @@ read -r line; echo '{"ticket":3,"output":{"exit":1,"stdout":"shared","stderr":""
             assert_eq!(answer["timed_out"], true);
             assert_eq!(answer["exit"], serde_json::Value::Null);
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::io::Read as _;
+    use std::process::Stdio;
+
+    const PROBE_ENV: &str = "HEW_BATCH_CLAIM_STREAMS_PROBE";
+
+    #[test]
+    fn claim_streams_isolates_protocol_pipes_from_stray_stdout() {
+        if std::env::var_os(PROBE_ENV).is_some() {
+            let (mut input, mut output) = claim_streams().expect("claim_streams succeeds");
+            // Stray writes from Rust, a child process, and stdin reads must
+            // stay off the protocol pipes.
+            println!("stray-rust-stdout");
+            std::io::stdout().flush().unwrap();
+            let status = Command::new("cmd")
+                .args(["/C", "echo stray-child-stdout"])
+                .status()
+                .expect("spawn cmd");
+            assert!(status.success());
+
+            let mut from_stdin = String::new();
+            std::io::stdin().read_to_string(&mut from_stdin).unwrap();
+            assert!(from_stdin.is_empty(), "redirected stdin must be empty");
+
+            let mut request = String::new();
+            BufReader::new(&mut input).read_line(&mut request).unwrap();
+            assert_eq!(request, "ping\n");
+            output.write_all(b"pong\n").unwrap();
+            output.flush().unwrap();
+            return;
+        }
+
+        let current = std::env::current_exe().unwrap();
+        let mut child = Command::new(current)
+            .args([
+                "--exact",
+                "batch::windows_tests::claim_streams_isolates_protocol_pipes_from_stray_stdout",
+                "--nocapture",
+            ])
+            .env(PROBE_ENV, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.as_mut().unwrap().write_all(b"ping\n").unwrap();
+        drop(child.stdin.take());
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "probe failed\nstdout: {stdout}\nstderr: {stderr}"
+        );
+        assert!(
+            stdout.lines().any(|line| line == "pong"),
+            "missing protocol reply on stdout: {stdout}"
+        );
+        assert!(
+            !stdout.contains("stray-rust-stdout"),
+            "rust stdout leaked to protocol pipe: {stdout}"
+        );
+        assert!(
+            !stdout.contains("stray-child-stdout"),
+            "child stdout leaked to protocol pipe: {stdout}"
+        );
+        assert!(
+            stderr.contains("stray-rust-stdout"),
+            "missing rust stdout on stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("stray-child-stdout"),
+            "missing child stdout on stderr: {stderr}"
+        );
     }
 }

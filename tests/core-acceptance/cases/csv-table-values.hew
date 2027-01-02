@@ -6,9 +6,9 @@ fn main() {
             assert(table.rows() == 2);
             assert(table.cols() == 2);
             println(table.hdrs[0]);
-            println(table.get_by_name(0, "name"));
+            println(table.get_by_name(0, "name").expect("name cell"));
             println(table.data[0][1]);
-            println(table.get(1, 0));
+            println(table.get(1, 0).expect("row 1 col 0"));
         }
         .Err(error) => panic(f"{error}"),
     }

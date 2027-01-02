@@ -438,6 +438,15 @@ impl Node {
         }
     }
 
+    /// Return whether the named attribute is present on this element node.
+    #[must_use]
+    pub fn has_attribute(&self, name: &str) -> bool {
+        let XmlNodeKind::Element { attributes, .. } = &self.0 else {
+            return false;
+        };
+        attributes.iter().any(|(key, _)| key == name)
+    }
+
     /// Return the named attribute, or an empty string if absent.
     #[must_use]
     pub fn attribute(&self, name: &str) -> &str {

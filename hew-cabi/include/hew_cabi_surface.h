@@ -5083,6 +5083,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "HewProtoMsg, u32, ) -> i32\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_proto_msg_has_string",
+     "{\"native\": \"fn hew_proto_msg_has_string( *const HewProtoMsg, u32, ) "
+     "-> bool\", \"wasm32-wasip1\": \"fn hew_proto_msg_has_string( *const "
+     "HewProtoMsg, u32, ) -> bool\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_proto_msg_new",
      "{\"native\": \"fn hew_proto_msg_new() -> *mut HewProtoMsg\", "
      "\"wasm32-wasip1\": \"fn hew_proto_msg_new() -> *mut HewProtoMsg\"}",
@@ -7753,6 +7759,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "HewXmlNode) -> *mut HewString\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_xml_has_attribute",
+     "{\"native\": \"fn hew_xml_has_attribute( *const HewXmlNode, *const "
+     "HewString, ) -> bool\", \"wasm32-wasip1\": \"fn hew_xml_has_attribute( "
+     "*const HewXmlNode, *const HewString, ) -> bool\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_xml_is_element",
      "{\"native\": \"fn hew_xml_is_element( *const HewXmlNode) -> i32\", "
      "\"wasm32-wasip1\": \"fn hew_xml_is_element( *const HewXmlNode) -> i32\"}",

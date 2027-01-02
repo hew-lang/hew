@@ -14797,6 +14797,29 @@
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": {
+        "discharge_depth": "none",
+        "params": [
+          "borrow",
+          "borrow"
+        ],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_proto_msg_has_string( *const HewProtoMsg, u32, ) -> bool",
+        "wasm32-wasip1": "fn hew_proto_msg_has_string( *const HewProtoMsg, u32, ) -> bool"
+      },
+      "symbol": "hew_proto_msg_has_string"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
         "discharge_depth": "deep",
         "params": [],
         "release_symbol": "hew_proto_msg_free",
@@ -23766,6 +23789,29 @@
         "wasm32-wasip1": "fn hew_xml_get_text( *const HewXmlNode) -> *mut HewString"
       },
       "symbol": "hew_xml_get_text"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [
+          "borrow",
+          "borrow"
+        ],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_xml_has_attribute( *const HewXmlNode, *const HewString, ) -> bool",
+        "wasm32-wasip1": "fn hew_xml_has_attribute( *const HewXmlNode, *const HewString, ) -> bool"
+      },
+      "symbol": "hew_xml_has_attribute"
     },
     {
       "availability": [

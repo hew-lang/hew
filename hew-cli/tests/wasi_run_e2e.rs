@@ -2275,12 +2275,13 @@ fn main() {
     let msg = protobuf.new();
     msg.set_varint(1, 42);
     msg.set_string(2, "hew");
-    println(f"{msg.has_field(1)}:{msg.get_varint(1, 0)}:{msg.get_string(2)}");
+    let text = msg.get_string(2).expect("string field");
+    println(f"{msg.has_field(1)}:{msg.get_varint(1, 0)}:{text}");
     msg.close();
 
     // std.encoding.xml (parse, inspect, serialize, well-formedness)
     let doc = xml.parse("<root id=\"7\"><item>ok</item></root>").expect("xml parse");
-    println(doc.get_attribute("id") + "|" + doc.to_string());
+    println(doc.get_attribute("id").expect("id attribute") + "|" + doc.to_string());
     println(xml.parse("<unclosed").is_ok());
     doc.close();
 }

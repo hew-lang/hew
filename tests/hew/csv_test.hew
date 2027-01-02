@@ -28,8 +28,8 @@ fn test_parse_get_by_index() {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
-    assert(tbl.get(0, 0) == "Alice");
-    assert(tbl.get(1, 1) == "25");
+    assert(tbl.get(0, 0) == .Some("Alice"));
+    assert(tbl.get(1, 1) == .Some("25"));
 }
 
 #[test]
@@ -38,8 +38,8 @@ fn test_parse_get_by_name() {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
-    assert(tbl.get_by_name(0, "name") == "Alice");
-    assert(tbl.get_by_name(0, "age") == "30");
+    assert(tbl.get_by_name(0, "name") == .Some("Alice"));
+    assert(tbl.get_by_name(0, "age") == .Some("30"));
 }
 
 #[test]
@@ -48,28 +48,28 @@ fn test_parse_header_names() {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
-    assert(tbl.header(0) == "first");
-    assert(tbl.header(1) == "last");
+    assert(tbl.header(0) == .Some("first"));
+    assert(tbl.header(1) == .Some("last"));
 }
 
 // ── Boundary / error ─────────────────────────────────────────────────
 #[test]
-fn test_parse_get_out_of_bounds_returns_empty() {
+fn test_parse_get_out_of_bounds_returns_none() {
     var tbl = match csv.parse("x\n1") {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
-    assert(tbl.get(99, 0) == "");
-    assert(tbl.get(0, 99) == "");
+    assert(tbl.get(99, 0) == .None);
+    assert(tbl.get(0, 99) == .None);
 }
 
 #[test]
-fn test_parse_get_by_name_missing_column_returns_empty() {
+fn test_parse_get_by_name_missing_column_returns_none() {
     var tbl = match csv.parse("name\nAlice") {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
-    assert(tbl.get_by_name(0, "nonexistent") == "");
+    assert(tbl.get_by_name(0, "nonexistent") == .None);
 }
 
 // ── Quoted-field parsing ──────────────────────────────────────────────
@@ -81,7 +81,7 @@ fn test_parse_quoted_field_with_comma_parses_as_one_field() {
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
     assert(tbl.cols() == 2);
-    assert(tbl.get_by_name(0, "city") == "Portland, OR");
+    assert(tbl.get_by_name(0, "city") == .Some("Portland, OR"));
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn test_parse_escaped_quote_in_quoted_field_decoded() {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
-    assert(tbl.get_by_name(0, "quote") == "say \"hi\"");
+    assert(tbl.get_by_name(0, "quote") == .Some("say \"hi\""));
 }
 
 // ── Property round-trip (parse_no_headers → header naming) ───────────
@@ -102,9 +102,9 @@ fn test_parse_no_headers_generates_synthetic_headers() {
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
     // Synthetic headers are col0, col1
-    assert(tbl.header(0) == "col0");
-    assert(tbl.header(1) == "col1");
-    assert(tbl.get(0, 0) == "a");
+    assert(tbl.header(0) == .Some("col0"));
+    assert(tbl.header(1) == .Some("col1"));
+    assert(tbl.get(0, 0) == .Some("a"));
 }
 
 // ── Empty input ───────────────────────────────────────────────────────
@@ -140,8 +140,8 @@ fn test_parse_trailing_newline_yields_one_data_row() {
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
     assert(tbl.rows() == 1);
-    assert(tbl.get(0, 0) == "1");
-    assert(tbl.get(0, 1) == "2");
+    assert(tbl.get(0, 0) == .Some("1"));
+    assert(tbl.get(0, 1) == .Some("2"));
 }
 
 // ── parse_no_headers: multi-row multi-col ────────────────────────────
@@ -154,9 +154,9 @@ fn test_parse_no_headers_three_rows_three_cols_data() {
     };
     assert(tbl.rows() == 3);
     assert(tbl.cols() == 3);
-    assert(tbl.get(0, 0) == "1");
-    assert(tbl.get(1, 1) == "5");
-    assert(tbl.get(2, 2) == "9");
+    assert(tbl.get(0, 0) == .Some("1"));
+    assert(tbl.get(1, 1) == .Some("5"));
+    assert(tbl.get(2, 2) == .Some("9"));
 }
 
 #[test]
@@ -174,12 +174,12 @@ fn test_parse_every_cell_distinct_no_row_aliasing() {
     };
     assert(tbl.rows() == 3);
     assert(tbl.cols() == 2);
-    assert(tbl.get(0, 0) == "r0a");
-    assert(tbl.get(0, 1) == "r0b");
-    assert(tbl.get(1, 0) == "r1a");
-    assert(tbl.get(1, 1) == "r1b");
-    assert(tbl.get(2, 0) == "r2a");
-    assert(tbl.get(2, 1) == "r2b");
+    assert(tbl.get(0, 0) == .Some("r0a"));
+    assert(tbl.get(0, 1) == .Some("r0b"));
+    assert(tbl.get(1, 0) == .Some("r1a"));
+    assert(tbl.get(1, 1) == .Some("r1b"));
+    assert(tbl.get(2, 0) == .Some("r2a"));
+    assert(tbl.get(2, 1) == .Some("r2b"));
 }
 
 #[test]
@@ -190,9 +190,9 @@ fn test_parse_no_headers_three_cols_get_by_name() {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
-    assert(tbl.get_by_name(0, "col0") == "a");
-    assert(tbl.get_by_name(0, "col2") == "c");
-    assert(tbl.get_by_name(1, "col1") == "e");
+    assert(tbl.get_by_name(0, "col0") == .Some("a"));
+    assert(tbl.get_by_name(0, "col2") == .Some("c"));
+    assert(tbl.get_by_name(1, "col1") == .Some("e"));
 }
 
 // ── Independent tables ────────────────────────────────────────────────
@@ -206,19 +206,19 @@ fn test_two_tables_are_independent() {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
-    assert(tbl1.get_by_name(0, "x") == "1");
-    assert(tbl2.get_by_name(0, "q") == "4");
+    assert(tbl1.get_by_name(0, "x") == .Some("1"));
+    assert(tbl2.get_by_name(0, "q") == .Some("4"));
 }
 
 // ── Out-of-range header access ────────────────────────────────────────
 #[test]
-fn test_header_out_of_range_returns_empty() {
-    // header(col) bounds-checks and returns "" for col >= hdrs.len().
+fn test_header_out_of_range_returns_none() {
+    // header(col) bounds-checks and returns .None for col >= hdrs.len().
     let tbl = match csv.parse("a,b\n1,2") {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
-    assert(tbl.header(99) == "");
+    assert(tbl.header(99) == .None);
 }
 
 // ── Embedded newlines in quoted fields (RFC 4180 §2.6) ───────────────
@@ -231,8 +231,8 @@ fn test_parse_embedded_lf_in_quoted_field_preserved() {
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
     assert(tbl.rows() == 1);
-    assert(tbl.get(0, 0) == "line1\nline2");
-    assert(tbl.get(0, 1) == "2");
+    assert(tbl.get(0, 0) == .Some("line1\nline2"));
+    assert(tbl.get(0, 1) == .Some("2"));
 }
 
 #[test]
@@ -244,8 +244,8 @@ fn test_parse_crlf_row_terminator_produces_correct_rows() {
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
     assert(tbl.rows() == 2);
-    assert(tbl.get_by_name(0, "name") == "Alice");
-    assert(tbl.get_by_name(1, "age") == "25");
+    assert(tbl.get_by_name(0, "name") == .Some("Alice"));
+    assert(tbl.get_by_name(1, "age") == .Some("25"));
 }
 
 #[test]
@@ -256,8 +256,8 @@ fn test_parse_mixed_lf_and_crlf_terminators() {
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
     assert(tbl.rows() == 2);
-    assert(tbl.get(0, 0) == "1");
-    assert(tbl.get(1, 0) == "3");
+    assert(tbl.get(0, 0) == .Some("1"));
+    assert(tbl.get(1, 0) == .Some("3"));
 }
 
 #[test]
@@ -269,21 +269,20 @@ fn test_parse_crlf_inside_quoted_field_preserved() {
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
     assert(tbl.rows() == 1);
-    assert(tbl.get(0, 0) == "x\r\ny");
+    assert(tbl.get(0, 0) == .Some("x\r\ny"));
 }
 
 #[test]
 fn test_parse_empty_quoted_field() {
-    // An empty quoted field ("") should decode to the empty string, not a
-    // two-character literal.
+    // An empty quoted field ("") should decode to .Some(""), not .None.
     let tbl = match csv.parse("a,b,c\n1,\"\",3") {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
     assert(tbl.rows() == 1);
-    assert(tbl.get(0, 1) == "");
-    assert(tbl.get(0, 0) == "1");
-    assert(tbl.get(0, 2) == "3");
+    assert(tbl.get(0, 1) == .Some(""));
+    assert(tbl.get(0, 0) == .Some("1"));
+    assert(tbl.get(0, 2) == .Some("3"));
 }
 
 #[test]
@@ -296,7 +295,7 @@ fn test_parse_embedded_newline_with_escaped_quote_in_same_field() {
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
     assert(tbl.rows() == 1);
-    assert(tbl.get(0, 0) == "say \"hi\"\nbye");
+    assert(tbl.get(0, 0) == .Some("say \"hi\"\nbye"));
 }
 
 #[test]
@@ -309,7 +308,7 @@ fn test_parse_trailing_crlf_yields_correct_row_count() {
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
     assert(tbl.rows() == 1);
-    assert(tbl.get(0, 0) == "1");
+    assert(tbl.get(0, 0) == .Some("1"));
 }
 
 // ── Malformed quote states are refused, not silently repaired ─────────
@@ -328,7 +327,7 @@ fn test_parse_rejects_an_unterminated_quoted_field() {
 #[test]
 fn test_parse_rejects_text_after_a_closing_quote() {
     match csv.parse("a,b\n\"x\"junk,y") {
-        .Ok(tbl) => panic(f"expected junk after a closing quote to be rejected, got {tbl.get(0, 0)}"),
+        .Ok(tbl) => panic(f"expected junk after a closing quote to be rejected, got {tbl.get(0, 0):?}"),
         .Err(.TextAfterQuote { row, column }) => {
             assert(row == 2);
             assert(column == 4);
@@ -340,7 +339,7 @@ fn test_parse_rejects_text_after_a_closing_quote() {
 #[test]
 fn test_parse_rejects_a_quote_inside_an_unquoted_field() {
     match csv.parse("a,b\nx\"y,z") {
-        .Ok(tbl) => panic(f"expected a bare quote to be rejected, got {tbl.get(0, 0)}"),
+        .Ok(tbl) => panic(f"expected a bare quote to be rejected, got {tbl.get(0, 0):?}"),
         .Err(.UnescapedQuote { row, column }) => {
             assert(row == 2);
             assert(column == 2);
@@ -354,8 +353,8 @@ fn test_parse_preserves_a_multiline_quoted_field() {
     match csv.parse("a,b\n\"line1\nline2\",z") {
         .Ok(tbl) => {
             assert(tbl.rows() == 1);
-            assert(tbl.get(0, 0) == "line1\nline2");
-            assert(tbl.get(0, 1) == "z");
+            assert(tbl.get(0, 0) == .Some("line1\nline2"));
+            assert(tbl.get(0, 1) == .Some("z"));
         }
         .Err(reason) => panic(f"a multiline quoted field must parse: {reason}"),
     }
@@ -365,8 +364,8 @@ fn test_parse_preserves_a_multiline_quoted_field() {
 fn test_parse_preserves_an_escaped_quote() {
     match csv.parse("a,b\n\"say \"\"hi\"\"\",z") {
         .Ok(tbl) => {
-            assert(tbl.get(0, 0) == "say \"hi\"");
-            assert(tbl.get(0, 1) == "z");
+            assert(tbl.get(0, 0) == .Some("say \"hi\""));
+            assert(tbl.get(0, 1) == .Some("z"));
         }
         .Err(reason) => panic(f"an escaped quote must parse: {reason}"),
     }
@@ -377,8 +376,8 @@ fn test_parse_accepts_an_empty_quoted_field_as_an_empty_value() {
     match csv.parse("a,b\n\"\",z") {
         .Ok(tbl) => {
             assert(tbl.rows() == 1);
-            assert(tbl.get(0, 0) == "");
-            assert(tbl.get(0, 1) == "z");
+            assert(tbl.get(0, 0) == .Some(""));
+            assert(tbl.get(0, 1) == .Some("z"));
         }
         .Err(reason) => panic(f"an empty quoted field must parse: {reason}"),
     }
@@ -460,10 +459,10 @@ fn test_parse_span_slicing_edge_cases() {
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
     assert(tbl.rows() == 2);
-    assert(tbl.get(0, 0) == "\"");
-    assert(tbl.get(0, 1) == "a\"b\r\n雪\"c");
-    assert(tbl.get(0, 2) == "x\ry");
-    assert(tbl.get(1, 0) == "1");
-    assert(tbl.get(1, 1) == "");
-    assert(tbl.get(1, 2) == "");
+    assert(tbl.get(0, 0) == .Some("\""));
+    assert(tbl.get(0, 1) == .Some("a\"b\r\n雪\"c"));
+    assert(tbl.get(0, 2) == .Some("x\ry"));
+    assert(tbl.get(1, 0) == .Some("1"));
+    assert(tbl.get(1, 1) == .Some(""));
+    assert(tbl.get(1, 2) == .Some(""));
 }

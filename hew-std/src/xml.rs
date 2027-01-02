@@ -111,6 +111,30 @@ pub unsafe extern "C" fn hew_xml_get_tag(node: *const HewXmlNode) -> *mut HewStr
     string_from_str(n.inner.tag())
 }
 
+/// Return whether an XML element node has the named attribute.
+///
+/// Returns `false` if the attribute is not present, the node is a text node,
+/// or `node` is null.
+///
+/// # Safety
+///
+/// `node` must be a valid pointer to a [`HewXmlNode`], or null.
+/// `name` must be null (canonical empty) or a live managed string handle.
+#[no_mangle]
+pub unsafe extern "C" fn hew_xml_has_attribute(
+    node: *const HewXmlNode,
+    name: *const HewString,
+) -> bool {
+    if node.is_null() {
+        return false;
+    }
+    // SAFETY: name is null (canonical empty) or a live managed string handle.
+    let attr_name = unsafe { string_as_str(name) };
+    // SAFETY: node is a valid HewXmlNode pointer per caller contract.
+    let n = unsafe { &*node };
+    n.inner.has_attribute(attr_name)
+}
+
 /// Get an attribute value by name from an XML element node.
 ///
 /// Returns an owned managed string containing the attribute value if found.
@@ -440,20 +464,28 @@ mod tests {
 
     #[test]
     fn parse_with_attributes() {
-        let node = parse(r#"<item id="42" colour="red">Test</item>"#);
+        let node = parse(r#"<item id="42" empty="" colour="red">Test</item>"#);
         assert!(!node.is_null());
 
         // SAFETY: node is a valid HewXmlNode from parse.
         unsafe {
             let id_key = ManagedString::new("id");
+            assert!(hew_xml_has_attribute(node, id_key.as_ptr()));
             let id_val = hew_xml_get_attribute(node, id_key.as_ptr());
             assert_eq!(read_and_free_string(id_val), "42");
 
+            let empty_key = ManagedString::new("empty");
+            assert!(hew_xml_has_attribute(node, empty_key.as_ptr()));
+            let empty_val = hew_xml_get_attribute(node, empty_key.as_ptr());
+            assert_eq!(read_and_free_string(empty_val), "");
+
             let colour_key = ManagedString::new("colour");
+            assert!(hew_xml_has_attribute(node, colour_key.as_ptr()));
             let colour_val = hew_xml_get_attribute(node, colour_key.as_ptr());
             assert_eq!(read_and_free_string(colour_val), "red");
 
             let missing_key = ManagedString::new("missing");
+            assert!(!hew_xml_has_attribute(node, missing_key.as_ptr()));
             let missing_val = hew_xml_get_attribute(node, missing_key.as_ptr());
             assert_eq!(read_and_free_string(missing_val), "");
 

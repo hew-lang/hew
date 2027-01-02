@@ -39,7 +39,7 @@ fn test_parse_child_tag() {
         .Ok(node) => node,
         .Err(reason) => panic(f"{reason}"),
     };
-    let child = root.get_child(0);
+    let child = root.get_child(0).expect("first child");
     assert(child.get_tag() == "item");
     child.close();
     root.close();
@@ -51,18 +51,20 @@ fn test_parse_attribute() {
         .Ok(node) => node,
         .Err(reason) => panic(f"{reason}"),
     };
-    assert(root.get_attribute("id") == "42");
+    assert(root.get_attribute("id") == .Some("42"));
     root.close();
 }
 
 #[test]
-fn test_is_element_returns_positive_for_element() {
-    let root = match xml.parse("<a/>") {
+fn test_is_element_returns_true_for_element_and_false_for_text() {
+    let root = match xml.parse("<a>hi</a>") {
         .Ok(node) => node,
         .Err(reason) => panic(f"{reason}"),
     };
-    // is_element == 1 for element nodes
-    assert((root.is_element() as i64) == 1);
+    assert(root.is_element());
+    let text = root.get_child(0).expect("text child");
+    assert(!text.is_element());
+    text.close();
     root.close();
 }
 
@@ -77,23 +79,26 @@ fn test_close_no_panic() {
 }
 
 #[test]
-fn test_missing_attribute_returns_empty() {
-    let root = match xml.parse("<a/>") {
+fn test_missing_attribute_returns_none_and_empty_returns_some() {
+    let root = match xml.parse("<a empty=\"\"/>") {
         .Ok(node) => node,
         .Err(reason) => panic(f"{reason}"),
     };
-    assert(root.get_attribute("missing") == "");
+    assert(root.get_attribute("missing") == .None);
+    assert(root.get_attribute("empty") == .Some(""));
     root.close();
 }
 
 #[test]
-#[should_panic]
-fn test_get_child_rejects_index_that_would_wrap_to_zero() {
+fn test_get_child_out_of_range_returns_none() {
     let root = match xml.parse("<root><child/></root>") {
         .Ok(node) => node,
         .Err(reason) => panic(f"{reason}"),
     };
-    root.get_child(4294967296);
+    assert(root.get_child(-1).is_none());
+    assert(root.get_child(1).is_none());
+    assert(root.get_child(4294967296).is_none());
+    root.close();
 }
 
 // ── Malformed input ───────────────────────────────────────────────────
@@ -180,7 +185,7 @@ fn test_parse_preserves_a_well_formed_document() {
     match xml.parse("<root a=\"1\"><kid>hi</kid></root>") {
         .Ok(node) => {
             assert(node.get_tag() == "root");
-            assert(node.get_attribute("a") == "1");
+            assert(node.get_attribute("a") == .Some("1"));
             assert(node.children_count() == 1);
             assert(node.get_text() == "hi");
             node.close();
@@ -204,7 +209,7 @@ fn test_parse_preserves_predefined_entities() {
 fn test_parse_decodes_entities_in_attributes() {
     match xml.parse("<root label=\"a &lt; b &amp; &quot;q&quot;\"/>") {
         .Ok(node) => {
-            assert(node.get_attribute("label") == "a < b & \"q\"");
+            assert(node.get_attribute("label") == .Some("a < b & \"q\""));
             node.close();
         }
         .Err(reason) => panic(f"attribute entities must expand: {reason}"),

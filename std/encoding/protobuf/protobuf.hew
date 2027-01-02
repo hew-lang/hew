@@ -15,7 +15,7 @@
 //!     let msg = protobuf.new();
 //!     msg.set_varint(1, 42);
 //!     msg.set_string(2, "hello");
-//!     let val = msg.get_string(2);
+//!     let val = msg.get_string(2).expect("string field");
 //!     println(val);
 //!     msg.close();
 //! }
@@ -44,13 +44,18 @@ impl Message {
         }; // INTERNAL-ABI: C ABI field_number is i32
     }
 
-    /// Get a string field by field number.
-    ///
-    /// Returns an empty string if the field is not set.
-    pub fn get_string(self, field_number: i64) -> string {
+    /// Get a string field by field number, or `None` if the field is not set,
+    /// has a different wire type, or is not valid UTF-8.
+    pub fn get_string(self, field_number: i64) -> Option<string> {
         validate_field_number(field_number);
-        unsafe {
-            hew_proto_msg_get_string(self.handle, field_number as i32)
+        if unsafe {
+            hew_proto_msg_has_string(self.handle, field_number as i32)
+        } {
+            .Some(unsafe {
+                hew_proto_msg_get_string(self.handle, field_number as i32)
+            })
+        } else {
+            .None
         } // INTERNAL-ABI: C ABI field_number is i32
     }
 
@@ -120,6 +125,7 @@ pub fn new() -> Message {
 extern "C" {
     fn hew_proto_msg_new() -> MessageHandle;
     fn hew_proto_msg_set_string(msg: MessageHandle, field_number: i32, s: string);
+    fn hew_proto_msg_has_string(msg: MessageHandle, field_number: i32) -> bool;
     fn hew_proto_msg_get_string(msg: MessageHandle, field_number: i32) -> string;
     fn hew_proto_msg_set_varint(msg: MessageHandle, field_number: i32, value: i64);
     fn hew_proto_msg_get_varint(msg: MessageHandle, field_number: i32, fallback: i64) -> i64;

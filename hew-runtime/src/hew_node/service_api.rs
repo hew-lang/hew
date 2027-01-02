@@ -478,6 +478,19 @@ fn imported_actor_target(
     })
 }
 
+/// Refuse a direct one-way submission against an imported remote actor with
+/// the exact stale/authorization/backpressure reason before touching the wire.
+pub(crate) fn refuse_direct_imported_actor(
+    service: &ImportedService,
+    dispatch: *const c_void,
+    message: i32,
+) -> AskError {
+    match imported_actor_target(service, dispatch, message) {
+        Ok(_) => AskError::Backpressure,
+        Err(err) => err,
+    }
+}
+
 /// Borrow a prepared actor request during authenticated encoding. Its actor
 /// call remains the owner until the request is taken or cleanup completes.
 /// # Safety
@@ -494,17 +507,9 @@ pub(crate) unsafe fn start_imported_actor_call(
     reply_size: usize,
     deadline_ns: i64,
     waker: *const crate::wake::HewWaker,
-    mode: crate::request_state::RequestAdmission,
+    kind: crate::request_state::RequestKind,
 ) -> *mut HewRemoteCall {
-    // Only the destination can acknowledge admission. An interceptor must
-    // retain the unaccepted request before any bytes can reach the wire.
-    let target = imported_actor_target(service, dispatch, message).and_then(|target| {
-        if mode.immediate {
-            Err(AskError::Backpressure)
-        } else {
-            Ok(target)
-        }
-    });
+    let target = imported_actor_target(service, dispatch, message);
     // SAFETY: the source retains its wrapper until this operation is freed,
     // which covers a request that is encoded once its connection has room.
     unsafe {
@@ -527,7 +532,7 @@ pub(crate) unsafe fn start_imported_actor_call(
             reply_size,
             deadline_ns,
             waker,
-            mode.kind,
+            kind,
             delivery,
         )
     }

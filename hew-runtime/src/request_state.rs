@@ -29,11 +29,23 @@ impl RequestKind {
         }
     }
 
-    /// Compiler-to-runtime submission tag. The caller's permission to park
-    /// is local to one attempt and must never travel with a wire request.
+    /// Compiler-to-runtime submission tag for direct one-way sends. The
+    /// caller's immediate flag is local to one attempt and must never travel
+    /// with a wire request.
     #[must_use]
     pub const fn submission_tag(self, immediate: bool) -> u8 {
         self as u8 | if immediate { IMMEDIATE } else { 0 }
+    }
+
+    /// Decode a direct one-way submission tag and whether the call site is
+    /// immediate (inside an interceptor).
+    pub(crate) fn parse_direct_submission(tag: u8) -> Option<(Self, bool)> {
+        let kind = Self::from_wire(tag & !IMMEDIATE)?;
+        let immediate = tag & IMMEDIATE != 0;
+        match kind {
+            Self::SendDeclared | Self::SendReject => Some((kind, immediate)),
+            _ => None,
+        }
     }
 
     /// Completion calls and stream starts cannot be discarded. The latter
@@ -44,30 +56,6 @@ impl RequestKind {
 }
 
 const IMMEDIATE: u8 = 1 << 7;
-
-#[derive(Clone, Copy)]
-pub(crate) struct RequestAdmission {
-    pub kind: RequestKind,
-    pub immediate: bool,
-}
-
-impl RequestAdmission {
-    pub(crate) const fn acknowledged(kind: RequestKind) -> Self {
-        Self {
-            kind,
-            immediate: false,
-        }
-    }
-
-    pub(crate) fn submission(tag: u8) -> Option<Self> {
-        let kind = RequestKind::from_wire(tag & !IMMEDIATE)?;
-        let immediate = tag & IMMEDIATE != 0;
-        match kind {
-            RequestKind::SendReject | RequestKind::SendDeclared => Some(Self { kind, immediate }),
-            _ => None,
-        }
-    }
-}
 
 /// A request's result preserves proof of refusal separately from an error
 /// received after admission or while the request's fate is unknown.

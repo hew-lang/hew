@@ -268,7 +268,7 @@ pub(crate) unsafe fn try_start_imported_actor_call(
     reply_size: usize,
     deadline_ns: i64,
     waker: *const HewWaker,
-    mode: crate::request_state::RequestAdmission,
+    kind: crate::request_state::RequestKind,
 ) -> Option<ImportedActorCall> {
     // SAFETY: forwarded from caller contract.
     unsafe {
@@ -280,9 +280,27 @@ pub(crate) unsafe fn try_start_imported_actor_call(
             reply_size,
             deadline_ns,
             waker,
-            mode,
+            kind,
         )
     }
+}
+
+/// Refuse a direct one-way submission targeting an imported remote actor.
+/// Returns `None` for local actors without touching the node registry when no
+/// node hooks are installed.
+#[inline]
+pub(crate) fn refuse_direct_imported_actor(
+    token: HewLocalPidId,
+    dispatch: *const std::ffi::c_void,
+    message: i32,
+) -> Option<crate::internal::types::AskError> {
+    imp::host_io::refuse_direct_imported_actor(token, dispatch, message)
+}
+
+/// Whether `token` currently resolves to an imported remote actor.
+#[inline]
+pub(crate) fn is_imported_actor(token: HewLocalPidId) -> bool {
+    imp::host_io::is_imported_actor(token)
 }
 
 #[derive(Clone, Copy)]

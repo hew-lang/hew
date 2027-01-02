@@ -170,6 +170,7 @@ pub(crate) fn enter_root() -> (u32, *mut HewCoroState) {
 
 /// Clear the poll state a turn left behind, between turns.
 pub(crate) fn settle() {
+    wait::clear_cached_wait_state();
     // SAFETY: this thread's own slot; no generated frame is live.
     unsafe { (*slots()).state = std::ptr::null_mut() };
     set_suppressed(0);
@@ -265,6 +266,7 @@ define_turn_hot! {
     release_sink_faults: u32 = 0,
     activations: u64 = 0,
     turn_code: TurnCodeCall = TurnCodeCall::EMPTY,
+    wait_state: wait::CachedWaitState = wait::CachedWaitState::EMPTY,
 }
 
 const _: () = assert!(!std::mem::needs_drop::<TurnHotCells>());
@@ -482,6 +484,16 @@ fn set_turn_code(call: TurnCodeCall) {
 }
 
 #[inline]
+fn get_cached_wait_state() -> wait::CachedWaitState {
+    HOT.with(|hot| hot.wait_state.get())
+}
+
+#[inline]
+fn set_cached_wait_state(state: wait::CachedWaitState) {
+    HOT.with(|hot| hot.wait_state.set(state));
+}
+
+#[inline]
 fn replace_turn_code(call: TurnCodeCall) -> TurnCodeCall {
     HOT.with(|hot| hot.turn_code.replace(call))
 }
@@ -514,6 +526,13 @@ struct TurnLocals {
     rare: Option<Box<TurnRare>>,
 }
 
+impl Drop for TurnLocals {
+    fn drop(&mut self) {
+        let cached = std::mem::replace(&mut self.hot.wait_state, wait::CachedWaitState::EMPTY);
+        cached.discard_if_idle();
+    }
+}
+
 impl TurnLocals {
     /// Take the turn's state, leaving the thread as it is between turns.
     #[inline(never)]
@@ -537,7 +556,7 @@ impl TurnLocals {
 
     /// Put the turn's state back on the thread that resumed it.
     #[inline(never)]
-    fn restore(self) {
+    fn restore(mut self) {
         // SAFETY: this thread's own slot.
         unsafe {
             let slots = slots();
@@ -545,8 +564,11 @@ impl TurnLocals {
             (*slots).state = self.poll.state;
         }
         set_suppressed(self.poll.suppressed);
+        let displaced_wait = HOT.with(|hot| hot.wait_state.get());
         HOT.with(|hot| hot.restore(self.hot));
-        RARE.replace(self.rare);
+        self.hot.wait_state = wait::CachedWaitState::EMPTY;
+        RARE.replace(self.rare.take());
+        displaced_wait.discard_if_idle();
     }
 }
 

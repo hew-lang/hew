@@ -649,9 +649,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "one owned submission and its exact protocol"
+        clippy::too_many_lines,
+        reason = "single one-way submission path with optional compile-time waiting fallback"
     )]
-    pub(super) fn emit_owned_actor_submission(
+    pub(super) fn emit_actor_submission(
         &self,
         request: &CallArgs<'ctx>,
         inline_wrapper: Option<PointerValue<'ctx>>,
@@ -661,59 +662,61 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         snapshot: inkwell::values::StructValue<'ctx>,
         unwind: Option<&PhysicalEdge>,
         policy: hew_types::actor_delivery::SendPolicy,
-        admission: hew_types::actor_delivery::Admission,
+        immediate: bool,
+        can_wait: bool,
         dispatch: PointerValue<'ctx>,
         owns_target: bool,
     ) -> CodegenResult<(IntValue<'ctx>, IntValue<'ctx>, IntValue<'ctx>)> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("submission requires a resumable invocation".into())
-        })?;
         let ptr = self.ctx.ptr_type(AddressSpace::default());
-        let target = self.target_data;
-        let word = self.ctx.ptr_sized_int_type(target, None);
-        let call_slot = frame.shared_actor_call_storage(self.ctx)?;
-        let wake = get_or_declare_external(
-            self.llvm,
-            "hew_coro_state_waker",
-            ptr.fn_type(&[ptr.into()], false),
-        )?;
-        let waker = call_value(
-            &self.builder,
-            wake,
-            &[frame.state.into()],
-            "submission.waker",
-        )?;
-        let quota_status = frame.storage(
-            self.ctx,
-            self.ctx.i32_type().into(),
-            "submission.seal.status",
-        )?;
+        let word = self.ctx.ptr_sized_int_type(self.target_data, None);
+        let frame = self.frame.as_ref().ok_or_else(|| {
+            CodegenError::FailClosed("actor submission requires a resumable invocation".into())
+        })?;
+        let state = frame.state;
+        let wait_slot = if can_wait {
+            frame.shared_actor_call_storage(self.ctx)?
+        } else {
+            ptr.const_null()
+        };
+        let quota_status =
+            self.body_storage(self.ctx.i32_type().into(), "submission.seal.status")?;
         coro::emit_lifetime_start(self.ctx, self.llvm, &self.builder, quota_status)?;
-        self.builder
-            .build_store(quota_status, self.ctx.i32_type().const_zero())
-            .llvm_ctx("initialize checked submission sealing")?;
-        let new = get_or_declare_external_widened(
+        let refused = self
+            .value_emitter()
+            .entry_scratch(self.ctx.bool_type().into(), "submission.refused")?;
+        let discarded = self
+            .value_emitter()
+            .entry_scratch(self.ctx.bool_type().into(), "submission.discarded")?;
+        let message_ty = llvm_type(self.ctx, &self.slot_layout(source)?.repr)?.into_struct_type();
+        let metadata = self
+            .builder
+            .build_struct_gep(
+                message_ty,
+                self.slots[source.0 as usize],
+                3,
+                "submission.metadata.slot",
+            )
+            .llvm_ctx("borrow message metadata for admission")?;
+        let direct = get_or_declare_external_widened(
             self.llvm,
-            if inline_wrapper.is_some() {
-                "hew_actor_submit_init_inline"
-            } else {
-                "hew_actor_submit_init_in_place"
-            },
-            ptr.fn_type(
+            "hew_actor_submit_direct",
+            self.ctx.i32_type().fn_type(
                 &[
-                    ptr.into(),
                     word.into(),
                     self.ctx.i32_type().into(),
                     ptr.into(),
                     word.into(),
                     ptr.into(),
+                    self.ctx.bool_type().into(),
                     ptr.into(),
-                    self.ctx.i64_type().into(),
+                    ptr.into(),
                     self.ctx.i8_type().into(),
                     ptr.into(),
                     ptr.into(),
-                    ptr.into(),
                     self.ctx.bool_type().into(),
+                    ptr.into(),
+                    ptr.into(),
+                    ptr.into(),
                     ptr.into(),
                     ptr.into(),
                 ],
@@ -727,31 +730,21 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             SendPolicy::Declared => RequestKind::SendDeclared,
             SendPolicy::Reject => RequestKind::SendReject,
         };
-        // The original Message owns its snapshot across refusals and retries.
-        let message_ty = llvm_type(self.ctx, &self.slot_layout(source)?.repr)?.into_struct_type();
-        let metadata = self
-            .builder
-            .build_struct_gep(
-                message_ty,
-                self.slots[source.0 as usize],
-                3,
-                "submission.metadata.slot",
-            )
-            .llvm_ctx("borrow message metadata for admission")?;
-        let stamp = self.sender_stamp(metadata)?;
         let mut args = CallArgs::new();
-        args.push(call_slot);
         args.append(request);
-        args.push(waker);
-        args.push(self.request_deadline()?);
-        let immediate = admission == hew_types::actor_delivery::Admission::Immediate;
+        args.push(
+            self.ctx
+                .bool_type()
+                .const_int(u64::from(inline_wrapper.is_some()), false),
+        );
+        args.push(state);
+        args.lend(metadata);
         args.push(
             self.ctx
                 .i8_type()
                 .const_int(u64::from(kind.submission_tag(immediate)), false),
         );
         args.push(payload_release);
-        args.lend(stamp);
         args.push(dispatch);
         args.push(
             self.ctx
@@ -759,18 +752,20 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .const_int(u64::from(owns_target), false),
         );
         args.push(payload_layout);
+        args.push(wait_slot);
+        args.lend(refused);
+        args.lend(discarded);
         args.lend(quota_status);
-        let operation = args
-            .value(&self.builder, new, "submission.operation")?
-            .into_pointer_value();
-        coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, stamp)?;
+        let status = args
+            .value(&self.builder, direct, "submission.direct.status")?
+            .into_int_value();
         if let Some(wrapper) = inline_wrapper {
             coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, wrapper)?;
         }
-        let status = self
+        let seal_status = self
             .builder
             .build_load(self.ctx.i32_type(), quota_status, "submission.seal.status")
-            .llvm_ctx("read checked submission ownership")?
+            .llvm_ctx("read submission quota status")?
             .into_int_value();
         coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, quota_status)?;
         let accepted = self
@@ -779,25 +774,19 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let quota_refused = self
             .ctx
             .append_basic_block(self.value, "submission.quota.refused");
-        let ok = self
+        let quota_ok = self
             .builder
             .build_int_compare(
                 IntPredicate::EQ,
-                status,
+                seal_status,
                 self.ctx.i32_type().const_zero(),
                 "submission.quota.ok",
             )
-            .llvm_ctx("check submission payload reservation")?;
+            .llvm_ctx("check submission quota")?;
         self.builder
-            .build_conditional_branch(ok, accepted, quota_refused)
-            .llvm_ctx("preserve message fields before quota acquisition")?;
+            .build_conditional_branch(quota_ok, accepted, quota_refused)
+            .llvm_ctx("branch on submission quota")?;
         self.builder.position_at_end(quota_refused);
-        if inline_wrapper.is_none() {
-            let free = external_drop(self.ctx, self.llvm, "hew_actor_payload_free")?;
-            self.builder
-                .build_call(free, &[request.values()[2]], "")
-                .llvm_ctx("free unadopted shallow submission wrapper")?;
-        }
         self.initialize_active_fault(hew_runtime::internal::types::HEW_TRAP_HEAP_EXCEEDED)?;
         self.discard_pending_message(source)?;
         if let Some(unwind) = unwind {
@@ -806,47 +795,77 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.emit_propagate_fault()?;
         }
         self.builder.position_at_end(accepted);
-        let missing = self
-            .builder
-            .build_is_null(operation, "submission.not_sealed")
-            .llvm_ctx("check message sealing")?;
-        let unavailable = self
+        let cancelled = self
             .ctx
-            .append_basic_block(self.value, "submission.unavailable");
-        let owned = self.ctx.append_basic_block(self.value, "submission.owned");
-        let done = self.ctx.append_basic_block(self.value, "submission.ready");
+            .append_basic_block(self.value, "submission.cancelled");
+        let live = self.ctx.append_basic_block(self.value, "submission.live");
+        let is_cancelled = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                status,
+                self.ctx.i32_type().const_int((-1_i32) as u64, true),
+                "submission.is_cancelled",
+            )
+            .llvm_ctx("check submission cancellation")?;
         self.builder
-            .build_conditional_branch(missing, unavailable, owned)
-            .llvm_ctx("transfer only sealed message fields")?;
-        self.builder.position_at_end(unavailable);
-        self.builder
-            .build_unconditional_branch(done)
-            .llvm_ctx("return the unsealed message")?;
-        self.builder.position_at_end(owned);
-        self.clear_owned(source)?;
-        // Immediate admission has already transferred the message or retained
-        // an unpublished request. No wait edge or parking continuation exists.
-        if !immediate {
-            self.wait_for_submission(frame, operation, snapshot, unwind)?;
+            .build_conditional_branch(is_cancelled, cancelled, live)
+            .llvm_ctx("branch on submission cancellation")?;
+        self.builder.position_at_end(cancelled);
+        self.initialize_cancellation_fault()?;
+        self.discard_pending_message(source)?;
+        if let Some(unwind) = unwind {
+            self.emit_edge(unwind)?;
+        } else {
+            self.emit_propagate_fault()?;
         }
-        let refused = self
-            .value_emitter()
-            .entry_scratch(self.ctx.bool_type().into(), "submission.refused")?;
-        let discarded = self
-            .value_emitter()
-            .entry_scratch(self.ctx.bool_type().into(), "submission.discarded")?;
-        let take = get_or_declare_external(
-            self.llvm,
-            "hew_actor_submit_take",
-            self.ctx.i32_type().fn_type(&[ptr.into(); 3], false),
-        )?;
-        let mut arguments = CallArgs::new();
-        arguments.push(operation);
-        arguments.lend(refused);
-        arguments.lend(discarded);
-        let status = arguments
-            .value(&self.builder, take, "submission.status")?
-            .into_int_value();
+        self.builder.position_at_end(live);
+        self.clear_owned(source)?;
+        let final_status = if can_wait {
+            let wait = self.ctx.append_basic_block(self.value, "submission.wait");
+            let ready = self.ctx.append_basic_block(self.value, "submission.ready");
+            let must_wait = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::EQ,
+                    status,
+                    self.ctx.i32_type().const_int((-2_i32) as u64, true),
+                    "submission.must_wait",
+                )
+                .llvm_ctx("check whether submission parked")?;
+            let fast_block = self.builder.get_insert_block().unwrap();
+            self.builder
+                .build_conditional_branch(must_wait, wait, ready)
+                .llvm_ctx("enter wait loop only when mailbox or provider blocked")?;
+            self.builder.position_at_end(wait);
+            self.wait_for_submission(frame, wait_slot, snapshot, unwind)?;
+            let take = get_or_declare_external(
+                self.llvm,
+                "hew_actor_submit_take",
+                self.ctx.i32_type().fn_type(&[ptr.into(); 3], false),
+            )?;
+            let mut arguments = CallArgs::new();
+            arguments.push(wait_slot);
+            arguments.lend(refused);
+            arguments.lend(discarded);
+            let wait_status = arguments
+                .value(&self.builder, take, "submission.wait.status")?
+                .into_int_value();
+            self.release_handle(release::Handle::ActorCall, wait_slot)?;
+            let wait_done = self.builder.get_insert_block().unwrap();
+            self.builder
+                .build_unconditional_branch(ready)
+                .llvm_ctx("join waited submission outcome")?;
+            self.builder.position_at_end(ready);
+            let phi = self
+                .builder
+                .build_phi(self.ctx.i32_type(), "submission.status")
+                .llvm_ctx("join direct and waited status")?;
+            phi.add_incoming(&[(&status, fast_block), (&wait_status, wait_done)]);
+            phi.as_basic_value().into_int_value()
+        } else {
+            status
+        };
         let refused = self
             .builder
             .build_load(self.ctx.bool_type(), refused, "submission.was_refused")
@@ -857,53 +876,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_load(self.ctx.bool_type(), discarded, "submission.was_discarded")
             .llvm_ctx("read discard outcome")?
             .into_int_value();
-        if immediate {
-            // Taking a rejection returned its fields. An accepted or discarded
-            // message belongs to the receiver, leaving no caller cleanup to poll.
-            self.free_handle("hew_actor_call_free", operation)?;
-        } else {
-            self.release_handle(release::Handle::ActorCall, operation)?;
-        }
-        let taken = self.builder.get_insert_block().unwrap();
-        self.builder
-            .build_unconditional_branch(done)
-            .llvm_ctx("finish owned admission")?;
-        self.builder.position_at_end(done);
-        let result = self
-            .builder
-            .build_phi(self.ctx.i32_type(), "submission.result")
-            .llvm_ctx("join submission status")?;
-        result.add_incoming(&[
-            (
-                &self.ctx.i32_type().const_int(
-                    hew_runtime::internal::types::AskError::SendFailed as u64,
-                    false,
-                ),
-                unavailable,
-            ),
-            (&status, taken),
-        ]);
-        let refusal = self
-            .builder
-            .build_phi(self.ctx.bool_type(), "submission.refusal")
-            .llvm_ctx("join submission refusal")?;
-        refusal.add_incoming(&[
-            (&self.ctx.bool_type().const_int(1, false), unavailable),
-            (&refused, taken),
-        ]);
-        let dropped = self
-            .builder
-            .build_phi(self.ctx.bool_type(), "submission.discarded")
-            .llvm_ctx("join submission discard")?;
-        dropped.add_incoming(&[
-            (&self.ctx.bool_type().const_zero(), unavailable),
-            (&discarded, taken),
-        ]);
-        Ok((
-            result.as_basic_value().into_int_value(),
-            refusal.as_basic_value().into_int_value(),
-            dropped.as_basic_value().into_int_value(),
-        ))
+        Ok((final_status, refused, discarded))
     }
 
     fn wait_for_submission(

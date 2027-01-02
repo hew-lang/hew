@@ -200,7 +200,7 @@ pub struct HewNativeAsk {
     message: i32,
     envelope: *mut super::HewMsgEnvelope,
     channel: *mut std::ffi::c_void,
-    wake: Option<CapacityWake>,
+    wake: CapacityWake,
     pub(crate) resolved_target: Option<crate::lifetime::live_actors::ActorIncarnation>,
 }
 
@@ -260,7 +260,7 @@ pub(crate) unsafe fn poll_request_admission(
     }
     // SAFETY: the operation retains its unpublished envelope until transfer.
     let mut resolved_target = wait.resolved_target;
-    let mut admit = |capacity: Option<&mut super::CapacityRegistration>| {
+    let admit = |capacity: Option<&mut super::CapacityRegistration>| {
         // SAFETY: this poll retains its unpublished request through each pinned attempt.
         let outcome = unsafe {
             crate::actor::try_submit_native_request_capturing_target(
@@ -280,17 +280,7 @@ pub(crate) unsafe fn poll_request_admission(
             outcome
         }
     };
-    let outcome = match &mut wait.wake {
-        Some(wake) => wake.poll(admit),
-        None => match admit(None) {
-            // Immediate sends never publish a pending transfer or park for
-            // capacity. A rejecting view has already turned WouldWait into Full.
-            super::SendOutcome::TransferPending | super::SendOutcome::WouldWait => {
-                return Err(AskError::Backpressure);
-            }
-            terminal => terminal,
-        },
-    };
+    let outcome = wait.wake.poll(admit);
     if matches!(outcome, super::SendOutcome::ShuttingDown)
         && crate::program_end::refusal_ends_main()
     {
@@ -351,7 +341,7 @@ impl HewNativeAsk {
     }
 
     pub(crate) fn cancel_wait(&mut self) {
-        if let Some(CapacityWake::Registered(entry)) = &mut self.wake {
+        if let CapacityWake::Registered(entry) = &mut self.wake {
             entry.release();
         }
     }
@@ -390,7 +380,7 @@ pub(crate) unsafe fn request_wait_resume(
     waker: *const HewWaker,
     caller: crate::actor_caller::HewCallerStamp,
     state: Option<Arc<crate::request_state::RequestState>>,
-    mode: crate::request_state::RequestAdmission,
+    kind: crate::request_state::RequestKind,
 ) -> Option<HewNativeAsk> {
     if envelope.is_null() {
         return None;
@@ -398,24 +388,18 @@ pub(crate) unsafe fn request_wait_resume(
     // A resumed request receives the new invocation's exact immutable state.
     // SAFETY: the unpublished envelope is exclusive.
     unsafe { (*envelope).request = state };
-    // Immediate submissions never register with a provider or capacity queue.
     // SAFETY: this operation exclusively owns the envelope and borrows the
     // live descriptor until any required readiness references are retained.
     let wake = unsafe {
         crate::reply_channel::hew_reply_channel_retain(channel.cast());
-        if mode.immediate {
-            (*envelope).transfer_waker = None;
-            None
-        } else {
-            let waker = (*envelope)
-                .transfer_waker
-                .get_or_insert_with(|| OwnedWaker::retain(&*waker));
-            Some(CapacityWake::Direct(waker.clone()))
-        }
+        let waker = (*envelope)
+            .transfer_waker
+            .get_or_insert_with(|| OwnedWaker::retain(&*waker));
+        CapacityWake::Direct(waker.clone())
     };
     Some(HewNativeAsk {
         caller,
-        obligated: mode.kind.is_completion(),
+        obligated: kind.is_completion(),
         token,
         message,
         envelope,

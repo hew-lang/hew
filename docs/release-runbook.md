@@ -784,8 +784,9 @@ fi
    command that signs it. The check requires Linux aarch64, identity and
    dependencies, an executed ASan step and assembled release assets. For
    Linux x86-64 it requires a complete CI run: a push of that commit with
-   every job successful, none skipped, and no Linux row in
-   `tests/expected-failures.tsv`. For a final X.Y.0 it also requires
+   every job successful, none skipped except `Runtime proofs` (only pull
+   requests run it; formal verification runs the same proofs), and no Linux
+   row in `tests/expected-failures.tsv`. For a final X.Y.0 it also requires
    every other platform; otherwise it prints their results for the
    assessment in step 1. Its last line is `qualified`, or
    `not qualified:` and what is missing, whatever the other platforms are

@@ -115,12 +115,14 @@ impl TestFailureBatch {
 }
 
 /// The byte offset in `path` of the failure site the runtime reported, when
-/// the site lies in that file. The site table records a project-relative
-/// path, a one-based line and a one-based Unicode scalar column.
+/// the site lies in that file. The site table records a one-based line, a
+/// one-based Unicode scalar column and a path, which is relative to a project
+/// or absolute. An absolute one can have the Windows prefix `\\?\`, which
+/// selectors leave out.
 fn site_offset(event: &Value, path: &Path, source: &str, lines: &[usize]) -> Option<usize> {
     let site = event.pointer("/report/site")?;
     let file = site.get("file")?.as_str()?;
-    if !path.ends_with(file) {
+    if !path.ends_with(hew_compile::display_path(Path::new(file))) {
         return None;
     }
     let line = usize::try_from(site.get("line")?.as_u64()?).ok()?;
@@ -180,5 +182,16 @@ mod tests {
             serde_json::json!({"report": {"site": {"file": "sample.hew", "line": 2, "col": 7}}});
         let offset = site_offset(&event, Path::new("sample.hew"), source, &lines).unwrap();
         assert!(source[offset..].starts_with("panic"));
+    }
+
+    #[test]
+    fn a_failure_site_may_have_the_extended_length_prefix() {
+        let source = "fn fails() { panic() }\n";
+        let lines = compute_line_offsets(source);
+        let event = serde_json::json!({
+            "report": {"site": {"file": r"\\?\C:\app\main.hew", "line": 1, "col": 14}}
+        });
+        let offset = site_offset(&event, Path::new(r"C:\app\main.hew"), source, &lines);
+        assert_eq!(offset, Some(13));
     }
 }

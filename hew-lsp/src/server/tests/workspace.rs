@@ -1,3 +1,5 @@
+use hew_compile::display_path;
+
 use super::*;
 
 // ── Code lens tests ─────────────────────────────────────────────
@@ -79,7 +81,7 @@ fn failed_test_event_uses_fault_site_operands_and_seed_lens() {
     server.documents.insert(uri.clone(), make_doc(source));
     let event = json!({
         "event": "test_finished",
-        "selector": format!("{}::fails", file.display()),
+        "selector": format!("{}::fails", display_path(&file)),
         "outcome": "failed",
         "kind": "assertion",
         "message": "assertion failed",
@@ -148,7 +150,7 @@ fn test_inventory_uses_open_document_and_exact_identity() {
     assert_eq!(entries[0]["identity"], "cart_test.hew::totals");
     assert_eq!(
         entries[0]["selector"],
-        format!("{}::totals", file.display())
+        format!("{}::totals", display_path(&file))
     );
     assert_eq!(entries[0]["uri"], uri.as_str());
     assert_eq!(entries[0]["ignored"], false);
@@ -171,17 +173,17 @@ fn test_inventory_keeps_same_named_tests_in_two_roots_distinct() {
     let right = test_inventory(&documents, &roots, Some(&second));
     assert_eq!(
         left[0]["selector"],
-        format!("{}::totals", first_file.display())
+        format!("{}::totals", display_path(&first_file))
     );
     assert_eq!(
         right[0]["selector"],
-        format!("{}::totals", second_file.display())
+        format!("{}::totals", display_path(&second_file))
     );
     assert_ne!(left[0]["selector"], right[0]["selector"]);
     assert_eq!(left[0]["identity"], "cart_test.hew::totals");
     assert_eq!(
         right[0]["identity"],
-        format!("{}::totals", second_file.display()).replace('\\', "/")
+        format!("{}::totals", display_path(&second_file)).replace('\\', "/")
     );
 }
 

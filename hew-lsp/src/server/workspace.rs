@@ -6,6 +6,7 @@ use hew_analysis::references::count_all_references;
 use hew_analysis::symbols::build_document_symbols;
 use hew_analysis::test_discovery::{discover_benchmarks, discover_tests};
 use hew_analysis::{util::compute_line_offsets, SymbolInfo};
+use hew_compile::display_path;
 use hew_parser::ast::{Item, Program};
 use tower_lsp_server::ls_types::{CodeLens, Command, Location, SymbolInformation, Uri as Url};
 
@@ -18,7 +19,7 @@ use super::{offset_range_to_lsp, span_to_range, DocumentState};
 
 pub(super) fn build_code_lenses(
     doc: &DocumentState,
-    file: &str,
+    path: &Path,
     seeds: &DashMap<String, String>,
 ) -> Vec<CodeLens> {
     let source = &doc.source;
@@ -26,6 +27,7 @@ pub(super) fn build_code_lenses(
     let parse_result = &doc.parse_result;
     let ref_counts = count_all_references(parse_result);
     let mut lenses = Vec::new();
+    let file = display_path(path);
 
     let ref_lens = |range, name: &str| -> CodeLens {
         let count = ref_counts.get(name).copied().unwrap_or(0);
@@ -51,7 +53,7 @@ pub(super) fn build_code_lenses(
             command: Some(Command {
                 title: "\u{25b6} Run file".to_string(),
                 command: "hew.runTest".to_string(),
-                arguments: Some(vec![serde_json::Value::String(file.to_string())]),
+                arguments: Some(vec![serde_json::Value::String(file.clone())]),
             }),
             data: None,
         });
@@ -60,11 +62,11 @@ pub(super) fn build_code_lenses(
     // the run lenses use the expanded program and reference lenses use the parse.
     let mut runner_entries: HashSet<_> = discover_benchmarks(program)
         .iter()
-        .map(|bench| authored_test_span(program, bench, Path::new(file)))
+        .map(|bench| authored_test_span(program, bench, path))
         .collect();
     for declaration in tests {
         let selector = format!("{file}::{}", declaration.name);
-        let span = authored_test_span(program, &declaration, Path::new(file));
+        let span = authored_test_span(program, &declaration, path);
         let range = span_to_range(source, lo, &span);
         runner_entries.insert(span);
         lenses.push(CodeLens {
@@ -275,7 +277,7 @@ fn append_test_items(
         let span = authored_test_span(program, &test, path);
         inventory.push(serde_json::json!({
             "identity": format!("{file}::{}", test.name),
-            "selector": format!("{}::{}", path.display(), test.name),
+            "selector": format!("{}::{}", display_path(path), test.name),
             "uri": uri,
             "range": span_to_range(source, lines, &span),
             "ignored": test.ignored,

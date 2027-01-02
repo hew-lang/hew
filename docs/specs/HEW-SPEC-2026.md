@@ -3665,6 +3665,7 @@ indirect enum Expr {
 - `indirect` applies to the entire enum declaration (not individual variants)
 - All variant payloads are heap-allocated; the enum value itself is a pointer
 - Construction and pattern matching syntax are identical to regular enums
+- A copy is an independent value. Copies of an enum that holds only plain data may share their nodes until one of them is taken apart; a program cannot tell, except by the time and memory it uses
 - Memory is automatically freed when the value goes out of scope (RAII)
 - The compiler generates a drop function that walks the data structure
 

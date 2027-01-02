@@ -2273,6 +2273,9 @@ fn describe_clone(
         | CloneAction::Map(_)
         | CloneAction::Set(_)
         | CloneAction::Array(_) => (CostAction::Retain, format!("retain {name}")),
+        CloneAction::Variant(id) if glue.variant_glue[id.0 as usize].shares_node => {
+            (CostAction::Retain, format!("retain {name}"))
+        }
         CloneAction::Aggregate(_) | CloneAction::Variant(_) | CloneAction::Callable => (
             CostAction::StructuralCopy,
             format!("structural copy {name}"),

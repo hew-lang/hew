@@ -1,0 +1,98 @@
+// A copy of a recursive value shares its nodes. Each level below holds the one
+// under it twice, so the value written out in full would have 2^200 nodes.
+indirect enum Expr {
+    Name(string);
+    Neg(Expr);
+    Pair(i64, Expr, Expr);
+}
+
+fn doubled(depth: i64) -> Expr {
+    var e = Expr.Name(f"leaf {depth}");
+    for level in 1..=depth {
+        let other = e.clone();
+        e = Expr.Pair(level, e, Expr.Neg(other));
+    }
+    e
+}
+
+fn leftmost(e: Expr) -> string {
+    match e {
+        .Name(name) => name,
+        .Neg(inner) => leftmost(inner),
+        .Pair(_, left, _) => leftmost(left),
+    }
+}
+
+fn sum(e: Expr) -> i64 {
+    match e {
+        .Name(name) => name.len(),
+        .Neg(inner) => 0 - sum(inner),
+        .Pair(n, left, right) => n + 2 * sum(left) + sum(right),
+    }
+}
+
+// Takes the children out of a node that other copies may still hold.
+fn children(consume e: Expr) -> Vec<Expr> {
+    var out: Vec<Expr> = Vec.new();
+    match e {
+        .Pair(_, left, right) => {
+            out.push(left);
+            out.push(right);
+        }
+        other => out.push(other),
+    }
+    out
+}
+
+fn renamed(consume e: Expr, name: string) -> Expr {
+    match e {
+        .Name(_) => Expr.Name(name),
+        .Neg(inner) => Expr.Neg(renamed(inner, name)),
+        .Pair(n, left, right) => Expr.Pair(n, renamed(left, name), right),
+    }
+}
+
+// Each copy would need a few kilobytes of its own; the actor keeps a hundred.
+#[max_heap(16384)]
+actor Keeper {
+    var kept: Vec<Expr> = Vec.new();
+
+    receive fn keep(e: Expr, copies: i64) -> i64 {
+        for _ in 0..copies {
+            kept.push(e.clone());
+        }
+        kept.len()
+    }
+
+    receive fn take_apart() -> i64 {
+        var total = 0;
+        while !kept.is_empty() {
+            for child in children(kept.pop()) {
+                total += sum(child) * sum(child);
+            }
+        }
+        total
+    }
+}
+
+fn main() {
+    let deep = doubled(200);
+    println(leftmost(deep));
+    let parts = children(deep.clone());
+    println(parts.len());
+    println(leftmost(parts[1]));
+    println(leftmost(deep));
+    let small = doubled(6);
+    let changed = renamed(small.clone(), "a longer name");
+    println(f"{leftmost(small)}, {leftmost(changed)}");
+    println(f"{sum(small)} {sum(changed)}");
+    let keepers = [spawn Keeper, spawn Keeper];
+    for keeper in keepers {
+        println(keeper.keep(small, 100).expect("the copies fit"));
+    }
+    let totals = [fork keepers[0].take_apart(), fork keepers[1].take_apart()];
+    for total in await totals {
+        println(total.expect("the keeper answers"));
+    }
+    println(sum(small));
+}

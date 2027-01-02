@@ -7334,6 +7334,28 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "hew_cabi::code::HewCodeLeaseSlot, )\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_variant_release_shared",
+     "{\"native\": \"fn hew_variant_release_shared( *mut c_void, unsafe extern "
+     "\\\"C\\\" fn(*mut c_void), *const hew_cabi::code::HewCodeLeaseSlot, "
+     "*const HewManagedValueDescriptor, )\", \"wasm32-wasip1\": \"fn "
+     "hew_variant_release_shared( *mut c_void, unsafe extern \\\"C\\\" fn(*mut "
+     "c_void), *const hew_cabi::code::HewCodeLeaseSlot, *const "
+     "HewManagedValueDescriptor, )\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_variant_retain",
+     "{\"native\": \"fn hew_variant_retain( *mut c_void) -> *mut c_void\", "
+     "\"wasm32-wasip1\": \"fn hew_variant_retain( *mut c_void) -> *mut "
+     "c_void\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_variant_retain_payload",
+     "{\"native\": \"fn hew_variant_retain_payload( *mut c_void, *const "
+     "HewManagedValueDescriptor, )\", \"wasm32-wasip1\": \"fn "
+     "hew_variant_retain_payload( *mut c_void, *const "
+     "HewManagedValueDescriptor, )\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_variant_walk",
      "{\"native\": \"fn hew_variant_walk( *mut HewVariantWalk, HewVariantStep, "
      "*const c_void, *mut c_void, ) -> i32\", \"wasm32-wasip1\": \"fn "

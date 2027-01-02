@@ -12,11 +12,11 @@ use super::{
     PhysicalMapId, PhysicalModule, PhysicalOffload, PhysicalOffloadSlot, PhysicalRepr,
     PhysicalResourceDescriptor, PhysicalResourceId, PhysicalSetDescriptor, PhysicalSetGlue,
     PhysicalSetId, PhysicalSharedDescriptor, PhysicalSharedGlue, PhysicalSharedId, PhysicalStorage,
-    PhysicalTarget, PhysicalTerminator, PhysicalTypeInventory, PhysicalVariantCase,
-    PhysicalVariantDescriptor, PhysicalVariantGlue, PhysicalVariantId, PhysicalVectorDescriptor,
-    PhysicalVectorGlue, PhysicalVectorId, PhysicalVtable, PhysicalVtableId, PhysicalVtableSlot,
-    ReleaseEffects, ResolvedTy, SemFunction, SemModule, SemTerminator, StorageId, StorageOrigin,
-    ValueId, VerifiedPhysicalModule,
+    PhysicalTarget, PhysicalTerminator, PhysicalTypeInventory, PhysicalValueRecipe,
+    PhysicalVariantCase, PhysicalVariantDescriptor, PhysicalVariantGlue, PhysicalVariantId,
+    PhysicalVectorDescriptor, PhysicalVectorGlue, PhysicalVectorId, PhysicalVtable,
+    PhysicalVtableId, PhysicalVtableSlot, ReleaseEffects, ResolvedTy, SemFunction, SemModule,
+    SemTerminator, StorageId, StorageOrigin, ValueId, VerifiedPhysicalModule,
 };
 
 /// An immutable semantic input and its exact demanded physical types.
@@ -692,7 +692,7 @@ pub(crate) fn build_glue(
             })
         })
         .collect::<Result<Vec<_>, PhysicalError>>()?;
-    let variant_glue = variants
+    let mut variant_glue = variants
         .into_iter()
         .map(|(descriptor, own)| {
             let shape = module
@@ -730,6 +730,7 @@ pub(crate) fn build_glue(
                 ty: descriptor.ty.clone(),
                 own,
                 is_indirect: descriptor.is_indirect,
+                shares_node: false,
                 variants,
                 runtime_tags: shape.runtime_tags.clone(),
             })
@@ -773,6 +774,23 @@ pub(crate) fn build_glue(
             })
         })
         .collect::<Result<Vec<_>, PhysicalError>>()?;
+    let sharing: Vec<_> = variant_glue
+        .iter()
+        .map(|glue| {
+            glue.is_indirect
+                && copies_only_plain_data(
+                    glue.id,
+                    &aggregate_glue,
+                    &variant_glue,
+                    &vector_glue,
+                    &map_glue,
+                    &set_glue,
+                )
+        })
+        .collect();
+    for (glue, shares_node) in variant_glue.iter_mut().zip(sharing) {
+        glue.shares_node = shares_node;
+    }
     let shared_glue = inventory
         .shared()
         .map(|descriptor| {
@@ -832,6 +850,59 @@ pub(crate) fn build_glue(
         shared_glue,
         ids,
     })
+}
+
+/// Whether everything a value of this enum can hold is plain data, whose copy
+/// runs no authored `clone` and whose owners a program cannot count.
+fn copies_only_plain_data(
+    root: PhysicalVariantId,
+    aggregates: &[PhysicalAggregateGlue],
+    variants: &[PhysicalVariantGlue],
+    vectors: &[PhysicalVectorGlue],
+    maps: &[PhysicalMapGlue],
+    sets: &[PhysicalSetGlue],
+) -> bool {
+    let mut seen = Vec::new();
+    let mut pending = vec![CloneAction::Variant(root)];
+    while let Some(action) = pending.pop() {
+        if seen.contains(&action) {
+            continue;
+        }
+        seen.push(action);
+        let held: Vec<&PhysicalValueRecipe> = match action {
+            CloneAction::Bitwise | CloneAction::StringRetain | CloneAction::BytesRetain => continue,
+            CloneAction::Aggregate(id) => aggregates[id.0 as usize].fields.iter().collect(),
+            CloneAction::Variant(id) => variants[id.0 as usize]
+                .variants
+                .iter()
+                .flat_map(|case| &case.fields)
+                .collect(),
+            CloneAction::Vector(id) | CloneAction::Array(id) => {
+                vec![&vectors[id.0 as usize].element]
+            }
+            CloneAction::Map(id) => {
+                let glue = &maps[id.0 as usize];
+                vec![&glue.key, &glue.value]
+            }
+            CloneAction::Set(id) => vec![&sets[id.0 as usize].element],
+            CloneAction::User(_)
+            | CloneAction::Encoding
+            | CloneAction::Callable
+            | CloneAction::ActorRetain
+            | CloneAction::ChildrenRetain
+            | CloneAction::RcRetain
+            | CloneAction::WeakRetain
+            | CloneAction::TraitObjectRetain
+            | CloneAction::TraitObjectDetach => return false,
+        };
+        for recipe in held {
+            match (recipe.clone, recipe.destroy) {
+                (_, Some(DestroyAction::Resource(_))) | (None, _) => return false,
+                (Some(action), _) => pending.push(action),
+            }
+        }
+    }
+    true
 }
 
 pub(crate) fn aggregate_shape_ref(

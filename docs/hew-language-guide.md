@@ -2086,7 +2086,7 @@ fn main() {
 }
 ```
 
-Prefix the enum keyword with `indirect` for self-referential variants (AST/tree types). It applies to the whole enum and heap-allocates behind a pointer. Construct and match exactly like a regular enum. (Use it for local values and function args.)
+Prefix the enum keyword with `indirect` for self-referential variants (AST/tree types). It applies to the whole enum and heap-allocates behind a pointer. Construct and match exactly like a regular enum. Copying such a value is cheap: when it holds only plain data, such as numbers, strings and collections, the copy shares the nodes of the original, and a node is copied only if you take it apart while another value still holds it.
 
 ### User-defined generic enum
 
@@ -6431,7 +6431,8 @@ and resource close chosen by the compiler for each source line:
 
 - **Copy kinds:** bit copy (`bit_copy`), atomic reference-count retain
   (`retain` — strings, `bytes`, actor handles, `Rc`/`Weak`, ordinary copies
-  of shared trait objects, and descriptor-backed `Vec`/`HashMap`/`HashSet`/`[T; N]` values),
+  of shared trait objects, descriptor-backed `Vec`/`HashMap`/`HashSet`/`[T; N]` values, and
+  an `indirect enum` of plain data),
   field-by-field structural copy (`structural_copy`), element copy
   (`element_copy` — collection slices, vector appends, map/set projections and
   owned-element cursors), deep copy (`deep_copy` — `bytes` concatenation,

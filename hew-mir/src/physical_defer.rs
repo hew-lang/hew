@@ -1005,6 +1005,7 @@ mod release_graph_tests {
                 ty: tuple.clone(),
                 own: OwnKind::Owned,
                 is_indirect: false,
+                shares_node: false,
                 variants: vec![PhysicalVariantCase {
                     fields: vec![recipe(ResolvedTy::Bytes, OwnKind::Owned)],
                 }],

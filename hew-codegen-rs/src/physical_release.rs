@@ -1353,7 +1353,7 @@ fn body<'ctx>(
                     .builder
                     .build_store(backing.unwrap().2, values.ctx.i8_type().const_zero())
                     .llvm_ctx("retire variant backing at actual disposal")?;
-                values.free_variant_node(node, variant)?;
+                values.free_variant_node(node, glue)?;
             }
             Ok(())
         }

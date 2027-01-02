@@ -11,22 +11,29 @@ use serde::de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, Variant
 pub const YAML_PARSE_SIZE_LIMIT_BYTES: usize = 1024 * 1024;
 
 pub(crate) fn encode(value: &ayaml::Value) -> Result<String, Error> {
+    encode_with_limits(value, &ayaml::Limits::default())
+}
+
+pub(crate) fn encode_with_limits(
+    value: &ayaml::Value,
+    limits: &ayaml::Limits,
+) -> Result<String, Error> {
     let scalar = match value {
         ayaml::Value::Tagged(tagged) => &tagged.value,
         value => value,
     };
     // ayaml's root block indent is relative to column -1. The libyaml reader
     // counts from column 0, so an explicit indent would eat a content column.
-    match scalar {
+    let options = match scalar {
         ayaml::Value::String(text)
             if text.contains('\n') && text.trim_start_matches('\n').starts_with([' ', '\t']) =>
         {
-            let options = ayaml::EmitterOptions::default()
-                .with_scalar_style(Some(ayaml::ScalarStyle::DoubleQuoted));
-            ayaml::to_string_value_with_options(value, &options)
+            ayaml::EmitterOptions::default()
+                .with_scalar_style(Some(ayaml::ScalarStyle::DoubleQuoted))
         }
-        _ => ayaml::to_string_value(value),
-    }
+        _ => ayaml::EmitterOptions::default(),
+    };
+    ayaml::Emitter::new(limits, &options).value_to_string(value)
 }
 
 /// Expansion units any one document may use. Each expanded node costs at

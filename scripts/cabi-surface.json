@@ -4959,6 +4959,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_coro_state_go_on( *const HewCoroState)",
+        "wasm32-wasip1": "fn hew_coro_state_go_on( *const HewCoroState)"
+      },
+      "symbol": "hew_coro_state_go_on"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_coro_state_init_construction( *mut HewCoroState, *const HewCoroState, )",
         "wasm32-wasip1": "fn hew_coro_state_init_construction( *mut HewCoroState, *const HewCoroState, )"
       },

@@ -1,0 +1,47 @@
+// Ordinary work waits for a `#[background]` actor through a stream and through a
+// semaphore. That actor waits for the shutdown, which the program announces
+// since nothing else can move it.
+import std.os;
+import std.semaphore;
+import std.stream;
+
+#[background]
+actor Feeder {
+    let turns: semaphore.Semaphore;
+
+    init(shared: semaphore.Semaphore) {
+        turns = shared;
+    }
+
+    receive fn run(out: stream.Sink<i64>) {
+        turns.acquire();
+        out.send(1).expect("first item");
+        os.wait_for_shutdown();
+        out.send(2).expect("last item");
+        turns.release();
+    }
+}
+
+actor Reader {
+    let turns: semaphore.Semaphore;
+
+    init(shared: semaphore.Semaphore) {
+        turns = shared;
+    }
+
+    receive fn read(items: stream.Stream<i64>) {
+        println(f"{items.recv():?}");
+        println(f"{items.recv():?}");
+        turns.acquire();
+        println("has its turn");
+    }
+}
+
+fn main() {
+    let (out, items): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let turns = semaphore.new(1).expect("semaphore");
+    let feeder = spawn Feeder { shared: turns.clone() };
+    let reader = spawn Reader { shared: turns };
+    mailbox(feeder).run(out).expect("feeder");
+    mailbox(reader).read(items).expect("reader");
+}

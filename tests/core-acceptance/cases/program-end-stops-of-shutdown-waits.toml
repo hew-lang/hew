@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-stops-of-shutdown-waits"
+intent = "The requested stop of a supervisor whose child waits for the shutdown does not hold a program that nothing else can move."
+source = "cases/program-end-stops-of-shutdown-waits.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "child waits\nchild goes on\nchild stopped\n"
+exit = 0
+reports = ""

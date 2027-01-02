@@ -33,21 +33,31 @@ impl Owner {
     }
 }
 
+/// Whose work a wait for Close is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Waiter {
+    /// An open handle, not running code.
+    Handle,
+    /// Code that only a `#[background]` actor's turn waits for.
+    Background,
+    Ordinary,
+}
+
 /// A wait for Close.
 struct Wait {
     owner: Owner,
-    /// Whether ordinary code waits: not an open handle, and not code of a
-    /// `#[background]` actor.
-    ordinary: bool,
+    waiter: Waiter,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
-/// Whether the running code belongs to a `#[background]` actor: a turn of it or
-/// a task that one forked.
-fn in_background() -> bool {
-    crate::actor_names::has_background()
-        && crate::lifetime::live_actors::pin_incarnation(crate::fault::owning_actor())
-            .is_some_and(|pin| pin.actor().is_background())
+impl Waiter {
+    fn current() -> Self {
+        if crate::actor::in_background() == Some(true) {
+            Self::Background
+        } else {
+            Self::Ordinary
+        }
+    }
 }
 
 pub(crate) struct Observers {
@@ -126,7 +136,9 @@ impl Observers {
 
     /// Whether ordinary code waits for Close and runs on after it.
     pub(super) fn has_waiters(&self) -> bool {
-        self.waits.values().any(|wait| wait.ordinary)
+        self.waits
+            .values()
+            .any(|wait| wait.waiter == Waiter::Ordinary)
     }
 }
 
@@ -140,11 +152,15 @@ impl CloseObserver {
     #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::register(Owner::Library, wake)
+        Self::insert(Owner::Library, Waiter::Handle, wake)
     }
 
-    pub(super) fn register(owner: Owner, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        let ordinary = owner != Owner::Library && !in_background();
+    /// The wait of the running code.
+    pub(super) fn of_code(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::insert(Owner::current(), Waiter::current(), wake)
+    }
+
+    fn insert(owner: Owner, waiter: Waiter, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let mut observers = observers();
         if observers.closed {
             drop(observers);
@@ -155,7 +171,7 @@ impl CloseObserver {
         observers.next += 1;
         let wait = Wait {
             owner,
-            ordinary,
+            waiter,
             wake: Box::new(wake),
         };
         observers.waits.insert(id, wait);
@@ -209,13 +225,11 @@ pub(crate) fn observing_tasks() -> usize {
         .count()
 }
 
-/// A signal can wake the root directly, or through the task or actor it awaits.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn awaits_external_request() -> bool {
-    observers()
-        .waits
-        .values()
-        .any(|wait| wait.owner != Owner::Library)
+/// Whether code of the program waits for Close.
+pub(super) fn code_waits_for_close() -> bool {
+    let observers = observers();
+    let mut waits = observers.waits.values();
+    waits.any(|wait| wait.waiter != Waiter::Handle)
 }
 
 /// A parked invocation whose only readiness sources are its retained tasks.

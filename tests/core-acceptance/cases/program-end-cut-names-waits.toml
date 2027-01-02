@@ -4,6 +4,7 @@ intent = "A deadline cut names each cancelled turn's handler and what it waits o
 source = "cases/program-end-cut-names-waits.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
+not_starved = "Its turns have to reach their waits within a shutdown deadline of one second."
 engines = ["threads", "driver", "wasi"]
 deterministic = ""
 

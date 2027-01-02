@@ -5,6 +5,7 @@
 //! retain their pointer-and-length storage, released with the message handle.
 
 use crate::bind_addr::normalize_bind_addr;
+use crate::managed_bytes::bytes_view;
 use crate::socket_io::CancellableTcp;
 use crate::tls::{self, ConnectFailure, KeyExchange, Trust};
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
@@ -1465,7 +1466,7 @@ pub unsafe extern "C" fn hew_ws_send_text(ws: *mut HewWsConn, msg: *const HewStr
 #[no_mangle]
 pub unsafe extern "C" fn hew_ws_send_binary(ws: *mut HewWsConn, data: *const BytesTriple) -> i32 {
     // SAFETY: the caller passes null or a live triple.
-    let data = unsafe { tls::bytes_view(data) };
+    let data = unsafe { bytes_view(data) };
     send_reporting(ws, Message::binary(data.to_vec()), "websocket.send_binary")
 }
 
@@ -2201,7 +2202,7 @@ mod tests {
             (
                 string_as_str(url),
                 string_as_str(protocols),
-                tls::bytes_view(pem),
+                bytes_view(pem),
             )
         };
         native_io::publish_connect(

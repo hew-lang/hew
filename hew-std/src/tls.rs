@@ -5,6 +5,7 @@
 //! programs via FFI. `host` and the result of [`hew_tls_last_error`] use
 //! managed UTF-8 strings; null is the canonical empty string.
 mod native_io;
+use crate::managed_bytes::bytes_view;
 use crate::socket_io::CancellableTcp;
 
 use std::io::{self, Read, Write};
@@ -903,28 +904,6 @@ pub extern "C" fn hew_tls_connect_errno() -> i64 {
 #[no_mangle]
 pub extern "C" fn hew_tls_is_valid(stream: *const HewTlsStream) -> bool {
     !stream.is_null()
-}
-
-/// Borrow the active region of a `bytes` value passed by address.
-///
-/// # Safety
-///
-/// `data` is null or a live `BytesTriple` that outlives the returned slice.
-pub(crate) unsafe fn bytes_view<'a>(data: *const BytesTriple) -> &'a [u8] {
-    // SAFETY: the caller passes null or a live triple.
-    let Some(triple) = (unsafe { data.as_ref() }) else {
-        return &[];
-    };
-    if triple.len == 0 || triple.ptr.is_null() {
-        return &[];
-    }
-    // SAFETY: BytesTriple invariant: ptr+offset..ptr+offset+len is readable.
-    unsafe {
-        std::slice::from_raw_parts(
-            triple.ptr.add(triple.offset as usize).cast_const(),
-            triple.len as usize,
-        )
-    }
 }
 
 /// Return this actor's last TLS client error.

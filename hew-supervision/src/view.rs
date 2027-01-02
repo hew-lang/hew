@@ -87,7 +87,8 @@ impl Forest {
             if slot.declared.set || stays_down || self.is_ruled_out(at, role) {
                 return false;
             }
-            if late && self.is_to_be_taken(at, role) {
+            // One that ends restarts nothing, but can itself come back.
+            if late && !self.is_closing(at) && self.is_to_be_taken(at, role) {
                 return true;
             }
             late |= self.is_late(at, role);
@@ -103,7 +104,8 @@ impl Forest {
     }
 
     /// Whether the restart of a sibling will take `role`: one under way, one
-    /// that waits out a delay, or one that follows a crash or a requested end.
+    /// that waits out a delay, or one that follows a crash or a requested end,
+    /// which can still wait itself.
     fn is_to_be_taken(&self, node: NodeId, role: RoleIx) -> bool {
         self.taker(node, role).is_some()
             || self.unruled_takers(node, role).next().is_some()
@@ -112,8 +114,13 @@ impl Forest {
                 other != role
                     && !self.is_late(node, other)
                     && self.role(node, other).is_some_and(|slot| {
-                        matches!(slot.state, State::Requested(request)
-                            if slot.declared.returns.after(request))
+                        let asked = match slot.state {
+                            State::Requested(request) => Some(request),
+                            // A stop that covers both comes first.
+                            _ if self.holds_stop(node) => None,
+                            _ => self.held_request(node, other),
+                        };
+                        asked.is_some_and(|request| slot.declared.returns.after(request))
                     })
             })
     }
@@ -150,13 +157,15 @@ impl Forest {
             .is_some_and(|slot| slot.occupant.is_some() && slot.state != State::Up)
     }
 
-    /// Whether a request to end `role` waits for a restart to settle.
-    fn holds_request(&self, node: NodeId, role: RoleIx) -> bool {
-        self.waiting.contains_key(&(node, vec![role]))
-            || self.role(node, role).is_some_and(|slot| {
-                matches!(slot.occupant, Some(Occupant::Supervisor(child))
-                    if self.nodes.get(&child).is_some_and(|child| child.held))
-            })
+    /// The request to end `role` that waits for a restart to settle.
+    fn held_request(&self, node: NodeId, role: RoleIx) -> Option<Request> {
+        let waiting = self.waiting.get(&(node, vec![role]));
+        waiting.map(|held| held.rules).or_else(|| {
+            let Some(Occupant::Supervisor(child)) = self.role(node, role)?.occupant else {
+                return None;
+            };
+            self.nodes.get(&child)?.held.then_some(Request::Stop)
+        })
     }
 
     /// Whether a request for the role that `path` reaches from `node` waits
@@ -165,7 +174,9 @@ impl Forest {
     pub fn holds_request_for(&self, node: NodeId, path: &[RoleIx]) -> bool {
         match path {
             [] => false,
-            [role] => self.holds_request(node, *role) && self.ruling(node, *role) != Ruling::Gone,
+            [role] => {
+                self.held_request(node, *role).is_some() && self.ruling(node, *role) != Ruling::Gone
+            }
             [role, below @ ..] => {
                 self.waiting.contains_key(&(node, path.to_vec()))
                     && self.ruling(node, *role) != Ruling::Gone
@@ -179,7 +190,7 @@ impl Forest {
 
     /// The supervisors of `role`: the one it holds, and one under construction
     /// for it.
-    fn below(&self, node: NodeId, role: RoleIx) -> impl Iterator<Item = NodeId> + '_ {
+    pub(super) fn below(&self, node: NodeId, role: RoleIx) -> impl Iterator<Item = NodeId> + '_ {
         self.nodes
             .iter()
             .filter(move |(_, child)| child.parent == Some((node, role)))
@@ -588,6 +599,9 @@ impl Forest {
         }
         if self.delay_of(node, role).is_some() {
             return Ruling::Returning { delayed: true };
+        }
+        if slot.occupant.is_some() && slot.state != State::Up && self.is_abandoned(node) {
+            return Ruling::Gone;
         }
         match slot.state {
             State::Gone => Ruling::Gone,

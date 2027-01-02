@@ -148,6 +148,7 @@ pub enum AsyncIoOp {
     WebSocketRecv,
     HttpAccept,
     HttpRequestBody,
+    HttpRequestBodyBytes,
     HttpRespond,
     HttpSend,
     QuicConnect,
@@ -192,6 +193,7 @@ impl AsyncIoOp {
             | Self::WebSocketRecv
             | Self::HttpAccept
             | Self::HttpRequestBody
+            | Self::HttpRequestBodyBytes
             | Self::HttpRespond
             | Self::QuicConnect
             | Self::QuicAccept
@@ -226,6 +228,7 @@ impl AsyncIoOp {
             | Self::WebSocketRecv
             | Self::HttpAccept
             | Self::HttpRequestBody
+            | Self::HttpRequestBodyBytes
             | Self::HttpRespond
             | Self::HttpSend
             | Self::SmtpConnect
@@ -273,6 +276,7 @@ impl AsyncIoOp {
             Self::WebSocketRecv => "hew_ws_recv_next",
             Self::HttpAccept => "hew_http_server_recv",
             Self::HttpRequestBody => "hew_http_request_body",
+            Self::HttpRequestBodyBytes => "hew_http_request_body_bytes",
             Self::HttpRespond => "hew_http_respond",
             Self::HttpSend => "hew_http_request_hew",
             Self::QuicConnect => "hew_quic_endpoint_connect",
@@ -316,7 +320,7 @@ impl AsyncIoOp {
             Self::WebSocketConnect => "hew_async_ws_connect",
             Self::WebSocketRecv => "hew_async_ws_recv",
             Self::HttpAccept => "hew_async_http_server_recv",
-            Self::HttpRequestBody => "hew_async_http_request_body",
+            Self::HttpRequestBody | Self::HttpRequestBodyBytes => "hew_async_http_request_body",
             Self::HttpRespond => "hew_async_http_respond",
             Self::HttpSend => "hew_async_http_send",
             Self::QuicConnect => "hew_async_quic_connect",
@@ -357,6 +361,7 @@ impl AsyncIoOp {
             Self::WebSocketRecv => AsyncIoResume::Library("hew_async_ws_take_recv"),
             Self::HttpAccept => AsyncIoResume::Library("hew_async_http_take_request"),
             Self::HttpRequestBody => AsyncIoResume::Library("hew_async_http_take_body"),
+            Self::HttpRequestBodyBytes => AsyncIoResume::Library("hew_async_http_take_body_bytes"),
             Self::HttpRespond => AsyncIoResume::Library("hew_async_http_take_respond"),
             Self::HttpSend => AsyncIoResume::Library("hew_async_http_take_response"),
             Self::QuicConnect | Self::QuicAccept => {
@@ -493,11 +498,14 @@ impl AsyncIoOp {
             Self::HttpRequestBody => {
                 runtime_semantic_contract(&[HTTP_REQUEST], FreshOwned(String), &[])
             }
+            Self::HttpRequestBodyBytes => {
+                runtime_semantic_contract(&[HTTP_REQUEST], FreshOwned(Bytes), &[])
+            }
             Self::HttpRespond => {
-                runtime_semantic_contract(&[HTTP_REQUEST, INTEGER, PATH, PATH], BitCopy(I32), &[])
+                runtime_semantic_contract(&[HTTP_REQUEST, INTEGER, PATH, DATA], BitCopy(I32), &[])
             }
             Self::HttpSend => runtime_semantic_contract(
-                &[PATH, PATH, PATH, HEADERS, INTEGER],
+                &[PATH, PATH, DATA, HEADERS, INTEGER],
                 FreshOwned(IoHandle(IoHandleKind::HttpResponse)),
                 &[],
             ),

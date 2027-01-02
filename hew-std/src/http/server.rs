@@ -14,15 +14,17 @@
 use super::runtime::record_failure;
 pub use super::server_entries::*;
 use crate::bind_addr::normalize_bind_addr;
+use crate::managed_bytes::bytes_view;
 use crate::network_runtime::runtime;
 use bytes::Bytes;
 use connection::{plain_response, Body, Content, Outgoing, Wire};
 use hew_cabi::sink::{set_last_error, HewSink};
-use hew_cabi::string::{string_as_bytes, string_as_str, string_from_utf8, HewString};
+use hew_cabi::string::{string_as_str, HewString};
 use hew_runtime::async_io::library::{
     self, start_operation, take_library_result, LibraryOperation, OperationKind,
 };
 use hew_runtime::async_io::HewAsyncIo;
+use hew_runtime::bytes::BytesTriple;
 use hew_runtime::stream::library::content_sink;
 use hew_runtime::wake::HewWaker;
 use http_body::Body as _;
@@ -972,43 +974,30 @@ pub unsafe extern "C" fn hew_async_http_request_body(
     }
 }
 
-/// Take the body as a managed string, or null with this actor's HTTP error set.
+/// Take a finished read's body, or `Err` with this actor's HTTP error set.
+/// `None` when the read was cancelled.
 ///
 /// # Safety
 ///
-/// `operation` is a live body read and `out` is writable pointer storage.
-#[no_mangle]
-pub unsafe extern "C" fn hew_async_http_take_body(
-    operation: *const HewAsyncIo,
-    out: *mut *mut HewString,
-) -> i32 {
+/// `operation` is a live body read.
+pub(super) unsafe fn take_body(operation: *const HewAsyncIo) -> Option<Result<Vec<u8>, ()>> {
     crate::http::client::clear_http_last_error();
-    // SAFETY: the caller owns the matching operation and its output storage.
-    unsafe {
-        *out = std::ptr::null_mut();
-        if let Some(answer) = take_library_result::<ReadBody>(operation) {
-            match answer {
-                ReadBody::Complete(inner) => {
-                    let body = std::mem::take(&mut *inner.read());
-                    match string_from_utf8(&body) {
-                        Ok(text) => *out = text,
-                        Err(_) => crate::http::client::set_http_last_error(
-                            "http.request.body: body is not valid UTF-8",
-                        ),
-                    }
-                }
-                ReadBody::TimedOut => crate::http::client::set_http_last_error_classified(
-                    crate::http::client::HTTP_ERR_TIMED_OUT,
-                    0,
-                    i64::from(library::TIMED_OUT_ERRNO),
-                    "http.request.body: request body read deadline exceeded",
-                ),
-                ReadBody::Failed(detail) => crate::http::client::set_http_last_error(detail),
-            }
-            return 1;
-        }
-        i32::from(record_failure(operation, "http.request.body").is_some())
+    // SAFETY: the caller owns the matching operation.
+    let Some(answer) = (unsafe { take_library_result::<ReadBody>(operation) }) else {
+        // SAFETY: as above.
+        return unsafe { record_failure(operation, "http.request.body") }.map(|_| Err(()));
+    };
+    match answer {
+        ReadBody::Complete(inner) => return Some(Ok(std::mem::take(&mut *inner.read()))),
+        ReadBody::TimedOut => crate::http::client::set_http_last_error_classified(
+            crate::http::client::HTTP_ERR_TIMED_OUT,
+            0,
+            i64::from(library::TIMED_OUT_ERRNO),
+            "http.request.body: request body read deadline exceeded",
+        ),
+        ReadBody::Failed(detail) => crate::http::client::set_http_last_error(detail),
     }
+    Some(Err(()))
 }
 
 /// Send a whole HTTP response and wait until the client's connection has taken
@@ -1020,14 +1009,14 @@ pub unsafe extern "C" fn hew_async_http_take_body(
 /// # Safety
 ///
 /// * `req` is null or a live [`HewHttpRequest`] this call borrows exclusively.
-/// * `content_type` and `body` are live managed string handles (null means
-///   empty), and `waker` is null or live, during submission.
+/// * `content_type` is a live managed string handle and `body` a live `bytes`
+///   value (null means empty), and `waker` is null or live, during submission.
 #[no_mangle]
 pub unsafe extern "C" fn hew_async_http_respond(
     req: *mut HewHttpRequest,
     status: i32,
     content_type: *const HewString,
-    body: *const HewString,
+    body: *const BytesTriple,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
     // SAFETY: the descriptor and all inputs remain live through admission.
@@ -1040,7 +1029,7 @@ pub unsafe extern "C" fn hew_async_http_respond(
                     .take()
                     .ok_or("http.respond: request already responded to")?;
                 let runtime = runtime().map_err(|error| format!("http.respond: {error}"))?;
-                let body = Bytes::copy_from_slice(string_as_bytes(body));
+                let body = Bytes::copy_from_slice(bytes_view(body));
                 Ok((head, inner, body, runtime))
             });
             let (head, inner, body, runtime) = match prepared {

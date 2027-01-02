@@ -729,7 +729,7 @@ pub unsafe extern "C" fn hew_quic_new_client(
     pem: *const BytesTriple,
 ) -> *mut HewQuicEndpoint {
     // SAFETY: the caller keeps the value alive for this borrow.
-    let pem = unsafe { crate::tls::bytes_view(pem) };
+    let pem = unsafe { crate::managed_bytes::bytes_view(pem) };
     let config = crate::tls::client_policy(trust, pem)
         .ok_or_else(|| format!("unknown trust {trust}").into())
         .and_then(|(trust, key_exchange)| {

@@ -445,9 +445,9 @@ pub fn read(file_path: string) -> string fails IoError {
     }
 }
 
-/// What a file can hold: text, written as UTF-8, or bytes.
+/// What a file or an HTTP message can hold: text, written as UTF-8, or bytes.
 pub trait Contents {
-    /// The bytes that go into the file.
+    /// The bytes that are written.
     fn contents(self) -> bytes;
 }
 

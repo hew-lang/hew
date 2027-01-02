@@ -82,7 +82,10 @@ hyper = { version = "1", default-features = false, features = [
   "http1",
   "server",
 ] }
-hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+hyper-util = { version = "0.1", default-features = false, features = [
+  "client-legacy",
+  "tokio",
+] }
 parking_lot = "0.12"
 quinn = { version = "0.11", default-features = false, features = [
   "bloom",

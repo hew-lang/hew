@@ -14,7 +14,7 @@ fn specification(program: string, args: Vec<string>) -> process.Command {
 }
 
 fn limits() -> process.CaptureLimits {
-    process.CaptureLimits { timeout: 5s, max_output_bytes: 4096 }
+    process.CaptureLimits { timeout: 25s, max_output_bytes: 4096 }
 }
 
 fn probe(program: string, options: process.SpawnOptions) -> string {

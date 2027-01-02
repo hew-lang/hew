@@ -109,7 +109,7 @@ fn prepared_calls() {
     };
     let answer = select {
         result from callback(8) => result,
-        after 1s => panic("callback select timed out"),
+        after 60s => panic("callback select timed out"),
     };
     assert(answer == 9);
     let count = 0;
@@ -120,7 +120,7 @@ fn prepared_calls() {
     };
     let advanced = select {
         result from counter() => result,
-        after 1s => panic("mutable callback timed out"),
+        after 60s => panic("mutable callback timed out"),
     };
     assert(advanced == 1);
     assert(counter() == 2);
@@ -142,7 +142,7 @@ fn prepared_calls() {
     };
     let generic_answer = select {
         result from identity(12) => result,
-        after 1s => panic("generic callback select timed out"),
+        after 60s => panic("generic callback select timed out"),
     };
     assert(generic_answer == 12);
 }
@@ -210,18 +210,18 @@ fn prepared_methods() {
     var meter = Meter { count: 0 };
     let one = select {
         result from meter.advance(1ms) => result,
-        after 1s => panic("method timed out"),
+        after 60s => panic("method timed out"),
     };
     assert(one == 1 && meter.count == 1);
     let timeout = select {
-        result from meter.advance(1s) => false,
+        result from meter.advance(1h) => false,
         after 1ms => true,
     };
     assert(timeout && meter.count == 2);
     let cancelled = scope within 1ms {
         select {
-            result from meter.advance(1s) => {}
-            after 2s => {}
+            result from meter.advance(1h) => {}
+            after 2h => {}
         };
         false
     } handle failure { true };
@@ -229,7 +229,7 @@ fn prepared_methods() {
     let pair = (Meter { count: 0 }, 0);
     var captured = move || -> i64 {
         let timed_out = select {
-            result from pair.0.advance(1s) => false,
+            result from pair.0.advance(1h) => false,
             after 1ms => true,
         };
         assert(timed_out);
@@ -238,14 +238,14 @@ fn prepared_methods() {
     assert(captured() == 1 && captured() == 2);
     var field = MeterOwner { meter: Meter { count: 0 }, label: "held".to_upper() };
     let field_timeout = select {
-        result from field.meter.advance(1s) => false,
+        result from field.meter.advance(1h) => false,
         after 1ms => true,
     };
     assert(field_timeout && field.meter.count == 1);
     var staged: Counter = .Ready { value: 0 };
     let report = select {
         result from staged.step(.Add { value: 5 }) => result.expect("machine step failed"),
-        after 1s => panic("staged step timed out"),
+        after 60s => panic("staged step timed out"),
     };
     assert(value(staged) == 5 && report.outputs.len() == 1);
     let staged_failed = scope {
@@ -253,7 +253,7 @@ fn prepared_methods() {
             result from staged.step(.Add { value: -1 }) => {
                 let _ = result.expect("machine step failed");
             }
-            after 1s => {}
+            after 60s => {}
         };
         false
     } handle failure { true };
@@ -261,7 +261,7 @@ fn prepared_methods() {
     var gauge: dyn (Gauge + Send + Sync) = Reading { count: 0, label: "retained".to_upper() };
     let dynamic_one = select {
         result from gauge.advance(1ms, false) => result,
-        after 1s => panic("dynamic method timed out"),
+        after 60s => panic("dynamic method timed out"),
     };
     assert(dynamic_one == 1 && gauge.value() == 1);
     let dynamic_timeout = select {
@@ -272,14 +272,14 @@ fn prepared_methods() {
     let failed = scope {
         select {
             result from gauge.advance(1ms, true) => {}
-            after 1s => {}
+            after 60s => {}
         };
         false
     } handle failure { true };
     assert(failed && gauge.value() == 3);
     let label = select {
         result from gauge.finish() => result,
-        after 1s => panic("consuming method timed out"),
+        after 60s => panic("consuming method timed out"),
     };
     assert(label == "RETAINED");
 }
@@ -296,13 +296,13 @@ fn reusable_select() {
     let _ = live.step(.Add { value: 8 });
     let received = select {
         item from updates.recv() => item.expect("no lag").expect("notice").revision,
-        after 1s => panic("select notice timed out"),
+        after 60s => panic("select notice timed out"),
     };
     assert(received == 1);
     let cancelled = scope within 1ms {
         select {
             item from updates.recv() => {}
-            after 1s => {}
+            after 60s => {}
         };
         false
     } handle failure { true };

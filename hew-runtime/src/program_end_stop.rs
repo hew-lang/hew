@@ -78,8 +78,11 @@ impl ProgramStop {
     /// Terminate every `#[background]` actor and wait until no turn of it runs
     /// on. Its cleanup may still wait for the shutdown.
     pub(super) fn end_background() {
-        // Such an actor can spawn another until it has ended itself.
+        // Such an actor can spawn another until it has ended itself, also after
+        // the others were listed. So the list is whole only if no actor was
+        // spawned between the look and the end of everything on it.
         loop {
+            let spawned = crate::lifetime::live_actors::tracked_so_far();
             let actors = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(
                 StopSelection::Background,
             );
@@ -88,14 +91,14 @@ impl ProgramStop {
                 ends.iter()
                     .any(|(_, end)| !end.is_settled() && !end.cleanup_in_progress())
             };
-            if !runs() {
-                return;
-            }
             while runs() {
                 let edge = super::EdgeSample::take();
                 if runs() && super::wait_for_edge(edge, None, runs) == super::Recovery::Stuck {
                     return;
                 }
+            }
+            if crate::lifetime::live_actors::tracked_so_far() == spawned {
+                return;
             }
         }
     }

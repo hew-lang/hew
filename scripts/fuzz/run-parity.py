@@ -620,6 +620,9 @@ def evaluate(case, compiler, wasmtime, engines, hosts, work, timeout, cap):
             )
             if case.schedule is None or threads:
                 env.pop("HEW_DETERMINISTIC", None)
+                # A case can state its result for these numbers of workers only.
+                if case.workers:
+                    env["HEW_WORKERS"] = str(max(case.workers))
             args = [test] if test else case.argv
             if engine in ("side", "browser"):
                 program = (

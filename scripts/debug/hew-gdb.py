@@ -634,8 +634,10 @@ class HewSteps:
             hold_other_threads(False)
         if gdb.selected_thread():
             if isinstance(self.stop, gdb.BreakpointEvent):
-                numbers = ", ".join(str(b.number) for b in self.stop.breakpoints)
-                gdb.write(f"Breakpoint {numbers}\n")
+                # gdb has already deleted a temporary one.
+                for stop in self.stop.breakpoints:
+                    if stop.is_valid():
+                        gdb.write(f"Breakpoint {stop.number}\n")
             elif isinstance(self.stop, gdb.SignalEvent):
                 gdb.write(f"Program received signal {self.stop.stop_signal}\n")
             gdb.execute("frame")

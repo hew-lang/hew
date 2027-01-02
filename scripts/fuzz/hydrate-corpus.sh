@@ -22,14 +22,17 @@ for target in "${all_targets[@]}"; do
     rm -rf "${corpus_root:?}/$target"
     mkdir -p "$corpus_root/$target"
 done
-rm -rf "${cli_corpus_root:?}/fuzz_diagnostics"
-mkdir -p "$cli_corpus_root/fuzz_diagnostics"
+for target in fuzz_diagnostics fuzz_host_admission; do
+    rm -rf "${cli_corpus_root:?}/$target"
+    mkdir -p "$cli_corpus_root/$target"
+done
 
 seeds=0
 
 # fuzz_diagnostics runs three full `hew check`s per input, about one input a
 # second, so it takes every 20th source seed and every 4th rejected program:
-# a seed set it replays in a few minutes.
+# a seed set it replays in a few minutes. fuzz_host_admission takes the same
+# source seeds and every program that reaches for the host.
 diagnostic_stride_sources=20
 diagnostic_stride_rejects=4
 
@@ -41,6 +44,9 @@ copy_source_seed() {
     done
     if ((seeds % diagnostic_stride_sources == 0)); then
         cp "$src" "$cli_corpus_root/fuzz_diagnostics/$label"
+        cp "$src" "$cli_corpus_root/fuzz_host_admission/$label"
+    elif grep -qE 'extern|unsafe|std\.(os|fs|net|process)' "$src"; then
+        cp "$src" "$cli_corpus_root/fuzz_host_admission/$label"
     fi
     seeds=$((seeds + 1))
 }
@@ -120,7 +126,8 @@ repeat_unit() {
 
 pathological_seed() {
     local label="$1" prefix="$2" unit="$3" count="$4" suffix="$5" out
-    for out in "${source_targets[@]/#/$corpus_root/}" "$cli_corpus_root/fuzz_diagnostics"; do
+    for out in "${source_targets[@]/#/$corpus_root/}" \
+        "$cli_corpus_root/fuzz_diagnostics" "$cli_corpus_root/fuzz_host_admission"; do
         {
             printf '%s' "$prefix"
             repeat_unit "$unit" "$count"

@@ -56,6 +56,16 @@ std::thread_local! {
         NEXT_COUNTER_SHARD.fetch_add(1, Ordering::Relaxed) & (COUNTER_SHARDS - 1);
 }
 
+/// The calling thread's place among `shards` copies of a shared table. Threads
+/// take places in turn, so those of a pool spread evenly.
+pub(crate) fn thread_shard(shards: usize) -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    std::thread_local! {
+        static OWN: usize = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+    OWN.try_with(|own| *own).unwrap_or(0) % shards
+}
+
 #[derive(Debug)]
 pub(crate) struct ShardedCounter {
     #[cfg(not(target_arch = "wasm32"))]

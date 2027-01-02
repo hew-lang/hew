@@ -104,7 +104,7 @@ impl TaskExecution {
     }
 
     pub(crate) fn live_count() -> usize {
-        LIVE_TASKS.load(Ordering::Acquire)
+        LIVE_TASKS.load(Ordering::SeqCst)
     }
 
     pub(crate) fn has_live_tasks() -> bool {
@@ -319,7 +319,9 @@ impl TaskExecution {
         self.wake_frozen_owner();
         if finished {
             wait_graph::finish(&self.wait);
-            LIVE_TASKS.fetch_sub(1, Ordering::Release);
+            LIVE_TASKS.fetch_sub(1, Ordering::SeqCst);
+            // This task may have been all that could still end another's wait.
+            wait_graph::join::report_closed_by_task();
         } else if requeue {
             count_active(&self.wait, true);
             enqueue(self.clone());

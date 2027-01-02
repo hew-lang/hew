@@ -25,3 +25,8 @@ reason = "A child supervisor asks its parent, never the other way round."
 held = "static () at hew-runtime/src/timer_periodic.rs"
 then = "hew_runtime::timer_actor::Request"
 reason = "The timer is new: no other thread can hold its request yet."
+
+[[order]]
+held = "static hew_runtime::actor_native::wait_graph::join::Shard at hew-runtime/src/actor_native_wait_graph_join.rs"
+then = "static hew_runtime::actor_native::wait_graph::join::Shard at hew-runtime/src/actor_native_wait_graph_join.rs"
+reason = "Two shards are always locked in the order of their index."

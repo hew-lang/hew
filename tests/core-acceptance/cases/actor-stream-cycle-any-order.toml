@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-stream-cycle-any-order"
+intent = "A wait cycle through an actor's stream is reported whichever of the hold, the wait and the call comes last, and also when another task ends last."
+source = "cases/actor-stream-cycle-any-order.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "600 of 600 cycles reported\n"
+exit = 0

@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-children-cut-init-answers-its-cleanup-panic"
+intent = "A set member whose init is cut by the end of its supervisor answers Stopping, or Faulted if its cleanup panics."
+source = "cases/supervisor-children-cut-init-answers-its-cleanup-panic.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "stopping\nstopping\nfaulted: cleanup fails\nfaulted: cleanup fails\n"
+exit = 0
+reports = ""

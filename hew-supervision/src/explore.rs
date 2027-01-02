@@ -211,8 +211,9 @@ struct Raised {
     /// Its supervisor had started every child.
     started: bool,
     when: When,
-    /// The restart that has brought the role back since, until it starts over.
-    replaced: Option<RecoveryId>,
+    /// A restart has brought the role back since, and the one that answers for
+    /// the crash has not taken it again because a sibling failed.
+    replaced: bool,
     outcome: Option<Outcome>,
 }
 
@@ -402,6 +403,16 @@ impl World {
             .filter(|(node, role)| self.forest.own_ruling(*node, *role) == Ruling::Gone)
             .collect();
         let commands = self.forest.apply(event, self.now);
+        for (id, fault) in self.forest.faults.walk() {
+            let owner = fault
+                .owner
+                .and_then(|owner| self.forest.recoveries.get(owner));
+            if owner.is_some_and(|restart| restart.taken.contains(&fault.role)) {
+                if let Some(raised) = self.raised.get_mut(&id) {
+                    raised.replaced = false;
+                }
+            }
+        }
         // A supervisor that a restart takes leaves its requests to the next.
         let kept = gone.into_iter().filter(|(node, _)| {
             let parent = self.forest.nodes.get(node).and_then(|node| node.parent);
@@ -536,11 +547,6 @@ impl World {
                     self.is_in_a_group(case, node, role),
                     "restarts a role that its strategy leaves alone"
                 );
-                for raised in self.raised.values_mut() {
-                    if raised.path[0] == (node, role) && raised.replaced == Some(recovery) {
-                        raised.replaced = None;
-                    }
-                }
                 let built = self.built.entry((node, role)).or_default();
                 *built += 1;
                 assert!(
@@ -744,7 +750,7 @@ impl World {
                 "a crash whose role returns counts as lost"
             );
             assert!(
-                raised.replaced.is_none(),
+                !raised.replaced,
                 "a crash whose role was back counts as lost"
             );
         }
@@ -1150,7 +1156,7 @@ impl World {
                         self.failing.remove(&(node, role));
                         for raised in self.raised.values_mut() {
                             if raised.path[0] == (node, role) {
-                                raised.replaced = Some(recovery);
+                                raised.replaced = true;
                             }
                         }
                     }
@@ -1207,7 +1213,7 @@ impl World {
             } else {
                 When::Before
             },
-            replaced: None,
+            replaced: false,
             outcome: None,
         };
         self.raised.insert(fault, raised);

@@ -4,12 +4,24 @@
 // (HEW-SPEC-2026 §5.3).
 import std.failure.{CrashAction, CrashInfo};
 
+actor Gate {
+    var open: bool = false;
+    receive fn pass() {
+        open = true;
+    }
+    receive fn is_open() -> bool {
+        open
+    }
+}
+
 actor Job {
     let name: string;
-    let answer: duration;
-    init(called: string, after: duration) {
+    let other: Gate;
+    let waits: bool;
+    init(called: string, gate: Gate, last: bool) {
         name = called;
-        answer = after;
+        other = gate;
+        waits = last;
         println(f"{called} starts");
     }
     receive fn fail() {
@@ -17,8 +29,11 @@ actor Job {
     }
     #[on(crash)]
     fn crashed(info: CrashInfo) -> CrashAction {
-        sleep(answer);
+        while waits && !other.is_open().expect("gate") {
+            sleep(1ms);
+        }
         println(f"{name} answers");
+        other.pass().expect("gate");
         .Restart
     }
     #[on(stop)]
@@ -27,15 +42,16 @@ actor Job {
     }
 }
 
-supervisor App {
+supervisor App(gate: Gate) {
     strategy: one_for_all;
     intensity: 5 within 60s;
-    child first: Job { called: "first", after: 600ms };
-    child second: Job { called: "second", after: 100ms };
+    child first: Job { called: "first", gate: gate, last: true };
+    child second: Job { called: "second", gate: gate, last: false };
 }
 
 fn main() {
-    let app = spawn App;
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
     let _ = app.first.fail();
     stop(app);
     let _ = app.second.fail();

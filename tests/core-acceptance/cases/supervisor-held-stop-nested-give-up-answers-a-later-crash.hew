@@ -4,13 +4,23 @@
 // (HEW-SPEC-2026 §5.3).
 import std.failure.{CrashAction, CrashInfo};
 
+actor Gate {
+    var open: bool = false;
+    receive fn pass() {
+        open = true;
+    }
+    receive fn is_open() -> bool {
+        open
+    }
+}
+
 actor Job {
     let name: string;
-    let delay: duration;
+    let other: Gate;
     let escalates: bool;
-    init(called: string, after: duration, gives_up_above: bool) {
+    init(called: string, gate: Gate, gives_up_above: bool) {
         name = called;
-        delay = after;
+        other = gate;
         escalates = gives_up_above;
         println(f"{called} starts");
     }
@@ -19,27 +29,32 @@ actor Job {
     }
     #[on(crash)]
     fn crashed(info: CrashInfo) -> CrashAction {
-        sleep(delay);
+        // The child that gives up answers last.
+        while escalates && !other.is_open().expect("gate") {
+            sleep(1ms);
+        }
         println(f"{name} answers");
+        other.pass().expect("gate");
         if escalates { .Escalate } else { .Restart }
     }
 }
 
-supervisor Inner {
+supervisor Inner(gate: Gate) {
     strategy: one_for_one;
     intensity: 5 within 60s;
-    child worker: Job { called: "worker", after: 400ms, gives_up_above: true };
+    child worker: Job { called: "worker", gate: gate, gives_up_above: true };
 }
 
-supervisor App {
+supervisor App(gate: Gate) {
     strategy: one_for_all;
     intensity: 5 within 60s;
-    child inner: Inner;
-    child sibling: Job { called: "sibling", after: 10ms, gives_up_above: false };
+    child inner: Inner { gate: gate };
+    child sibling: Job { called: "sibling", gate: gate, gives_up_above: false };
 }
 
 fn main() {
-    let app = spawn App;
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
     let _ = app.inner.worker.fail();
     stop(app);
     let _ = app.sibling.fail();

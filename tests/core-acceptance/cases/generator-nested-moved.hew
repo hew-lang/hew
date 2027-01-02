@@ -3,10 +3,23 @@
 // real cycle through it is reported.
 import std.stream;
 
+actor Gate {
+    var open: bool = false;
+    receive fn pass() {
+        open = true;
+    }
+    receive fn is_open() -> bool {
+        open
+    }
+}
+
 actor Peer {
+    let reading: Gate;
     receive fn ask(reader: Reader) -> i64 {
-        // Let the reader wait first.
-        sleep(200ms);
+        // The generator has to have moved into the turn that reads it.
+        while !(reading.is_open() handle _ { true }) {
+            sleep(1ms);
+        }
         reader.probe() handle _ { -9 }
     }
 }
@@ -18,10 +31,12 @@ actor Clock {
 }
 
 actor Reader {
+    let reading: Gate;
     receive fn probe() -> i64 {
         5
     }
     receive fn read(consume items: stream.Stream<i64>) -> i64 {
+        let _ = reading.pass();
         items.recv() ?? -1
     }
 }
@@ -61,11 +76,13 @@ actor Maker {
 fn main() {
     let _clock = spawn Clock;
     let maker = spawn Maker;
-    let peer = spawn Peer;
-    let reader = spawn Reader;
+    let reading = spawn Gate;
+    let peer = spawn Peer { reading: reading };
+    let reader = spawn Reader { reading: reading };
     println(f"to an actor {(maker.pass(peer, reader) handle _ { -1 }) < 0}");
-    let other = spawn Peer;
-    let last = spawn Reader;
+    let last_reading = spawn Gate;
+    let other = spawn Peer { reading: last_reading };
+    let last = spawn Reader { reading: last_reading };
     match maker.make(other, last) {
         .Ok(items) => println(f"through main {(last.read(items) handle _ { -1 }) < 0}"),
         .Err(_) => println("no stream"),

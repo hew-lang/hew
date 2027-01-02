@@ -30,7 +30,13 @@ The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
 [language guide](docs/hew-language-guide.md) describe the current language.
 Old spellings and layouts quoted below are history, not current guidance.
 
-## Unreleased
+## Hew 0.16.0
+
+Most programs need the changes under **Source changes**. The compiler names
+each place, and `hew fix` adds the `impl` lines and removes unused imports.
+**Behaviour changes** lists code that still compiles but runs, prints or exits
+differently. **Native, ABI and wire changes** is for native packages, C
+embedders and Rust crates built on Hew's libraries.
 
 ### Source changes
 
@@ -43,6 +49,950 @@ Old spellings and layouts quoted below are history, not current guidance.
   accepted it and did nothing with it. Remove it, and say in the type's doc
   comment what to use instead. The `deprecated` modifier on a wire field is
   unchanged.
+- `std.net.http.codec` replaces the read-loop functions `over_limit`,
+  `request_complete`, `response_over_limit`, `MAX_READS` and `CLIENT_MAX_READS`
+  with readers: `codec.request_reader()` and `codec.response_reader()`. Pass the
+  bytes of each read to `reader.push(data)` until it returns `true` or the
+  connection ends, then call `reader.parse()`. The reader keeps what follows the
+  message, so a loop that also carried `remaining()` over must stop doing so.
+  `parse_request` and `parse_response` still parse text you already hold.
+- `ActorError.Refused` carries the reason a call was refused. Code that builds
+  the error passes a string: `ActorError.Refused("denied")`. A `match` on
+  `.Refused` still compiles; write `.Refused(reason)` to read the reason.
+
+**`tls.TlsOptions` has a new field, `key_exchange`.** Code that starts from
+`tls.options()` needs no change. Code that writes out every field adds
+`key_exchange: .Any`, which keeps the present behaviour. `client.get`, `client.post`, `client.request` and
+`quic.new_client` have a new last parameter with a default. Calls need no change,
+but code that stores one of these functions in a variable passes one more
+argument when it calls it.
+
+- **A trait method with a `where Self: ..` clause needs the bound on the `dyn`
+  type.** With `fn shout(self) -> i64 where Self: Send;` in `Shout`, calling
+  `shout` on a `dyn Shout` is `E_TRAIT_BOUND`, whichever value it holds. Name
+  the bound in the type: `dyn (Shout + Send)`. A type that does not satisfy the
+  clause can become a `dyn Shout` again, for the trait's other methods.
+- **A call answers for the conditions of the impl it runs.** With
+  `impl<T: Shown> Display for Wrap<T>`, a method call or a generic call that
+  uses the impl for a `Wrap<Plain>` is `E_TRAIT_BOUND` at that call. Some of
+  these passed `hew check` and failed later in the build. Implement the bound
+  for the type argument.
+- **`hew check` refuses a call that needs more than 1,024 versions of generic
+  actors, or of generic actor methods** (`E_LIMIT_SPECIALIZATION`). Only
+  `hew build` refused them. Give an intermediate actor a concrete type.
+
+#### Standard library API
+
+**`std.net.broadcast_except` has been removed.** It wrote synchronously to
+every open TCP socket in the process across actor boundaries. Track
+connections explicitly inside an owning actor (for example, a hub actor
+holding a list of peer channels or actors) instead of broadcasting across
+the process-global socket table.
+
+**`cli.ValueKind` has two more variants.** `Required` and `Optional` are the
+kinds of a command's named positional arguments. Add arms for them, or a `_`
+arm, to a `match` that lists every kind:
+
+```hew
+match argument.kind {
+    .Flag => "flag",
+    .Required => "positional",
+    .Optional => "positional",
+    _ => "option",
+}
+```
+
+**A codec's `decode` takes `var self`.** Write `fn decode(var self, buf: bytes)`
+in each `impl stream.Codec<T>`; the body can stay as it is. A program that
+calls `decode` itself needs a `var` binding for the codec.
+
+**`Lines` and `Slip` have constructors.** Replace `stream.Lines {}` with
+`stream.Lines.new()` and `stream.Slip { max: n }` with `stream.Slip.new(n)`.
+
+**`math.clamp` returns the value, not a `Result`.** It takes any ordered type
+instead of `i64` alone. Remove the `?`, `handle` or `expect` that followed it.
+Bounds that may be reversed need a check before the call, because
+`math.clamp` now panics on them. `math.MathError` is removed.
+
+```hew
+import std.math;
+
+fn main() {
+    println(math.clamp(12, 0, 10)); // was: math.clamp(12, 0, 10)?
+    println(math.clamp(1.5, 0.0, 1.0));
+}
+```
+
+**`std.deque`.** A `Deque<T>` is an ordinary value that holds any type.
+
+| Before                       | Now                                                   |
+| ---------------------------- | ----------------------------------------------------- |
+| `let dq = deque.new();`      | `var dq = deque.new();`                               |
+| `deque.Deque`                | `deque.Deque<i64>`                                    |
+| `let item = dq.pop_front();` | `let item = dq.pop_front().expect("a waiting item");` |
+| `dq.close();`                | delete                                                |
+
+**The `…Methods` traits are gone.** `net.ConnectionMethods`,
+`url.UrlMethods`, `xml.NodeMethods` and the like each had one implementor,
+whose methods are now its own. Calls stay as they are. Take the type where a
+bound or an import named the trait.
+
+**`std.iter` has methods instead of functions.** Move the first argument in
+front: `iter.collect(iter.map(v.iter(), f))` becomes `v.iter().map(f).collect()`.
+Remove `import std.iter;` unless the file names a type such as `iter.Map`.
+
+The methods come from traits that every iterator implements. A trait of your
+own that gives an iterator a method with one of these names, such as `count`,
+now makes the call ambiguous. Rename yours, or name the trait in the call:
+`Tally.count(it)`. A method in the type's own `impl` block still wins.
+
+**`std.io.scanner` is read as an iterator.**
+
+| Before                                                     | Now                                                   |
+| ---------------------------------------------------------- | ----------------------------------------------------- |
+| `sc = scanner.scan(sc)` with `has_next(sc)` and `text(sc)` | `for line in sc`, or `sc.next()`, an `Option<string>` |
+| `scanner.next_line(sc)`                                    | `sc.next()`                                           |
+| `scanner.with_split(scanner.from_string(s), .SplitWords)`  | `scanner.from_string(s, .Words)`                      |
+| `scanner.collect(sc)`                                      | `sc.collect()`                                        |
+| `scanner.lines(s)`                                         | `s.lines()`, or `scanner.from_string(s).collect()`    |
+| `scanner.words(s)`                                         | `scanner.from_string(s, .Words).collect()`            |
+| `SplitMode.SplitLines`, `SplitMode.SplitWords`             | `Split.Lines`, `Split.Words`                          |
+
+`s.lines()` also removes a `\r` at the very end of the text.
+
+**One function where two did the same.**
+
+| Before                                             | Now                                                 |
+| -------------------------------------------------- | --------------------------------------------------- |
+| `re.capture_named(text, "year")`                   | `re.capture(text, "year")`                          |
+| `re.find_all_submatch(text)`                       | `re.captures(text)`                                 |
+| `re.captures(text)`, the first match only          | `re.captures(text)`, whose row 0 is the first match |
+| `ctx.set_str(k, v)`, `set_int`, `set_bool`         | `ctx.set(k, v)`                                     |
+| `template.render_template(t, ctx)`                 | `t.render(ctx)`                                     |
+| `template.render(text, ctx)`                       | `template.parse(text)`, then `render(ctx)`          |
+| `datetime.year(t)?` and the other parts            | `(datetime.components(t)?).year`, …                 |
+| `datetime.add_days(t, 2)`, `add_hours(t, 6)`       | `t + 48h`, `t + 6h`                                 |
+| `datetime.diff_secs(a, b)`                         | `a - b`, a `duration`                               |
+| `xml.to_string(node)`, `get_attribute`, `get_text` | the methods `node.to_string()`, …                   |
+| `xml.is_wellformed(text)`                          | `xml.parse(text).is_ok()`                           |
+
+**HTTP.** A content type is a `mime.ContentType`: `.Text`, `.Html`, `.Json`,
+`.Bytes` or `.Other("image/png")`.
+
+| Before                                                  | Now                                                                   |
+| ------------------------------------------------------- | --------------------------------------------------------------------- |
+| `http.listen_with(addr, limits)`                        | `http.listen(addr, .Some(limits))`                                    |
+| `request.body("")`, `request.body("utf-8")`             | `request.body()`                                                      |
+| `request.respond(200, "image/svg+xml", body)`           | `request.respond(200, body, .Other("image/svg+xml"))`                 |
+| `request.respond_text(200, body)`                       | `request.respond(200, body)`                                          |
+| `request.respond_json(200, body)`                       | `request.respond(200, body, .Json)`                                   |
+| `request.respond_stream(200, "text/plain")`             | `request.respond_stream(200)`                                         |
+| `client.get_string(url)?`                               | `let response = client.get(url)?;`, then `response.body()?`           |
+| `client.post_string(…)`, `client.request_string(…)`     | `client.post(…)`, `client.request(…)`, then `body()`                  |
+| `client.post(url, "application/json", body)`            | `client.post(url, body, .Json)`                                       |
+| `codec.build_get(host, path)`                           | `codec.build_request("GET", host, path)`                              |
+| `codec.build_response(200, "text/css", s)`              | `codec.build_response(200, s, .Other("text/css"))`                    |
+| `codec.response_text(200, s)`, `codec.response_json(…)` | `codec.build_response(200, s)`, `codec.build_response(200, s, .Json)` |
+
+**SMTP.** One connection type and one `send`.
+
+| Before                                         | Now                                                      |
+| ---------------------------------------------- | -------------------------------------------------------- |
+| `smtp.connect_tls(host, port, user, password)` | `smtp.connect(host, port, user, password, .ImplicitTls)` |
+| `conn.send_html(from, to, subject, body)`      | `conn.send(from, to, subject, body, .Html)`              |
+| `smtp.send(…)`, `smtp.send_html(…)`            | `smtp.connect(…)`, then `conn.send(…)`                   |
+
+**WebSocket.** `conn.send` takes a `websocket.Message`.
+
+| Before                                    | Now                                           |
+| ----------------------------------------- | --------------------------------------------- |
+| `ws.send_text(s)`, `ws.send_binary(data)` | `ws.send(.Text(s))`, `ws.send(.Binary(data))` |
+| `ws.recv_timeout(3s)`                     | `ws.recv(timeout: 3s)`                        |
+
+**TCP.** `net.connect_timeout(addr, 2s)` is `net.connect(addr, timeout: 2s)`.
+A limit that has already passed returns `TimedOut`, not `InvalidArgument`.
+
+**QUIC.**
+
+| Before                                            | Now                                                 |
+| ------------------------------------------------- | --------------------------------------------------- |
+| `quic.new_client_with_ca(pem)`                    | `quic.new_client(.Pem(pem.to_bytes()))`             |
+| `quic.new_server(addr)`                           | `quic.new_server(addr, .SelfSigned)`                |
+| `quic.new_server_with_tls(addr, cert, key)`       | `quic.new_server(addr, .Pem(cert, key))`            |
+| `stream.send_string(s)`                           | `stream.send(s.to_bytes())`                         |
+| `stream.recv_string()`                            | `utf8.decode(stream.recv()?)`                       |
+| `stream.send_timeout(data, d)`, `recv_timeout(d)` | `stream.send(data, timeout: d)`, `recv(timeout: d)` |
+
+**Processes.**
+
+| Before                                         | Now                               |
+| ---------------------------------------------- | --------------------------------- |
+| `process.start_with_options(command, options)` | `process.start(command, options)` |
+| `command.output_with_options(limits, options)` | `command.output(limits, options)` |
+
+**Files.** The data decides between text and bytes.
+
+| Before                                                | Now                                             |
+| ----------------------------------------------------- | ----------------------------------------------- |
+| `fs.write_bytes(path, data)`                          | `fs.write(path, data)`                          |
+| `fs.create_private(path, data)`                       | `fs.create_new(path, data)`                     |
+| `fs.mkdir_mode(path, mode)`, `fs.mkdir_private(path)` | `fs.mkdir(path, .Some(mode))`, `.Some(0o700)`   |
+| `fs.symlink_metadata(path)`                           | `fs.metadata(path, follow_links: false)`        |
+| `path.exists(p)`, `path.is_file(p)`, `path.is_dir(p)` | `fs.exists(p)`, `fs.is_file(p)`, `fs.is_dir(p)` |
+
+**One function per task, with the variant as an argument.** The functions on the
+left are gone:
+
+| Before                                                 | Now                                                        |
+| ------------------------------------------------------ | ---------------------------------------------------------- |
+| `hash.sha256(data)`                                    | `hash.digest(data)`                                        |
+| `hash.sha384(data)`, `hash.sha512(data)`               | `hash.digest(data, .Sha384)`, `hash.digest(data, .Sha512)` |
+| `hash.hmac_sha256(key, data)`                          | `hash.hmac(key, data)`                                     |
+| `compress.gzip_compress(data)`                         | `compress.compress(data, .Gzip)`                           |
+| `compress.gzip_decompress(data, limit)`                | `compress.decompress(data, .Gzip, limit)`                  |
+| `compress.zlib_…`, `compress.deflate_…`                | the same functions with `.Zlib` or `.Deflate`              |
+| `base64.encode_url(data)`                              | `base64.encode(data, .UrlSafe)`                            |
+| `hex.encode_upper(data)`                               | `hex.encode(data, .Upper)`                                 |
+| `password.hash_custom(text, cost)`                     | `password.hash(text, cost)`                                |
+| `fmt.to_hex(n)`, `fmt.to_octal(n)`, `fmt.to_binary(n)` | `fmt.to_base(n, .Hex)`, `.Octal`, `.Binary`                |
+| `mime.is_text(t)`, `mime.is_image(t)`, …               | `mime.kind(t) == .Text`, `.Image`, …                       |
+| `csv.parse_no_headers(text)`                           | `csv.parse(text, headers: false)`                          |
+| `csv.parse_file(path)`                                 | `csv.parse(fs.read(path)?)`; `CsvError.Io` is gone         |
+
+**`jwt.decode` takes the policy, and the `validate` functions are gone.**
+`decode_with_policy(token, secret, algorithm, issuer, audience)` and
+`validate_with_policy` become:
+
+```hew
+let policy = jwt.Policy { issuer: "login", audience: "api" };
+let claims = jwt.decode(token, secret, .Hs256, .Some(policy))?;
+```
+
+Where only the answer matters, use `jwt.decode(…).is_ok()`.
+
+**`std.encoding.binary` takes the byte order as an argument.** The `_le` and
+`_be` functions become `.Little` and `.Big`:
+
+| Before                                                                         | Now                                                           |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| `binary.put_u16_le(v)` and the other `put_` widths                             | `binary.put(v as u16, .Little)`                               |
+| `binary.get_u16_le(buf)` and the other `get_` widths                           | `binary.read<u16>(buf, 0, .Little)`, which returns a `Result` |
+| `binary.read_uint_be(data, at, width)`, `read_int_be`, `put_uint_be(v, width)` | the same name without `_be`, with `.Big` as the last argument |
+| `binary.read_f32_le(data, at)`                                                 | `binary.read<f32>(data, at, .Little)`, an `f32`               |
+| `binary.put_f32_le(v)`                                                         | `binary.put(v as f32, .Little)`                               |
+
+`read` returns the type it is asked for, so a `u16` field is a `u16` and not an
+`i64`. Where the type is known, as in `let port: u16 = binary.read(data, 0, .Big)?`,
+it needs no `<u16>`.
+
+**`std.log` has enums for levels and formats, one `field`, and methods on
+`Logger`.**
+
+| Before                                                  | Now                                                                |
+| ------------------------------------------------------- | ------------------------------------------------------------------ |
+| `log.DEBUG`, `log.JSON`, …                              | `log.Level.Debug`, `log.Format.Json`, …; usually `.Debug`, `.Json` |
+| `log.setup()`                                           | nothing, or `log.set_level(.Info)`                                 |
+| `log.info_with(msg, fields)`                            | `log.info(msg, fields)`                                            |
+| `log.field_int(key, n)`, `field_float`, `field_bool`    | `log.field(key, n)`                                                |
+| `log.new_logger(level, format)`                         | `log.Logger { level: .Debug, format: .Json }`                      |
+| `log.logger_info(logger, msg, fields)`                  | `logger.info(msg, fields)`                                         |
+| `log.logger_level(logger)`, `log.logger_format(logger)` | `logger.level`, `logger.format`                                    |
+
+**JSON, YAML and TOML values.** The three `Value` types are one,
+`std.encoding.value`, and the format is an argument. The typed `json.encode`,
+`json.decode<T>` and their YAML and TOML counterparts stay where they are.
+
+| Before                                                     | Now                                            |
+| ---------------------------------------------------------- | ---------------------------------------------- |
+| `import std.encoding.json;`                                | `import std.encoding.value;`                   |
+| `json.parse(text)`, `yaml.parse(text)`, `toml.parse(text)` | `value.parse(text, .Json)`, `.Yaml`, `.Toml`   |
+| `doc.stringify()`                                          | `doc.stringify(.Json)`, `.Yaml`, `.Toml`       |
+| `json.Value`, `yaml.Value`, `toml.Value`                   | `value.Value`                                  |
+| `json.object()`, `yaml.object()`, `toml.table()`           | `value.object()`                               |
+| `json.array()`, `json.null()`                              | `value.array()`, `value.null()`                |
+| `json.from_int(n)`, `from_u64`, `from_string`, `from_bool` | `value.from(n)`                                |
+| `json.from_float(x)?`                                      | `value.from(x)`                                |
+| `doc.set("port", json.from_int(8080))`                     | `doc.set("port", 8080)`                        |
+| `v.get_int()`, `v.get_u64()`, `v.get_float()`              | `v.get<i64>()`, `v.get<u64>()`, `v.get<f64>()` |
+| `v.get_string()`, `v.get_bool()`                           | `v.get<string>()`, `v.get<bool>()`             |
+| `doc.mapping_keys()`, `doc.keys()`                         | `doc.keys()`, a `Vec<string>`                  |
+| `Kind.Mapping`, `Kind.Table`, `Kind.Sequence`              | `Kind.Object`, `Kind.Object`, `Kind.Array`     |
+
+`Kind.Tagged`, `EncodeError.NonFiniteFloat` and
+`AccessError.UnsupportedMappingKey` are gone. A local variable named `value`
+hides the module, so give it another name.
+
+- `stream.forward_io(from, to)` is now `stream.forward(from, to)`, for a stream
+  of `Result<T, fs.IoError>`. The earlier `forward`, for a stream whose items
+  cannot fail, is removed. Write
+  `for item in from { if to.send(item).is_err() { return; } }` and then
+  `to.finish()`.
+
+**The fields of `StringIter` are private.** They hold positions that only the
+iterator can keep valid. Advance the iterator with `next()` or `next_back()`
+instead of setting `front` and `back`:
+
+```hew
+var chars = "Aé中".iter();
+let _ = chars.next();
+println(chars.next_back() ?? ' ');
+```
+
+#### Traits and generics
+
+**A type declares each trait it meets.** Before, a type with every method of a
+trait met it without an `impl`. Now it needs one, which uses the methods the
+type already has:
+
+```hew
+trait Labelled { fn label(self) -> string; }
+
+type Card { title: string; }
+
+impl Card {
+    fn label(self) -> string { self.title }
+}
+
+impl Labelled for Card {} // new
+
+fn show<T: Labelled>(item: T) { println(item.label()); }
+
+fn main() { show(Card { title: "Ace" }); }
+```
+
+Run `hew fix` to add the line where the type and the trait are in one file. A
+method written in another trait's impl no longer counts: write it in this impl,
+or move it to an `impl Card` block, where both impls find it. An actor whose
+`receive fn`s handle a trait such as `TlsHandler` needs no impl, as before.
+
+#### Methods added outside the receiver’s package
+
+A method added to a type by another package used to be available wherever
+the program loaded its implementation. Import the providing module where
+you use the method, including where an `impl` of a trait takes it from the
+type. For example, if `tools.labels` adds
+`label()` to `model.Card`, add `import tools.labels;` to the module that
+calls `card.label()`. Modules in the package adding the method
+can use it without this import. When you depend on a library
+calling a method supplied by your application, pass a trait implementation
+or a callback into the library instead.
+
+Two packages can add the same method name to a type. If a call sees
+both additions, import only the provider you want in that module. To
+use both implementations in one program, put each call in a separate
+module that imports its provider, then call those modules’ functions.
+
+#### Rust compiler hosts
+
+- Check `HirDiagnosticKind::channel()` and
+  `LowerOutput::into_result()`. Any HIR diagnostic prevents publication.
+  The old severity enum, unused HIR kinds and `ImportedItemKind` are gone.
+  Handle `VecElementLimit`, `LambdaActorCallLimit` and `RecursiveLambdaActor` when matching
+  `TypeErrorKind`. Use `PhysicalError::is_limit` to distinguish a representation
+  limit from an invariant failure. Remove matches on the unused
+  `CodegenError::Unsupported`, `UnsupportedAt` and `FailClosedAt` variants
+  and calls to the removed `CodegenError::span()`.
+- Add `hew_types::LintId::ExtensionShadowsTraitMethod` to exhaustive matches
+  on lint identifiers. Its default level is `Warn`.
+- Handle `MethodSelection::AmbiguousExtensions` when matching method
+  selections. It carries the declarations of the competing methods.
+- `hew_parser::module::Module::items` and
+  `hew_types::stdlib_loader::ModuleInfo::source_items` now hold an
+  `Arc<Vec<Spanned<Item>>>`. Convert a vector with `.into()`, iterate with
+  `.iter()` and use `Arc::make_mut` before editing a module.
+- Read `TypeCheckOutput::selected_builtin_items` directly in place of
+  `selected_builtin_program.items`. Hosts constructing a checker output can
+  initialize `embedded_prelude` with `Default::default()`.
+- Retain an `Arc<hew_compile::CheckedStd>` per `StdKey` with
+  `FrontendOptions::use_std`. The checker’s `DependencyAnalysisCache`,
+  `FinalizationReuse` and the batch reuse counters have been removed.
+- The `fn_sigs`, `type_defs`, `source_function_targets`, `resolved_expr_types`,
+  `resolved_annotation_types` and `resolved_binding_types` fields of
+  `TypeCheckOutput` use `hew_types::LayeredMap`. Hosts can convert
+  a `HashMap` with `.into()`. Initialize `library_lowering` with
+  `Default::default()` for an output without shared functions.
+- `HirItem::Function` holds an `Arc<HirFn>`. Use `.into()` to wrap
+  a function and `Arc::make_mut` before changing a shared function. Initialize
+  `HirModule::function_proofs` with `Default::default()` when building HIR by hand.
+
+#### Language
+
+**A branch may not drop a value.** An `if`, `if let` or `match` used as a
+statement reports each branch that ends in a value nothing uses. Discard it with
+`;`, or bind the whole expression:
+
+```hew
+fn log(line: string) -> i64 {
+    println(line);
+    line.len()
+}
+
+fn main() {
+    let verbose = true;
+    if verbose {
+        log("ready");
+    }
+}
+```
+
+**Unsendable messages are refused where the handler is declared.** A
+`receive fn` with a parameter or reply that holds an `Rc` or `Weak` could be
+declared as long as nothing called it. Send the value it holds instead, or keep
+it in one actor's state.
+
+**One crash hook.** An actor with two `#[on(crash)]` hooks was accepted.
+Combine the bodies.
+
+**A function that returns `Never` may not return.** End its body with `panic`,
+`exit`, an endless `loop` or a call of another such function, or change its
+return type.
+
+**Attributes on imports and macros.** An attribute the compiler does not know
+was ignored in front of an `import` or a `macro`. Remove it.
+
+**Macro patterns.** A capture's follow token is now checked through repetitions,
+so `($($value:expr)*)` and `($($kind:ty),* $name:ident)` are refused. Add a
+separator: `($($value:expr),*)`, `($($kind:ty),* ; $name:ident)`.
+
+**`value is TypeName` is removed.** It never tested anything, because a value's
+type is known. Remove the test, or use `match` to tell an enum's variants apart.
+Rust clients should remove matches on `TypeErrorKind::RedundantIs`.
+
+**Fields and aliases meet the bounds of the types they name.** With
+`type Table<K: Hash + Eq> { … }`, the declarations
+`type Names<K> { by_name: Table<K>; }` and `type Calls = Table<fn(i64) -> i64>;`
+were accepted. Repeat the bound, `type Names<K: Hash + Eq> { … }`, or use a type
+that implements the trait.
+
+### Behaviour changes
+
+**Browser stack exhaustion returns exit code 1.** If the engine exhausts
+its stack before Hew's own check fires, `@hew-lang/wasm-host` now returns
+`status: "exited"` and `exitCode: 1`. Check
+`result.error === "StackOverflow (215)"` in place of matching a browser
+message on a `"trapped"` result. The host writes the failure to stderr.
+The engine has already unwound the guest, so deferred cleanup and supervisor
+recovery cannot run.
+
+**`hew test` runs tests natively.** Replace `hew test --engine native` with
+`hew test`. For trusted projects, replace `hew test --engine vm` with
+`hew test` as well. Keep the test selector, seed and schedule options.
+
+Native tests run with your account's permissions. For isolated execution in a
+page, use [the browser compiler's test API](hew-browser-compiler/README.md#run-tests-in-a-page).
+
+- If you deny `len_zero_comparison` or treat warnings as errors, an emptiness
+  test on a `HashMap` or `bytes` can now stop the build. Run `hew fix` or
+  change `m.len() == 0` to `m.is_empty()` and `buf.len() > 0` to
+  `!buf.is_empty()`. To keep a particular comparison, put
+  `// hew:allow(len_zero_comparison)` on the line above it.
+- `hew eval` with lines piped into its prompt exits 1 when one of them failed,
+  where it exited 0. The lines after it still run. A script that expects some
+  lines to fail can ignore the status.
+- `codec.build_response`, `codec.response_text` and `codec.response_json`
+  return `BuildError.InvalidField` when given a non-empty body for a 1xx, 204,
+  205 or 304 status, omit `Content-Length` for 1xx, 204 and 304 (205 keeps
+  `Content-Length: 0`), and omit `Content-Type` when `content_type` is empty
+  (RFC 9110 sections 6.4.1, 8.6 and 15). Pass an empty body for those statuses,
+  and pass a non-empty `content_type` if callers expect a `Content-Type` header.
+- **A `match` on a value that is read again copies less.** It copies once each
+  part that the chosen arm binds. An authored `Clone` no longer runs for a
+  payload that no pattern names, or twice for a part of a tuple or record, and
+  `strong_count()` inside the arm no longer counts those extra copies. Code
+  that counted on them should clone the part itself.
+
+**Publishing packages needs a new signing key.** `hew pkg publish` now signs with
+ML-DSA-65 and Ed25519 together. It no longer uses the Ed25519 key in
+`~/.hew/keys/id_ed25519`. On each machine that you publish from, run:
+
+```sh
+hew pkg login
+hew pkg key generate
+```
+
+This creates and registers `~/.hew/keys/id_mldsa65_ed25519`. The old key file
+stays where it is, and packages that it signed still install. A workflow that
+publishes with `--auth github-actions` makes its own key and needs no change.
+
+A private registry must accept `mldsa65-ed25519` keys and serve a proof for each
+version at `/packages/{name}/{version}/proof` before you publish to it with this
+release. Signed packages still install from a registry without proofs, unless
+you list its `signing-keys`.
+
+**Packages from the official registry are downloaded again once.** Hew checks
+the registry's proof for each package, and the ones in your cache from an earlier
+version have none. Before you build offline or with a cache that you carry
+between machines, run `hew pkg install` online in each project.
+
+**Circular package dependencies are always refused.** `hew pkg install` already
+refused packages that depend on each other in a circle, but missed some circles
+that go through an optional dependency. Those now fail too, with `circular
+dependency detected` and the packages on the circle. Turn off the feature that
+adds the optional dependency, or move what both packages share into a third one.
+
+- **Patterns move their parts at the last use.** With
+  `let entry = Entry { rc: Rc.new(1) };` and `entry` never read again,
+  `let Entry { rc } = entry;` leaves `rc.strong_count()` at 1; it was 2. An
+  authored `Clone` of a bound part no longer runs, and a value inside the `Rc`
+  closes when the new name is done with it rather than when `entry`'s scope
+  ends. The same holds for tuple, record and nested patterns in `match` and
+  `if let`. To keep a second holder, copy the field: `let rc = entry.rc;`.
+  Ordinary data behaves as before.
+- The text an interceptor gives to `call.refuse` reaches the caller, on this
+  node or another. It used to go only to the log and traces. Check that those
+  texts say nothing a caller should not learn.
+- A copy of a `Deque` is independent. A function that takes one and pushes to it
+  changes its own copy: return the deque, or keep it in an actor.
+- `pop_front` and `pop_back` return `None` on an empty deque. They trapped with
+  `IndexOutOfBounds`.
+- A child that could not start reports `process: could not launch …`.
+- `stringify` returns an `EncodeError` for what a format cannot say. JSON now
+  refuses NaN and infinity there instead of in `from_float`. A null in a TOML
+  document and a date in a JSON or YAML one are refused the same way.
+- A YAML document keeps its keys in key order, as JSON and TOML did, not in the
+  order they were written. A key that is a number, a bool or null becomes its
+  text. A tag, or a key that is a sequence or a mapping, is a `ParseError`.
+- `array_get` returns `None` for any index past the end. It returned
+  `InvalidIndex` for one above 2147483647.
+- An `AccessError`'s text starts with `value:`, not with the format's name.
+- **`split` and `lines`:** the vector they return has no spare room, so
+  `#[max_heap]` charges exactly its pieces, as it already did in the browser.
+  Five fields cost 40 bytes, not 64. The first `push` to the result now has to
+  grow it: a sixth field makes it 80 bytes, not 64. Raise the `#[max_heap]` of
+  an actor that adds to a split result and was close to its limit.
+- A wait in `#[nowait]` code, or in a callback that must not wait, has the code
+  `E_NOWAIT_SUSPENDS`. It was reported as a general invalid operation.
+  Update scripts that match the code.
+- `import std.math.{min, max};` now warns when only one of the names is used,
+  so a build with `--Werror` can stop. Run `hew fix`, or delete the
+  unused names.
+
+#### Standard library API
+
+**`std.encoding.base64.decode` rejects non-zero trailing padding bits.** Per
+RFC 4648 §3.5, unused bits in the final Base64 quantum must be zero. Non-canonical
+inputs such as `"QR=="`, `"QUJ="`, or unpadded `"QR"` now return
+`Err(DecodeError.InvalidPadding(index))` instead of decoding successfully.
+Re-encode inputs with a compliant Base64 encoder if callers depended on
+lenient decoding.
+
+**`std.text.semver.matches` returns `false` for empty or blank requirement
+lists.** Requirement strings containing no comparators (such as `""`, `"   "`,
+or `",,,"`) previously matched every version vacuously and now return `false`.
+Pass an explicit comparator such as `">=0.0.0"` when matching all release
+versions.
+
+**`std.net.ipnet` refuses CIDRs whose address is not valid on its own.** The
+`cidr_*` functions return `InvalidCidr` for an IPv4 octet with a leading zero,
+such as `192.168.01.0/24`, and for an IPv6 address that writes all eight groups
+and also `::`, such as `1:2:3:4::5:6:7:8/64`. Write `192.168.1.0/24` and
+`1:2:3:4:5:6:7:8/64`.
+
+**A binary response is no longer a failed request.** `client.get`,
+`client.post` and `client.request` returned `HttpError.InvalidUtf8` when the
+body was not UTF-8. They now return the response, and `response.body()` returns
+that error. Handle it where you read the body, or read it with `body_bytes()`:
+
+```hew,ignore
+let response = client.get(url)?;
+let image = response.body_bytes()?;
+```
+
+**`std.crypto.jwt` refuses tokens with an unknown `crit` header.** The issuer
+of such a token requires its reader to understand the extensions named there.
+Leave `crit` out of tokens that Hew programs must accept.
+
+**Every NaN reads as one value.** `to_bits()` returns `0x7FF8000000000000` for
+any NaN, `is_sign_negative()` is false, `math.copysign(x, nan)` is positive, and
+CBOR and MessagePack write the same bytes. `math.total_cmp` puts NaN after every
+other value. A NaN's sign and payload can no longer carry data: keep such a
+value as the `u64` it was read as, and call `math.from_bits` only to compute
+with it.
+
+**`markdown.to_html` is safe by default.** It removes raw HTML and unsafe links,
+as `to_html_safe` did, and `to_html_safe` is gone. For Markdown that the
+program's own authors wrote, keep the old output with
+`markdown.to_html(text, .Trusted)`.
+
+**`std.log` writes `Info` messages by default.** Before, a program that never
+called `log.setup()` or `log.set_level` logged nothing. Call
+`log.set_level(.Error)` to keep it quiet.
+
+**A binary32 field may be infinite or NaN.** `binary.read<f32>` returns such a
+value, where `read_f32_le` refused it with `NonFinite`; that error is gone. An
+`f64` that is too large for `as f32` becomes infinite. Check `is_finite()` on the
+value as an `f64` where the format forbids these.
+
+#### Hosting compiled programs in a browser
+
+If you copy host files individually, add `stack.js` to the files served
+beside `index.js`, `worker.js` and `wasi.js`. The `hew.compiler` package
+provides it through `compiler.web_file("stack.js")`. Bundlers and pages
+that serve the entire host directory include it automatically.
+
+#### Compiler diagnostics
+
+`hew_compile::check_file` and `check_program` check ownership and effects
+after type checking. Clients that need the intermediate type facts can use
+`check_file_with_state` or `typecheck_program`. A library still needs no
+`main` to pass a check.
+
+Use `E_LIMIT_VEC_ELEMENT` and `E_LIMIT_TARGET_COROUTINE` for vector and
+target limits. A lambda actor capturing itself gives
+`E_RECURSIVE_LAMBDA_ACTOR`. A direct call to its own handle gives
+`E_LIMIT_LAMBDA_ACTOR_CALL`. An inherent impl on a reserved built-in type
+gives `E_IMPL_RECEIVER`. Implement a local trait for the type instead.
+
+A failed HIR contract now reports `HirInvariant` on the internal channel.
+Treat a failed physical translation as a compiler error and use
+`E_LIMIT_LAYOUT` for size limits. A limit exits with status 3 and an internal
+error with status 4.
+
+**`InvalidOperation` is gone: each mistake has its own code.** Tools should
+read the code from the diagnostic, not from the start of its message, and
+`hew explain CODE` describes the fix. The same Hew programs are accepted.
+
+| Mistake                                                                                                                       | Diagnostic codes                                                                                                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Delivery target, options or named arguments                                                                                   | `E_ACTOR_REQUIRED`, `E_DELIVERY_ARGUMENTS`, `E_NAMED_ARG_UNKNOWN`, `E_NAMED_ARG_DUPLICATE`, `E_NAMED_ARG_MISSING`                                                             |
+| Calling a method on a lambda actor view                                                                                       | `E_LAMBDA_ACTOR_SEND` for `.send`, `E_UNDEFINED_METHOD` for other names                                                                                                       |
+| Message access, recovery or redirection                                                                                       | `E_DELIVERY_FIELDS`, `E_MESSAGE_RECOVERY`, `E_REQUEST_TARGET`                                                                                                                 |
+| Waiting for a reply or combining queued messages                                                                              | `E_COMPLETION_CYCLE`, `E_MAILBOX_REPLY`, `E_COALESCE_KEY`                                                                                                                     |
+| Interceptors, lifecycle hooks and periodic handlers                                                                           | `E_ARGUMENT_COUNT`, `E_DUPLICATE_HOOK`, `E_INTERCEPT_SIGNATURE`, `E_HOOK_SIGNATURE`, `E_EVERY_SIGNATURE`, `E_ATTRIBUTE_ARGUMENT`, `E_UNKNOWN_ATTRIBUTE`, `E_INVALID_DURATION` |
+| Service types, implementations and wire declarations                                                                          | `E_ACTOR_REQUIRED`, `E_SERVICE_WIRE`, `E_SERVICE_INTERFACE`, `E_SERVICE_HANDLER`, `E_UNDEFINED_TYPE`, `E_SUPERVISOR_CHILD_NOT_SUPERVISABLE`, `E_WIRE_VARIANT_TAG`             |
+| Taking a function value or applying type arguments                                                                            | `E_DIRECT_CALL_REQUIRED`, `E_CALLABLE_TYPE_ARGUMENTS`                                                                                                                         |
+| Supplying defaults, a range step or type arguments to shutdown                                                                | `E_TRAIT_IMPL_SIGNATURE`, `E_TYPE_MISMATCH`, `E_INVALID_STDLIB_ARG`, `E_SHUTDOWN_ARG`                                                                                         |
+| Using an extern function outside an unsafe block                                                                              | `E_UNSAFE_REQUIRED`                                                                                                                                                           |
+| Propagating absence or nesting a failing closure's result                                                                     | `E_OPTION_PROPAGATION`, `E_NESTED_RESULT`                                                                                                                                     |
+| Using an actor operation, observing an actor or calling through a mailbox                                                     | `E_RETIRED_ACTOR_BUILTIN`, `E_ACTOR_REQUIRED`, `E_ACTOR_CONTEXT_REQUIRED`, `E_LINK_PARTITION`, `E_MAILBOX_REPLY`, `E_TYPE_ANNOTATION_NEEDED`                                  |
+| Spawning an actor or indexing a child set                                                                                     | `E_SPAWN_TARGET`, `E_NOT_INDEXABLE`                                                                                                                                           |
+| Starting or returning a task, selecting a source or borrowing its inputs                                                      | `E_FORK_OPERAND`, `E_TASK_ESCAPE`, `E_SELECT_ARM`, `E_SELECT_BORROW`                                                                                                          |
+| Constraining the wrong type in a `where` clause                                                                               | `E_WHERE_SUBJECT`                                                                                                                                                             |
+| Invalid or conflicting trait object bounds, ambiguous associated items or unknown type arguments                              | `E_DYN_BOUND`, `E_ASSOC_ITEM_AMBIGUOUS`, `E_TYPE_ANNOTATION_NEEDED`                                                                                                           |
+| Recursive type aliases or associated types                                                                                    | `E_RECURSIVE_ALIAS`                                                                                                                                                           |
+| Handwritten implementations of `Drop` or `Machine`                                                                            | `E_DROP_IMPL`, `E_MACHINE_DECLARATION`                                                                                                                                        |
+| Unsupported foreign ABI or a type with no C representation                                                                    | `E_EXTERN_ABI`                                                                                                                                                                |
+| Invalid C exports, attributes, symbol names or templates                                                                      | `E_HOST_EXPORT`, `E_ATTRIBUTE_ARGUMENT`, `E_DUPLICATE_DEFINITION`, `E_EXTERN_SYMBOL_TEMPLATE`                                                                                 |
+| Invalid interface declarations, inheritance or parent names                                                                   | `E_SERVICE_INTERFACE`, `E_DUPLICATE_DEFINITION`, `E_UNDEFINED_TYPE`, `E_AMBIGUOUS_NAME`                                                                                       |
+| Invalid child set member type or assignment target                                                                            | `E_ACTOR_REQUIRED`, `E_NOT_MUTABLE`                                                                                                                                           |
+| Naming `CancellationToken`, or passing an actor without the receive functions a library delivers to                           | `E_UNDEFINED_TYPE`, `E_ACTOR_REQUIRED`, `E_SERVICE_HANDLER`                                                                                                                   |
+| Unreadable or invalid package manifest                                                                                        | `E_PACKAGE_MANIFEST`                                                                                                                                                          |
+| Choosing a collection or stream element type, comparing elements or implicitly releasing a linear key or set element          | `E_COLLECTION_ELEMENT`, `E_ELEMENT_EQUALITY`, `E_OWN_ELEMENT_RELEASE`                                                                                                         |
+| Copying elements, including spreads and array repeats                                                                         | `E_ELEMENT_NO_COPY`                                                                                                                                                           |
+| Sharing an unsupported payload or leaving a handle or stream element type unresolved                                          | `E_RC_PAYLOAD`, `E_TYPE_ANNOTATION_NEEDED`                                                                                                                                    |
+| Indexing, slicing or changing a read-only place                                                                               | `E_NOT_INDEXABLE`, `E_MISSING_ASSOC_TYPE_BINDING`, `E_NOT_MUTABLE`                                                                                                            |
+| Using an open range outside a slice or a non-positive step                                                                    | `E_OPEN_RANGE`, `E_INVALID_STDLIB_ARG`                                                                                                                                        |
+| Matching or constructing a variant, destructuring a record or tuple, or comparing value identity                              | `E_PATH_KIND_MISMATCH`, `E_DESTRUCTURE_PATTERN`, `E_IS_VALUE_TYPE`                                                                                                            |
+| Passing the wrong source to `Vec.from`, updating from a different record type or using a required binding without an `Option` | `E_TYPE_MISMATCH`                                                                                                                                                             |
+| Reading or constructing timestamp fields                                                                                      | `E_TIMESTAMP_FIELDS`                                                                                                                                                          |
+| Numeric values outside their type's range, unresolved widths or spreads in byte buffers and arrays                            | `E_LITERAL_OUT_OF_RANGE`, `E_TYPE_ANNOTATION_NEEDED`, `E_LITERAL_SPREAD`                                                                                                      |
+
+#### Runtime
+
+**Ctrl-C and SIGTERM run cleanup in a program without actors.** Such a program
+used to end at once, by the signal, with no `defer` or `close` run. Its `main`
+now ends where it waits or at its next loop check, and its cleanup runs. After
+SIGTERM the process then exits with its own status, 0 for an ordinary `main`,
+where a supervisor used to see it killed by the signal. A program with nothing
+to clean up still ends by the signal.
+
+#### Traits and generics
+
+**An impl uses the type's own method over the trait's default.** With a default
+`fn shout(self)` in the trait and a `shout` of the same signature in an
+`impl Card` block, `impl Labelled for Card {}` used to run the default through a
+bound, a `dyn Labelled` or `Labelled.shout(card)`, and the own method for
+`card.shout()`. All four now run the own method. To keep the default there,
+write that body in the impl, or rename the own method.
+
+#### Command line and packages
+
+**A deterministic test ends when it reaches the host.** A test without
+`#[real_time]` that uses the network, starts a process, reads standard input,
+watches a descriptor or receives signals now also fails with
+`E_DETERMINISTIC_HOST_OPERATION` while it runs. `hew run --deterministic` does
+the same. Mark such a test `#[real_time]`, or run the program without
+`--deterministic`.
+
+```hew
+#[test]
+#[real_time]
+fn the_server_answers() { /* ... */ }
+```
+
+#### Replaced prelude impls inside libraries
+
+A program that replaces a prelude impl, such as `Display` for `bool`, used to
+change the text that library functions build from that type. Library code that
+names the type now keeps the library's impl, so its output can change without
+an error. Generic library code used with the type still picks the replacement.
+
+Format the value in the program, as in `f"{true}"`, where you want its own text.
+
+#### Collections
+
+**A `HashMap` or `HashSet` visits its entries in a new order.** The order of a
+loop, `keys()`, `values()` and a printed map was never promised, and differs
+from earlier releases. Where output or a test depends on it, sort first:
+`sort.sort(m.keys())` with `import std.sort;`. The order is still the same on
+every run, except for a map crowded by keys chosen to collide.
+
+#### Command-line diagnostics
+
+**Lint headers now include the lint name.** A script matching `warning:` or
+`error:` must also accept headers such as `warning[needless_bool]:` and
+`error[needless_bool]:`. For a stable machine-readable name use the diagnostic
+code from `hew check --format json`. Use the name between the brackets with
+`hew explain`, `-A` or `// hew:allow(needless_bool)`.
+
+#### Tests in directory modules
+
+**Selecting a test file checks its whole module.** If two inline tests in
+different files of one module have the same name, rename one and update any
+saved selectors. Fix errors in peer files even when running a single test.
+Separate `*_test.hew` files still see only the companion module's public items.
+
+#### Command line
+
+**Only `hew check` takes `--no-typecheck`.** Every other command now exits
+with status 2 and names `hew check`. Before, `hew build`, `hew run` and
+`hew debug` stopped with `E_TYPECHECK_REQUIRED`. `hew fix`, `hew query cow`
+and a workspace build of a library printed `OK` without checking types, so
+type errors, fixes and ownership reports were missed. Remove the flag. For a
+syntax and import check, run `hew check --no-typecheck`.
+
+#### Package manager
+
+**`hew pkg install` accepts a registry's proof in place of a publisher signature and a registry counter-signature.** `--allow-unsigned` has no effect for a registry whose `signing-keys` Hew knows.
+
+**`hew pkg publish` reads its key only from a private file of its own.** It refuses an `id_mldsa65_ed25519` that other accounts can read, or that is a symbolic link, and a `credentials.toml` that is a symbolic link. Run `chmod 600` on the key, and put the files themselves in Hew's directory. On Windows, Hew restricts files of yours that others can read the first time it reads them.
+
+#### Linking C programs
+
+`hew env --link-args` now prints shell words. Plain `$(hew env --link-args)`
+and splitting on whitespace lose the boundaries of paths with spaces.
+In a POSIX shell, let the shell parse the output from your Hew installation.
+
+```sh
+libs=$(hew env --link-args) && eval "cc main.c lib.o $libs -o main"
+```
+
+In a GNU Make recipe, use
+`cc main.c lib.o $(shell hew env --link-args) -o main`.
+
+#### Observability
+
+**The `registry.conflicts_total` series is gone.** It always read zero:
+registering a name that is already taken points the name at the new actor and
+refuses nothing. Remove it from dashboards and alerts.
+
+#### Actors and concurrency
+
+**A restart delay doesn't hold a program open after a shutdown request.** Once
+`shutdown()` is called, or SIGTERM or Ctrl-C arrives, a child that waits out its
+`backoff` comes back only if other work is still going on when the delay ends.
+Otherwise the program stops without it, and the child's crash makes the run exit
+
+1. The program used to wait for the delay and the restart.
+
+```hew
+let _ = app.worker.fail();  // `worker` has `backoff: restart.exponential(initial: 30s)`
+shutdown();                 // ends now with exit status 1, not after 30 seconds
+```
+
+To let the child recover first, wait for it with `restarted(app.worker)` before
+the `shutdown`, or in an actor's handler. A program that returns from `main`
+without a shutdown request still waits for the delay, until only turns in
+`os.wait_for_shutdown()` are left and the shutdown comes for them. An actor that
+waits for the whole supervisor, with `stopped(app)`, or for another child doesn't
+keep a delay running.
+
+**A `stop` waits only for the crashes it met.** A child that crashes after the
+`stop` of its supervisor is not started again, and its crash makes the run exit
+1, unless a restart still under way takes the child along. The stop used
+to wait for the later restart too, so children that kept crashing could hold it
+until the restart budget was spent.
+
+```hew
+let _ = app.first.fail();   // `first` is being restarted
+stop(app);                  // waits until `first` is back
+let _ = app.second.fail();  // `second` stays down, and the run exits 1
+stopped(app);
+```
+
+A `permanent` child that is itself asked to stop during that wait stays down
+too, with no effect on the exit status.
+
+To let a child recover first, wait for it with `restarted(app.second)` before
+the `stop`.
+
+#### Compiler inspection tools
+
+Library paths reserve module and file numbers before program files.
+Function bodies have reserved ranges of binding and HIR node numbers. Each
+library file has its own range of declaration numbers. Only imported modules
+appear in the tables, so the numbers can have gaps. Tools that compare dumps
+should match declarations by their owner and source occurrence. Rust hosts
+should use `TypeCheckOutput::file_span_indices`, `DefTable::modules()` and
+`DefTable::ids()`. Use `DefTable::contains` to check whether a row exists.
+
+For filesystem libraries, `StdKey` identifies the inventory of paths, editor
+buffers and target settings. A change to the contents of an existing disk
+file can leave the key unchanged. Reuse the `CheckedStd` for that key across
+requests. Each request selects the current revision of each file it reads.
+
+#### Standard library
+
+**An error's text starts with its variant's name.** Every error enum in `std`
+now prints as `Variant: detail`, which a third of them already did. A program
+that compares or searches this text should `match` on the variant instead. A few
+examples:
+
+| Before                                            | After                                  |
+| ------------------------------------------------- | -------------------------------------- |
+| ``invalid number literal: `12x` ``                | ``Invalid: `12x` is not a number``     |
+| `stream.pipe: invalid capacity -1 (must be >= 0)` | `InvalidCapacity: -1 (must be >= 0)`   |
+| `HTTP connect failed: …`                          | `Connect: …`                           |
+| `encrypt key must be 32 bytes`                    | `InvalidKey: the key must be 32 bytes` |
+| `InvalidArgument(net.connect: …)`                 | `InvalidArgument: net.connect: …`      |
+| `route not found`                                 | `NotFound: no route matches`           |
+
+The details that `msgpack.MsgpackError`, `path.PathError`, `smtp.SmtpError`,
+`process.ProcessError` and `template.TemplateError` carry no longer repeat the
+module's name. `cli.ParseError` keeps its wording, because a program prints it
+to the people who run it.
+
+### Native, ABI and wire changes
+
+**`hew_tcp_broadcast_except` has been removed from the C ABI.** Native callers
+must remove any direct binding to `hew_tcp_broadcast_except`.
+
+**`hew_types::error::TypeErrorKind` has new variants in place of
+`InvalidOperation`.** A Rust client that matches it exhaustively must handle:
+
+`ActorRequired`, `AttributeArgument`, `BlockingOnSignature`,
+`CallableTypeArguments`, `CoalesceKey`, `CollectionElement`, `CompletionCycle`,
+`DeliveryArguments`, `DeliveryFields`, `DestructurePattern`,
+`DirectCallRequired`, `DropImpl`, `DuplicateHook`, `DynBound`,
+`ElementEquality`, `EverySignature`, `ExternAbi`, `ForkOperand`,
+`HookSignature`, `HostExport`, `InterceptSignature`, `LinkPartition`,
+`LiteralOutOfRange`, `LiteralSpread`, `MacroPrivateReference`,
+`MacroUnboundName`, `MailboxReply`, `MessageRecovery`, `NestedResult`,
+`OffloadSignature`, `OpenRange`, `OptionPropagation`, `PackageManifest`,
+`RcPayload`, `RecursiveAlias`, `RequestTarget`, `RetiredActorBuiltin`,
+`SelectArm`, `SelectBorrow`, `ServiceHandler`, `ServiceInterface`,
+`ServiceWire`, `SpawnTarget`, `TaskEscape`, `TimestampFields`, `WhereSubject`,
+`WireVariantTag`.
+
+These variants carry codes that existed before, but only inside the message:
+
+| Variant                     | Code                             |
+| --------------------------- | -------------------------------- |
+| `ActorFieldConditionalInit` | `E_ACTOR_FIELD_CONDITIONAL_INIT` |
+| `ActorFieldDeferred`        | `E_ACTOR_FIELD_DEFERRED`         |
+| `ActorFieldUninitialized`   | `E_ACTOR_FIELD_UNINITIALIZED`    |
+| `DynSlotSuspends`           | `E_DYN_SLOT_SUSPENDS`            |
+| `ElementNoCopy`             | `E_ELEMENT_NO_COPY`              |
+| `EmbedDecode`               | `E_EMBED_DECODE`                 |
+| `EmbedFormat`               | `E_EMBED_FORMAT`                 |
+| `EmbedKey`                  | `E_EMBED_KEY`                    |
+| `EmbedNeedsType`            | `E_EMBED_NEEDS_TYPE`             |
+| `EmbedType`                 | `E_EMBED_TYPE`                   |
+| `GenericHandler`            | `E_GENERIC_HANDLER`              |
+| `IncludeNotFound`           | `E_INCLUDE_NOT_FOUND`            |
+| `IncludeOutsidePackage`     | `E_INCLUDE_OUTSIDE_PACKAGE`      |
+| `IsValueType`               | `E_IS_VALUE_TYPE`                |
+| `LambdaSelfEscape`          | `E_LAMBDA_SELF_ESCAPE`           |
+| `LinearElementRelease`      | `E_OWN_ELEMENT_RELEASE`          |
+| `MacroArguments`            | `E_MACRO_ARGUMENTS`              |
+| `OptionalChainMutates`      | `E_OPTIONAL_CHAIN_MUTATES`       |
+| `OptionalChainNotOption`    | `E_OPTIONAL_CHAIN_NOT_OPTION`    |
+| `OptionalChainResult`       | `E_OPTIONAL_CHAIN_RESULT`        |
+| `SerialKeyCollision`        | `E_SERIAL_KEY_COLLISION`         |
+| `SerialSkip`                | `E_SERIAL_SKIP`                  |
+| `SourceLocation`            | `E_SOURCE_LOCATION`              |
+| `UnknownMacro`              | `E_UNKNOWN_MACRO`                |
+
+The offload, blocking call and macro codes also come from the kind now. Missing
+or inconsistent checker metadata is a compiler fault, reported as
+`CheckerInvariant` on the internal channel.
+
+- **`hew_string_hash_fnv1a(s)` is replaced by `hew_string_hash(state, s)`**,
+  which starts from the given state and gives different numbers. Pass the same
+  state wherever hashes are compared, and don't store them. Code that needs
+  FNV-1a computes it over the string's bytes.
+- **Rust crates on `hew_cabi::hash_policy`** use `HASH_STATE` with `mix` or
+  `hash_bytes` in place of `FNV_OFFSET` and `FNV_PRIME`. `home_slot` takes the
+  state first, and `insertion_capacity` is removed; use `insertion_plan`.
+- `hew_async_http_send` and `hew_async_http_respond` take the body as a `bytes`
+  value (`const BytesTriple *`) instead of a managed string. Rebuild objects
+  that an older compiler made. `HewHttpResponse.body` may hold bytes that are
+  not UTF-8, so use `body_len` rather than `strlen`.
+- `hew_runtime.wasm` imports a `hew_net` module, which carries HTTP between a
+  program and its page. Update `@hew-lang/wasm-host` with the runtime: an older
+  one cannot load it. A host of your own must supply the module's `listen`,
+  `send`, `wait` and `take`; `hew-wasm-host/src/net.js` shows them, and what a
+  host without a network answers.
+- Rust crates that match every variant handle `hew_types::ResolvedTy::Instant`.
+  An `instant` used to resolve to `ResolvedTy::I64`.
+- **`hew-cabi`:** when Hew builds a package's Rust crate, it refuses a
+  `hew-cabi` from another release series with `E_NATIVE_ABI`. Such a crate
+  could link and then corrupt memory. Set the `hew-cabi` dependency to the
+  release of Hew you use. Patch releases of one series work with each other.
+
+**`@hew-lang/sandbox-vm` is no longer published.** Compile programs in the page
+with `@hew-lang/browser-compiler` and run them with `@hew-lang/wasm-host`; the
+[browser compiler's README](hew-browser-compiler/README.md) has a complete
+worker. `@hew-lang/wasm` no longer exports `compileToSandboxBytecode`,
+`compileProjectToSandboxBytecode` or the functions that the VM called, and its
+analysis functions are unchanged.
+
+**The editor package checks 32-bit `isize` and `usize`.** They were 64 bits in
+`@hew-lang/wasm` and are 32 bits in every WebAssembly program. Use `i64` or
+`u64` for values that need 64 bits.
+
+- The `hew_deque_*` functions are gone.
+
+`hew_regex_captures` replaces `hew_regex_find_all_submatch_flat`, and
+`hew_regex_captures_flat` is gone.
+
+| Before                                                     | Now                                                  |
+| ---------------------------------------------------------- | ---------------------------------------------------- |
+| `hew_process_start_with_options`                           | `hew_process_start`, with a last argument `group`    |
+| `hew_quic_new_client_with_ca(pem)`                         | `hew_quic_new_client(trust, pem)`                    |
+| `hew_tcp_connect_timeout`, `hew_async_tcp_connect_timeout` | the request deadline of `hew_async_tcp_connect`      |
+| `hew_async_smtp_connect_tls`, `hew_async_smtp_send_html`   | a `security` or `html` argument                      |
+| `hew_path_exists`, `hew_path_is_dir`, `hew_path_is_file`   | `hew_file_exists`, `hew_fs_is_dir`, `hew_fs_is_file` |
+
+`hew_file_append` takes bytes. The one-shot `hew_async_smtp_send_once` and
+`hew_async_smtp_send_html_once` are gone.
+
+- The `hew_json_*`, `hew_yaml_*` and `hew_toml_*` functions that parsed, read
+  and built values are `hew_data_*`, and `hew_data_parse` and
+  `hew_data_stringify` take the format: 0 for JSON, 1 for YAML, 2 for TOML. The
+  exports behind the typed codecs keep their names.
+- **`hew-cabi`:** a managed string no longer has a size header in front of it,
+  so `string_release` in an older `hew-cabi` frees the wrong address. Set the
+  `hew-cabi` dependency of every native package to this release and rebuild
+  the package. Its source needs no change.
+
+**`hew_async_http_send` takes a `key_exchange` integer before `waker`.** Pass 0
+for the present behaviour. Any other value refuses a server without a
+post-quantum key exchange.
+
+- **Rust crates** that match every variant handle
+  `hew_types::error::TypeErrorKind::NowaitSuspends` and
+  `hew_types::ClassError::ImplConditionUnmet`.
+- **Rust crates** that read `SemVtable::slots` match a slot by its `slot`
+  field, not by its position: a method that the trait object cannot call has no
+  entry.
+- **`hew_cabi::value::HewValueLayout` adds `pub release_flags: u8` after
+  `ownership_kind`.** The field uses one byte of the existing trailing padding,
+  so `size_of::<HewValueLayout>()` and all other field offsets are unchanged.
+  Rust callers constructing `HewValueLayout` literals must supply
+  `release_flags: 0` (the safe default) or `HewValueLayout::DIRECT_DROP`.
+  Rebuild every native library against this version: one built against an
+  older `hew_cabi` leaves the byte unset, and the runtime would read it.
 
 ## Hew 0.15.0
 

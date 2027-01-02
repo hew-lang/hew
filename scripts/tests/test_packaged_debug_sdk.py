@@ -58,22 +58,20 @@ declare void @other()
 define i64 @run(ptr %scratch, i1 %again) {
 entry:
   %slot = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr @hew_poll)
-  %start = load i32, ptr %slot, align 8
   br label %head
 head:
-  %budget = phi i32 [ %carry, %join ], [ %start, %entry ]
   %value = phi i64 [ %result, %join ], [ 3, %entry ]
+  %budget = load i32, ptr %slot, align 8
   %next = add i32 %budget, -1
   store i32 %next, ptr %slot, align 8
   %empty = icmp slt i32 %next, 1
   br i1 %empty, label %slow, label %join, !prof !0
 slow:
-  %status = call i32 @hew_stackful_poll(i32 4000)
   store i32 4000, ptr %slot, align 8
+  %status = call i32 @hew_stackful_poll(i32 4000)
   %ok = icmp eq i32 %status, 0
   br i1 %ok, label %join, label %cancel
 join:
-  %carry = phi i32 [ %next, %head ], [ 4000, %slow ]
   %product = mul i64 %value, 1664525
   %result = urem i64 %product, 2147483647
   br i1 %again, label %head, label %exit
@@ -105,7 +103,8 @@ exit:
             ("ptr @hew_poll)", "ptr @other_poll)"),
             ("store i32 %next, ptr %slot", "store i32 %next, ptr %scratch"),
             ("store i32 4000, ptr %slot", "store i32 4000, ptr %scratch"),
-            ("store i32 %next", "store i32 %start"),
+            ("store i32 %next", "store i32 %budget"),
+            ("%budget = load i32, ptr %slot", "%budget = load i32, ptr %scratch"),
             ("i32 4000)", "i32 1)"),
             ("label %slow, label %join", "label %join, label %slow"),
         ):

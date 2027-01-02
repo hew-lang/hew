@@ -93,7 +93,74 @@ impl Dice {
         tree(STRATEGIES[self.roll(3)], self.roll(4) as u64, children)
     }
 
+    /// Supervisors inside one another with few restarts to give: what one
+    /// decides is often overtaken by another above it.
+    fn deep_shape(&mut self, levels: usize) -> Shape {
+        let mut children: Vec<_> = (0..=self.roll(3))
+            .map(|_| {
+                let child = actor(self.returning_kind());
+                if self.once_in(2) {
+                    delayed(child)
+                } else {
+                    child
+                }
+            })
+            .collect();
+        if levels > 0 {
+            let kind = if self.once_in(3) {
+                Temporary
+            } else {
+                self.returning_kind()
+            };
+            let child = nested(kind, self.deep_shape(levels - 1));
+            let child = if self.once_in(5) {
+                delayed(child)
+            } else {
+                child
+            };
+            children.insert(self.roll(children.len() + 1), child);
+        }
+        tree(STRATEGIES[self.roll(3)], self.roll(3) as u64, children)
+    }
+
+    fn returning_kind(&mut self) -> Kind {
+        if self.once_in(6) {
+            Transient
+        } else {
+            Permanent
+        }
+    }
+
     fn case(&mut self) -> Case {
+        let (shape, budget, answers) = if self.once_in(3) {
+            self.deep_case()
+        } else {
+            self.mixed_case()
+        };
+        Case {
+            name: format!("{shape:?} with {budget:?}"),
+            shape,
+            budget,
+            answers,
+        }
+    }
+
+    /// Crashes and a stop or two in a deep tree. Anything else that could
+    /// happen would take the steps that these orders need.
+    fn deep_case(&mut self) -> (Shape, Budget, Vec<Answer>) {
+        let levels = 1 + self.roll(3);
+        let shape = self.deep_shape(levels);
+        let budget = Budget {
+            crashes: 3 + self.below(5),
+            node_requests: vec![Request::Stop; 1 + self.roll(2)],
+            windows: self.below(2),
+            ..Budget::default()
+        };
+        (shape, budget, vec![Answer::Restart])
+    }
+
+    /// Anything that can happen, in a tree of any kind.
+    fn mixed_case(&mut self) -> (Shape, Budget, Vec<Answer>) {
         let shape = self.shape(0);
         let answers = if self.once_in(3) {
             vec![Answer::Restart, Answer::GiveUp, Answer::Escalate]
@@ -110,12 +177,7 @@ impl Dice {
             cut: self.once_in(12),
             windows: self.below(2),
         };
-        Case {
-            name: format!("{shape:?} with {budget:?}"),
-            shape,
-            budget,
-            answers,
-        }
+        (shape, budget, answers)
     }
 }
 

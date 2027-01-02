@@ -1,0 +1,69 @@
+// A crash that no restart is left for takes no sibling along. `restarted` on a
+// running one therefore doesn't wait for the crash hook, which only ends here
+// once `main` has gone on.
+import std.failure.{CrashAction, CrashInfo};
+
+actor Gate {
+    var entered: bool = false;
+    var open: bool = false;
+
+    receive fn enter() {
+        entered = true;
+    }
+
+    receive fn is_entered() -> bool {
+        entered
+    }
+
+    receive fn release() {
+        open = true;
+    }
+
+    receive fn is_open() -> bool {
+        open
+    }
+}
+
+actor First {
+    let gate: Gate;
+
+    receive fn fail() {
+        panic("no restart is left for this");
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        let _ = gate.enter();
+        while !gate.is_open().expect("the gate answers") {
+            sleep(1ms);
+        }
+        CrashAction.Restart
+    }
+}
+
+actor Second {
+    receive fn hello() -> string {
+        "still here"
+    }
+}
+
+supervisor Group(gate: Gate) {
+    strategy: rest_for_one;
+    intensity: 0 within 60s;
+    child first: First { gate: gate };
+    child second: Second;
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let group = spawn Group { gate: gate };
+    let _ = mailbox(group.first).fail();
+    while !gate.is_entered().expect("the gate answers") {
+        sleep(1ms);
+    }
+    restarted(group.second);
+    println(group.second.hello().expect("the sibling runs"));
+    gate.release().expect("the gate answers");
+    stopped(group);
+    println("the group gave up");
+}

@@ -3760,14 +3760,17 @@ mod tests {
         let clients: Vec<_> = clients
             .into_iter()
             .map(|mut client| {
-                write!(
-                    client,
+                // In one write: the system can hold back the rest of a request
+                // that is sent in parts.
+                let request = format!(
                     "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\
                      Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
                      Sec-WebSocket-Key: {}\r\n\r\n",
                     tungstenite::handshake::client::generate_key()
-                )
-                .expect("request is sent");
+                );
+                client
+                    .write_all(request.as_bytes())
+                    .expect("request is sent");
                 client
             })
             .collect();

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.15.1] - 2027-01-02
+
 ### Fixed
 
 - A `defer` in a `fork` or a call-once closure can use a captured string, list
@@ -77,6 +79,9 @@
   back counts as unrecovered. The program could exit 0 instead of 1.
 - A `#[on(stop)]` hook that waits for the shutdown goes on when the program ends
   by itself. It waited forever.
+- When a program ends by itself, its `#[background]` actors that wait for the
+  shutdown are ended where they wait. One could run on after the wait, change
+  the exit status or keep the other actors' stop hooks from running.
 - In the browser engine, a cancelled `init` or `#[on(start)]` hook ends its actor
   as `Terminated`, as in native programs, and no longer as a crash.
 
@@ -90,9 +95,10 @@
 
 ### Changed (breaking)
 
+[BREAKING.md](BREAKING.md#hew-0151) has migration steps for each change.
+
 - `hew pkg install` refuses every set of packages that depend on each other in a
-  circle. It missed some circles that go through an optional dependency. See
-  BREAKING.md.
+  circle. It missed some circles that go through an optional dependency.
 
 ## [0.15.0] - 2027-01-01
 

@@ -1,7 +1,11 @@
 //! Hew runtime: HTTP client requests that a `wasm32` host answers.
+//!
+//! The host answers a `fetch` with the `response` head. It then sends one
+//! `chunk` of the body, or its `end`, for each `read`, so that it holds back
+//! what the program has not asked for.
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use hew_cabi::string::HewString;
 use hew_cabi::vec::HewVec;
@@ -11,8 +15,11 @@ use hew_runtime::bytes::BytesTriple;
 use hew_runtime::wake::HewWaker;
 use serde_json::{json, Value};
 
-use super::client::{outbound_from_hew, HttpFailure, Outbound, Reply, HTTP_ERR_PROTOCOL};
+use super::client::{
+    outbound_from_hew, HttpFailure, Outbound, Reply, HTTP_ERR_PROTOCOL, MAX_BODY_BYTES,
+};
 use super::host;
+use super::response_body::{Answer, Arrived, Ready};
 
 type Send = LibraryOperation<Result<Reply, HttpFailure>>;
 
@@ -94,33 +101,157 @@ pub(super) fn cancel_abandoned() {
     });
 }
 
-/// Deliver the host's answer to the request it names.
-pub(super) fn answered(header: &Value, body: &[u8]) {
+/// Deliver the host's answer to the request, or the body, it names.
+pub(super) fn answered(header: &Value) {
     let id = host::id(header);
     let operation = {
         let mut sent = sent();
-        let Some(index) = sent.iter().position(|(sent, _)| *sent == id) else {
-            return;
-        };
-        sent.swap_remove(index).1
+        sent.iter()
+            .position(|(sent, _)| *sent == id)
+            .map(|index| sent.swap_remove(index).1)
     };
-    operation.complete(if header["type"] == "failed" {
-        Err(HttpFailure {
-            kind: header["kind"]
-                .as_i64()
-                .and_then(|kind| i32::try_from(kind).ok())
-                .unwrap_or(HTTP_ERR_PROTOCOL),
-            limit: header["limit"].as_i64().unwrap_or(0),
-            message: host::text(header, "message"),
-        })
-    } else {
-        Ok(Reply {
+    let failed = header["type"] == "failed";
+    match operation {
+        Some(operation) if failed => operation.complete(Err(failure(header))),
+        Some(operation) => operation.complete(Ok(Reply {
             status: header["status"]
                 .as_u64()
                 .and_then(|status| u16::try_from(status).ok())
                 .unwrap_or(0),
             headers: host::headers(header),
-            body: body.to_vec(),
-        })
-    });
+            body: Body::arriving(id),
+        })),
+        None if failed => body_ended(id, Err(failure(header))),
+        None => {}
+    }
+}
+
+fn failure(header: &Value) -> HttpFailure {
+    HttpFailure {
+        kind: header["kind"]
+            .as_i64()
+            .and_then(|kind| i32::try_from(kind).ok())
+            .unwrap_or(HTTP_ERR_PROTOCOL),
+        limit: 0,
+        message: host::text(header, "message"),
+    }
+}
+
+/// A body that the host holds. Dropping it tells the host to drop the rest.
+#[derive(Debug, Clone)]
+pub(super) struct Body(Arc<Mutex<Reading>>);
+
+struct Reading {
+    id: u32,
+    arrived: Arrived,
+    /// The host has sent all it will.
+    over: bool,
+    /// The host owes an answer to a `read`.
+    asked: bool,
+    waiting: Vec<(LibraryOperation<Answer>, Ready)>,
+}
+
+impl std::fmt::Debug for Reading {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reading")
+            .field("id", &self.id)
+            .field("over", &self.over)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        if !self.over {
+            host::send(&json!({ "type": "cancel", "id": self.id }), &[]);
+        }
+    }
+}
+
+static BODIES: Mutex<Vec<(u32, Weak<Mutex<Reading>>)>> = Mutex::new(Vec::new());
+
+fn body(id: u32) -> Option<Body> {
+    let mut bodies = BODIES.lock().unwrap_or_else(PoisonError::into_inner);
+    bodies.retain(|(_, body)| body.strong_count() > 0);
+    let (_, body) = bodies.iter().find(|(open, _)| *open == id)?;
+    body.upgrade().map(Body)
+}
+
+/// Deliver a chunk of a body, or its end.
+pub(super) fn body_arrived(header: &Value, chunk: &[u8]) {
+    let id = host::id(header);
+    if header["type"] == "end" {
+        return body_ended(id, Ok(()));
+    }
+    if let Some(body) = body(id) {
+        let mut reading = body.lock();
+        reading.asked = false;
+        reading.arrived.push(chunk);
+        Body::advance(reading);
+    }
+}
+
+fn body_ended(id: u32, end: Result<(), HttpFailure>) {
+    if let Some(body) = body(id) {
+        let mut reading = body.lock();
+        reading.asked = false;
+        reading.over = true;
+        reading.arrived.finish(end);
+        Body::advance(reading);
+    }
+}
+
+impl Body {
+    fn arriving(id: u32) -> Self {
+        let body = Self(Arc::new(Mutex::new(Reading {
+            id,
+            arrived: Arrived::new(None, MAX_BODY_BYTES),
+            over: false,
+            asked: false,
+            waiting: Vec::new(),
+        })));
+        BODIES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, Arc::downgrade(&body.0)));
+        body
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Reading> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Answer `operation` with what `ready` makes of the body. A read that its
+    /// caller gives up keeps what arrived for the next one.
+    pub fn read(self, operation: LibraryOperation<Answer>, ready: Ready) {
+        let mut reading = self.lock();
+        reading.waiting.push((operation, ready));
+        Self::advance(reading);
+    }
+
+    /// Answer the reads that have what they need, and ask for more if one
+    /// does not.
+    fn advance(mut reading: MutexGuard<'_, Reading>) {
+        let mut answers = Vec::new();
+        let Reading {
+            arrived, waiting, ..
+        } = &mut *reading;
+        waiting.retain(|(operation, ready)| {
+            if !operation.is_pending() {
+                return false;
+            }
+            let answer = ready(arrived);
+            let waits = answer.is_none();
+            answers.extend(answer.map(|answer| (operation.clone(), answer)));
+            waits
+        });
+        if !reading.waiting.is_empty() && !reading.asked {
+            reading.asked = true;
+            host::send(&json!({ "type": "read", "id": reading.id }), &[]);
+        }
+        drop(reading);
+        for (operation, answer) in answers {
+            operation.complete(answer);
+        }
+    }
 }

@@ -9,5 +9,3 @@
 - An actor with `#[max_heap]` can cancel a file read or another host call with a
   deadline, and can start a node. The program could end in a later allocation,
   because what it lent stayed in its account.
-- An actor with `#[max_heap]` can read the headers of an HTTP request or
-  response. The call failed with `HeapExceeded`.

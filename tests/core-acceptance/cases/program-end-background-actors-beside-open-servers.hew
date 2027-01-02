@@ -28,13 +28,16 @@ actor Spawner {
 
 #[background]
 actor Sessions {
-    receive fn serve(client: Client) {
-        let listener = websocket.listen("127.0.0.1:0").expect("websocket");
-        let _ = mailbox(client).talk(listener.port());
+    let listener: websocket.Server;
+
+    init(listening: websocket.Server) {
+        listener = listening;
+    }
+
+    receive fn serve() {
         let session = listener.accept().expect("session");
         sleep(1h);
         session.close();
-        listener.close();
     }
 }
 
@@ -65,9 +68,12 @@ fn main() {
     let holder = spawn Holder { listening: server.listen("127.0.0.1:0").expect("http") };
     let watch = spawn Watch;
     let spawner = spawn Spawner;
-    let sessions = spawn Sessions;
+    let listener = websocket.listen("127.0.0.1:0").expect("websocket");
+    let port = listener.port();
+    let sessions = spawn Sessions { listening: listener };
     let _ = mailbox(watch).run();
     let _ = mailbox(spawner).run();
-    let _ = mailbox(sessions).serve(client);
+    let _ = mailbox(sessions).serve();
+    let _ = mailbox(client).talk(port);
     sleep(100ms);
 }

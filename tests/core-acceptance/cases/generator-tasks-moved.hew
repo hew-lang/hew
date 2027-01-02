@@ -1,15 +1,23 @@
-// Tasks of a moved generator wait for whoever holds it now. In `read` the peer
-// and the reader wait for each other, and the one that waits last ends with the
-// fault; which one that is depends on timing.
+// Tasks of a moved generator wait for whoever holds it now.
 import std.stream;
 
-actor Peer {
-    receive fn ask(reader: Reader) -> i64 {
-        reader.probe() handle _ { -9 }
+actor Gate {
+    var open: bool = false;
+    receive fn pass() {
+        open = true;
     }
+    receive fn is_open() -> bool {
+        open
+    }
+}
 
-    receive fn ask_back(reader: Reader, consume reading: stream.Stream<i64>) -> i64 {
-        let _ = reading.recv();
+actor Peer {
+    let reading: Gate;
+    receive fn ask(reader: Reader) -> i64 {
+        // The generator has to have moved into the turn that reads it.
+        while !(reading.is_open() handle _ { true }) {
+            sleep(1ms);
+        }
         reader.probe() handle _ { -9 }
     }
 }
@@ -19,9 +27,9 @@ actor Clock {
     receive fn tick() {}
 }
 
-gen fn asking(peer: Peer, reader: Reader, consume reading: stream.Stream<i64>) -> i64 {
+gen fn asking(peer: Peer, reader: Reader) -> i64 {
     let answer = fork {
-        peer.ask_back(reader, reading) handle _ { -8 }
+        peer.ask(reader) handle _ { -8 }
     };
     yield await answer;
 }
@@ -46,8 +54,8 @@ actor Reader {
     receive fn cycle(peer: Peer, me: Reader) -> i64 {
         peer.ask(me) handle _ { -8 }
     }
-    receive fn read(consume items: stream.Stream<i64>, consume started: stream.Sink<i64>) -> i64 {
-        started.send(1).expect("started");
+    receive fn read(consume items: stream.Stream<i64>, reading: Gate) -> i64 {
+        let _ = reading.pass();
         items.recv() ?? -1
     }
 }
@@ -55,11 +63,12 @@ actor Reader {
 fn main() {
     let _clock = spawn Clock;
     let reader = spawn Reader;
-    let peer = spawn Peer;
-    let (started, reading): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
-    let items = stream.from_generator(asking(peer, reader, reading));
+    let reading = spawn Gate;
+    let peer = spawn Peer { reading: reading };
+    let items = stream.from_generator(asking(peer, reader));
     println(f"empty {items.try_recv() == .None}");
-    println(f"read ends {(reader.read(items, started) handle _ { -1 }) < 0}");
+    // Whichever of the two waits comes second closes the cycle and fails.
+    println(f"read {reader.read(items, reading) handle _ { -8 }}");
     let other = spawn Reader;
     match other.make() {
         .Ok(items) => {

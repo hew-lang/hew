@@ -603,12 +603,19 @@ pub(super) fn value_descriptor_value<'ctx>(
     } else {
         HewTypeOwnershipKind::LayoutManaged
     };
-    let release_flags = match recipe.destroy {
+    let mut release_flags = match recipe.destroy {
         Some(action) if module.releases.completes_in_place(action) => {
             hew_cabi::value::HewValueLayout::DIRECT_DROP
         }
         _ => 0,
     };
+    if module
+        .managed_types
+        .get(&recipe.ty)
+        .is_some_and(|row| row.transfer_inert_unbudgeted)
+    {
+        release_flags |= hew_cabi::value::HewValueLayout::TRANSFER_INERT_UNBUDGETED;
+    }
     Ok(runtime_abi::value_layout::RECORD.constant(
         descriptor_ty,
         &[

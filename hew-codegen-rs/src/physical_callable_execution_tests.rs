@@ -463,6 +463,15 @@ unsafe extern "C" fn counted_callable_drop(value: *mut hew_runtime::callable::He
 
 unsafe extern "C" fn counted_callable_release(
     value: *mut hew_runtime::callable::HewCallableValue,
+    status_out: *mut i32,
+) -> *mut hew_runtime::fault::HewFault {
+    CALLABLE_DROPS.set(CALLABLE_DROPS.get() + 1);
+    // SAFETY: invoked by compiler-generated destruction with a live owning slot.
+    unsafe { hew_runtime::callable::hew_callable_release(value, status_out) }
+}
+
+unsafe extern "C" fn counted_callable_release_begin(
+    value: *mut hew_runtime::callable::HewCallableValue,
 ) -> *mut hew_runtime::release_walker::HewReleaseCursor {
     CALLABLE_DROPS.set(CALLABLE_DROPS.get() + 1);
     // SAFETY: generated consuming cleanup transfers this live owning carrier.
@@ -474,8 +483,14 @@ fn counter_engine<'ctx>(llvm: &Module<'ctx>, optimized: bool) -> ExecutionEngine
     if let Some(drop) = llvm.get_function("hew_callable_drop") {
         engine.add_global_mapping(&drop, counted_callable_drop as *const () as usize);
     }
-    if let Some(release) = llvm.get_function("hew_callable_release_begin") {
+    if let Some(release) = llvm.get_function("hew_callable_release") {
         engine.add_global_mapping(&release, counted_callable_release as *const () as usize);
+    }
+    if let Some(release) = llvm.get_function("hew_callable_release_begin") {
+        engine.add_global_mapping(
+            &release,
+            counted_callable_release_begin as *const () as usize,
+        );
     }
     engine
 }

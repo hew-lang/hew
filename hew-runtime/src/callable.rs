@@ -193,12 +193,15 @@ impl Drop for BorrowedInvocation {
 /// Read and validate storage metadata without interpreting capture semantics.
 ///
 /// # Safety
-/// Non-null descriptor and layout pointers must refer to valid immutable data.
-unsafe fn environment_layout(descriptor: *const HewCallableDescriptor) -> Option<HewValueLayout> {
+/// Non-null descriptor and layout pointers must refer to immutable data that
+/// stays valid for `'a`, at most until the carrier's code root is released.
+unsafe fn environment_layout<'a>(
+    descriptor: *const HewCallableDescriptor,
+) -> Option<&'a HewValueLayout> {
     // SAFETY: Pointer validity is the caller's contract; null is rejected.
     let descriptor = unsafe { descriptor.as_ref()? };
     // SAFETY: The descriptor's non-null layout must remain valid.
-    let layout = *unsafe { descriptor.environment.as_ref()? };
+    let layout = unsafe { descriptor.environment.as_ref()? };
     Layout::from_size_align(layout.size, layout.align).ok()?;
     if layout.size == 0 {
         // A capture, including a ZST, requires a nonzero initialization mask.
@@ -253,7 +256,7 @@ pub unsafe extern "C" fn hew_callable_env_alloc(
         std::process::abort();
     };
     // SAFETY: The layout was checked above.
-    unsafe { allocate_environment(&layout) }
+    unsafe { allocate_environment(layout) }
 }
 
 /// Deep-clone a callable, publishing the output carrier only after success.
@@ -287,7 +290,7 @@ pub unsafe extern "C" fn hew_callable_clone(
         return -1;
     }
     // SAFETY: Checked layout, fresh independent allocation.
-    let environment = unsafe { allocate_environment(&layout) };
+    let environment = unsafe { allocate_environment(layout) };
     if layout.size != 0 {
         // SAFETY: Source and fresh destination match this exact nonzero layout.
         unsafe {
@@ -338,9 +341,80 @@ pub unsafe extern "C" fn hew_callable_clone(
 #[no_mangle]
 pub unsafe extern "C" fn hew_callable_drop(value: *mut HewCallableValue) {
     // SAFETY: the caller transfers this carrier's unique environment owner.
-    let Some(items) = (unsafe { take_release_items(value) }) else {
+    let Some((carrier, layout)) = (unsafe { detach_live_carrier(value) }) else {
         return;
     };
+    // SAFETY: the carrier and layout were detached above.
+    unsafe {
+        if completes_directly(layout) {
+            release_directly(carrier.environment, layout);
+        } else {
+            drop_via_walker(carrier.environment, layout);
+        }
+    }
+}
+
+/// Release a callable for a frame, returning the fault a capture's `close`
+/// raised, or null. `status_out` receives the status of that fault.
+///
+/// # Safety
+/// As [`hew_callable_drop`]; `status_out` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn hew_callable_release(
+    value: *mut HewCallableValue,
+    status_out: *mut i32,
+) -> *mut crate::fault::HewFault {
+    // SAFETY: the caller transfers this carrier's unique environment owner.
+    let Some((carrier, layout)) = (unsafe { detach_live_carrier(value) }) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: the carrier and layout were detached above. Only captures that
+    // can raise need a sink.
+    unsafe {
+        if completes_directly(layout) {
+            release_directly(carrier.environment, layout);
+            return ptr::null_mut();
+        }
+        crate::release_walker::hew_release_fault_begin();
+        drop_via_walker(carrier.environment, layout);
+        crate::release_walker::hew_release_fault_end(status_out)
+    }
+}
+
+/// Whether releasing the captures runs no user code and cannot raise or wait.
+#[inline]
+fn completes_directly(layout: &HewValueLayout) -> bool {
+    layout.release_start.is_none() && (layout.drop_fn.is_none() || layout.can_direct_drop())
+}
+
+/// Release captures, their storage and then the code root.
+/// # Safety
+/// Both arguments came from `detach_live_carrier`, and `completes_directly`.
+#[inline]
+unsafe fn release_directly(environment: *mut c_void, layout: &HewValueLayout) {
+    // SAFETY: the detached carrier transfers its captures, storage and code.
+    unsafe {
+        let code = crate::code_owner::CodeRoot::take(layout.code_owner);
+        if layout.size != 0 {
+            if let Some(drop_fn) = layout.drop_fn {
+                drop_fn(environment);
+            }
+            if let Some(managed) = layout.managed.as_ref() {
+                if let Some(owner) = crate::owned_value_budget::current_owner() {
+                    owner.release_backing(environment.cast(), managed.slot_bytes);
+                }
+            }
+            crate::mem::hew_dealloc(environment.cast(), layout.size as u64, layout.align as u64);
+        }
+        drop(code);
+    }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn drop_via_walker(environment: *mut c_void, layout: &HewValueLayout) {
+    // SAFETY: the caller transferred a validated detached environment and layout.
+    let items = unsafe { release_items_for_detached(environment, layout) };
     // SAFETY: foreign synchronous callers transfer the same carrier ownership
     // as checked callers; the shared driver rejects suspending descriptors.
     unsafe { crate::release_walker::release_sync_items(items.into_iter().flatten()) };
@@ -357,65 +431,80 @@ pub unsafe extern "C" fn hew_callable_release_begin(
     use crate::release_walker::HewReleaseCursor;
     let mut pending = Vec::new();
     // SAFETY: the caller transfers this carrier's unique environment owner.
-    if let Some(items) = unsafe { take_release_items(value) } {
+    if let Some((carrier, layout)) = unsafe { detach_live_carrier(value) } {
+        // SAFETY: `carrier` and `layout` were validated by `detach_live_carrier`.
+        let items = unsafe { release_items_for_detached(carrier.environment, layout) };
         pending.extend(items.into_iter().flatten().rev());
     }
     HewReleaseCursor::new(pending)
 }
 
-/// Detach the environment and return its obligations in consuming order.
+/// Detach a live carrier and validate its environment layout, returning `None`
+/// for null, cleared, or static zero-sized carriers that own nothing.
 /// # Safety
-/// The caller transfers a null, cleared, or uniquely owned valid carrier.
-unsafe fn take_release_items(
+/// The caller transfers a null, cleared, or uniquely owned valid carrier, and
+/// reads the layout only until it releases the carrier's code root.
+#[inline]
+unsafe fn detach_live_carrier<'a>(
     value: *mut HewCallableValue,
-) -> Option<[Option<crate::release_walker::ReleaseItem>; 3]> {
-    use crate::release_walker::ReleaseItem;
-    if !value.is_null() {
-        // SAFETY: detach ownership before any callback may execute.
-        let carrier = unsafe {
-            value.replace(HewCallableValue {
-                environment: ptr::null_mut(),
-                descriptor: ptr::null(),
-            })
-        };
-        if !carrier.descriptor.is_null() || !carrier.environment.is_null() {
-            // SAFETY: the caller retains this exact immutable descriptor.
-            let Some(layout) = (unsafe { environment_layout(carrier.descriptor) }) else {
-                std::process::abort();
-            };
-            if (layout.size == 0) != carrier.environment.is_null() {
-                std::process::abort();
-            }
-            // An empty environment in the static image owns neither storage
-            // nor a code lease. Clearing the carrier completes its release.
-            if layout.size == 0 && layout.code_owner.is_null() {
-                return None;
-            }
-            // SAFETY: this detached carrier transfers its retained code root.
-            let code = unsafe { crate::code_owner::CodeRoot::take(layout.code_owner) };
-            if layout.size != 0 {
-                return Some([
-                    (layout.drop_fn.is_some() || layout.release_start.is_some()).then_some(
-                        ReleaseItem::Value {
-                            slot: carrier.environment,
-                            layout,
-                        },
-                    ),
-                    Some(ReleaseItem::Allocation {
-                        pointer: carrier.environment,
-                        size: layout.size,
-                        align: layout.align,
-                        // SAFETY: this carrier retains its defining layout through release.
-                        managed_bytes: unsafe { layout.managed.as_ref() }
-                            .map(|managed| managed.slot_bytes),
-                    }),
-                    Some(ReleaseItem::CodeRoot(code)),
-                ]);
-            }
-            return Some([None, None, Some(ReleaseItem::CodeRoot(code))]);
-        }
+) -> Option<(HewCallableValue, &'a HewValueLayout)> {
+    if value.is_null() {
+        return None;
     }
-    None
+    // SAFETY: detach ownership before any callback may execute.
+    let carrier = unsafe {
+        value.replace(HewCallableValue {
+            environment: ptr::null_mut(),
+            descriptor: ptr::null(),
+        })
+    };
+    if carrier.descriptor.is_null() && carrier.environment.is_null() {
+        return None;
+    }
+    // SAFETY: the caller retains this exact immutable descriptor.
+    let Some(layout) = (unsafe { environment_layout(carrier.descriptor) }) else {
+        std::process::abort();
+    };
+    if (layout.size == 0) != carrier.environment.is_null() {
+        std::process::abort();
+    }
+    // An empty environment in the static image owns neither storage nor a code
+    // lease. Clearing the carrier completes its release.
+    if layout.size == 0 && layout.code_owner.is_null() {
+        return None;
+    }
+    Some((carrier, layout))
+}
+
+/// Build the release obligations for a validated detached environment in consuming order.
+/// # Safety
+/// `environment` and `layout` came from `detach_live_carrier`.
+unsafe fn release_items_for_detached(
+    environment: *mut c_void,
+    layout: &HewValueLayout,
+) -> [Option<crate::release_walker::ReleaseItem>; 3] {
+    use crate::release_walker::ReleaseItem;
+    // SAFETY: this detached carrier transfers its retained code root.
+    let code = unsafe { crate::code_owner::CodeRoot::take(layout.code_owner) };
+    if layout.size != 0 {
+        return [
+            (layout.drop_fn.is_some() || layout.release_start.is_some()).then_some(
+                ReleaseItem::Value {
+                    slot: environment,
+                    layout: *layout,
+                },
+            ),
+            Some(ReleaseItem::Allocation {
+                pointer: environment,
+                size: layout.size,
+                align: layout.align,
+                // SAFETY: this carrier retains its defining layout through release.
+                managed_bytes: unsafe { layout.managed.as_ref() }.map(|managed| managed.slot_bytes),
+            }),
+            Some(ReleaseItem::CodeRoot(code)),
+        ];
+    }
+    [None, None, Some(ReleaseItem::CodeRoot(code))]
 }
 
 #[cfg(test)]
@@ -894,5 +983,79 @@ mod tests {
             assert_eq!(counts.drops.load(Ordering::SeqCst), 1);
             assert_eq!(counts.drop_calls.load(Ordering::SeqCst), 1);
         }
+    }
+
+    #[test]
+    fn direct_drop_callable_releases_capture_budget_and_code_root() {
+        use crate::owned_value_budget::{with_value_owner, ValueOwner};
+        use hew_cabi::code::{HewCodeLease, HewCodeLeaseSlot};
+        use hew_cabi::managed::HewManagedValueDescriptor;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        unsafe extern "C" fn retain(context: *const c_void) {
+            // SAFETY: `context` points to the test's live `AtomicUsize`.
+            unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+        }
+        unsafe extern "C" fn release(context: *const c_void) {
+            // SAFETY: `context` points to the test's live `AtomicUsize`.
+            unsafe { &*context.cast::<AtomicUsize>() }.fetch_sub(1, Ordering::SeqCst);
+        }
+
+        let roots = AtomicUsize::new(0);
+        let lease = HewCodeLease {
+            context: ptr::from_ref(&roots).cast(),
+            try_retain: None,
+            retain,
+            release,
+        };
+        let slot = HewCodeLeaseSlot {
+            lease: &raw const lease,
+        };
+        let counts = Counts::default();
+        let managed = HewManagedValueDescriptor {
+            slot_bytes: size_of::<Environment>() as u64,
+            visit: None,
+        };
+        let layout = HewValueLayout {
+            size: size_of::<Environment>(),
+            align: align_of::<Environment>(),
+            ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: HewValueLayout::DIRECT_DROP,
+            clone_fn: Some(clone_environment),
+            drop_fn: Some(drop_environment),
+            release_start: None,
+            code_owner: &raw const slot,
+            managed: &raw const managed,
+        };
+        let descriptor = HewCallableDescriptor {
+            environment: &raw const layout,
+            invoke_borrow: Some(borrow_invoke),
+            invoke_once: Some(once_invoke),
+            invoke_borrow_sync: None,
+            invoke_once_sync: None,
+            specializations: ptr::null(),
+        };
+        let owner = ValueOwner::new(Some(1024));
+        with_value_owner(&Some(owner.clone()), || {
+            // SAFETY: the descriptor, code lease slot, and test counts outlive the carrier.
+            unsafe {
+                crate::code_owner::CodeRoot::retain_for_carrier(&raw const slot);
+                assert_eq!(roots.load(Ordering::SeqCst), 1);
+                let mut value = carrier(&descriptor, &counts, 1);
+                let permit = owner
+                    .prepare_backing_change(None, size_of::<Environment>() as u64, false)
+                    .expect("budget fits environment");
+                permit.commit(value.environment as usize);
+                assert_eq!(owner.live_bytes(), size_of::<Environment>() as u64);
+
+                hew_callable_drop(&raw mut value);
+                assert!(value.environment.is_null());
+                assert!(value.descriptor.is_null());
+                assert_eq!(counts.drops.load(Ordering::SeqCst), 1);
+                assert_eq!(counts.drop_calls.load(Ordering::SeqCst), 1);
+                assert_eq!(owner.live_bytes(), 0);
+                assert_eq!(roots.load(Ordering::SeqCst), 0);
+            }
+        });
     }
 }

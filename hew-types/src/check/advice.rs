@@ -3,7 +3,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use hew_parser::ast::{CallArg, Expr, Ident, Literal, Span};
+use hew_parser::ast::{CallArg, Expr, Ident, Literal, Span, Symbol, Visibility};
 
 use super::scope::Binding;
 use super::types::TraitRef;
@@ -483,24 +483,34 @@ impl Checker {
     }
 
     /// How to reach `name`, which nothing in scope binds, when a module this
-    /// file imports whole exports it.
+    /// file imports whole declares it where this file may use it, or could if
+    /// it were `pub`.
     pub(super) fn unqualified_name_advice(&self, name: &str) -> Vec<String> {
         let Some(file) = self.current_declaration_module() else {
             return Vec::new();
         };
+        let item = Ident::new(name);
         self.scopes
-            .modules_exporting(file, hew_parser::ast::Symbol::intern(name))
+            .modules_declaring(file, Symbol::intern(name))
             .into_iter()
-            .filter(|module| {
-                self.scopes
-                    .items(self.scopes.namespace_of(*module))
-                    .iter()
-                    .any(|(item, binding)| item.as_str() == name && self.is_exported(*binding))
-            })
-            .map(|module| {
+            .filter_map(|module| {
+                let binding = self.scopes.item(self.scopes.namespace_of(module), item)?;
+                let (Binding::Fn(id) | Binding::Const(id) | Binding::Trait(id)) = binding else {
+                    return None;
+                };
                 let path = self.defs.module_path(module).to_string();
                 let leaf = path.rsplit('.').next().unwrap_or(&path);
-                format!("`{path}` exports it: write `{leaf}.{name}`")
+                let own = self.defs.same_package(file, module);
+                match self.defs.visibility(id) {
+                    Visibility::Pub => Some(format!("`{path}` exports it: write `{leaf}.{name}`")),
+                    Visibility::Package if own => {
+                        Some(format!("`{path}` declares it: write `{leaf}.{name}`"))
+                    }
+                    Visibility::Private if own => Some(format!(
+                        "`{path}` keeps it private: mark it `pub`, then write `{leaf}.{name}`"
+                    )),
+                    _ => None,
+                }
             })
             .collect()
     }

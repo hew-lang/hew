@@ -1,0 +1,252 @@
+// Every kind of wait in every place. `waits WAIT PLACE` waits in that place.
+import std.net;
+import std.os;
+import std.process;
+import std.semaphore;
+import std.stream;
+
+extern "C" {
+    #[offload]
+    fn hew_float_to_fixed(value: f64, decimals: i64) -> string;
+}
+
+actor Inbox {
+    receive fn never() {
+        let (sink, items): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+        let _ = items.recv();
+        sink.close();
+    }
+}
+
+actor Narrow {
+    mailbox { capacity: 1; overflow: block; }
+    receive fn never() {
+        let (sink, items): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+        let _ = items.recv();
+        sink.close();
+    }
+}
+
+actor Later {
+    receive fn send(consume sink: stream.Sink<i64>) {
+        sleep(20ms);
+        sink.send(1).expect("late send");
+        sink.close();
+    }
+    receive fn take(consume items: stream.Stream<i64>) {
+        sleep(20ms);
+        let _ = items.recv();
+        let _ = items.recv();
+        items.close();
+    }
+    receive fn answer() -> i64 {
+        sleep(20ms);
+        1
+    }
+}
+
+fn nothing(consume items: stream.Stream<i64>) {
+    let _ = items.recv();
+    items.close();
+}
+
+gen fn reads(consume items: stream.Stream<i64>) -> i64 {
+    yield items.recv() ?? 0;
+    items.close();
+}
+
+/// Waits for what cannot arrive.
+fn wait_forever(kind: string) {
+    let (sink, items): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    match kind {
+        "recv" => {
+            let _ = items.recv();
+        }
+        "send" => {
+            for i in 0..3 {
+                let _ = sink.send(i);
+            }
+        }
+        "select" => {
+            select {
+                _ from items.recv() => {}
+                _ from (spawn Inbox).never() => {}
+            };
+        }
+        "semaphore" => {
+            let permits = semaphore.new(0).expect("semaphore");
+            permits.acquire();
+            permits.close();
+        }
+        "call" => {
+            let _ = (spawn Inbox).never();
+        }
+        "stopped" => {
+            let _ = stopped(spawn Inbox);
+        }
+        "mailbox" => {
+            let narrow = spawn Narrow;
+            for _ in 0..3 {
+                let _ = mailbox(narrow).never();
+            }
+        }
+        "fork" => {
+            scope {
+                fork nothing(items);
+            };
+            sink.close();
+            return;
+        }
+        "generator" => {
+            let values = reads(items);
+            let _ = values.next();
+            sink.close();
+            return;
+        }
+        _ => panic(f"no wait {kind}"),
+    }
+    sink.close();
+    items.close();
+}
+
+/// Waits for what will arrive.
+fn wait_a_moment(kind: string) {
+    let (sink, items): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    match kind {
+        "sleep" => sleep(20ms),
+        "late-recv" => {
+            let _ = mailbox(spawn Later).send(sink);
+            assert(items.recv() == .Some(1));
+            items.close();
+            return;
+        }
+        "late-send" => {
+            let _ = mailbox(spawn Later).take(items);
+            for i in 0..3 {
+                let _ = sink.send(i);
+            }
+            sink.close();
+            return;
+        }
+        "late-semaphore" => {
+            let permits = semaphore.new(0).expect("semaphore");
+            scope {
+                fork release(permits.clone());
+                permits.acquire();
+            };
+            permits.close();
+        }
+        "late-call" => assert((spawn Later).answer().expect("answer") == 1),
+        "timeout" => {
+            select {
+                _ from items.recv() => {}
+                after 20ms => {}
+            };
+        }
+        "offload" => {
+            let text = unsafe {
+                hew_float_to_fixed(1.5, 1)
+            };
+            assert(text.expect("offload") == "1.5");
+        }
+        "process" => {
+            let child = process.start(process.command(os.args()[0], ["sleep", "main"])).expect("start");
+            let _ = child.wait().expect("wait");
+        }
+        "tcp" => {
+            let listener = net.listen("127.0.0.1:0").expect("listen");
+            let address = f"127.0.0.1:{listener.local_port()}";
+            scope {
+                fork call(address);
+                let connection = listener.accept().expect("accept");
+                let _ = connection.recv().expect("receive");
+                connection.close();
+            };
+            listener.close();
+        }
+        _ => panic(f"no wait {kind}"),
+    }
+    sink.close();
+    items.close();
+}
+
+fn release(consume permits: semaphore.Semaphore) {
+    sleep(20ms);
+    permits.release();
+    permits.close();
+}
+
+fn call(address: string) {
+    sleep(20ms);
+    let connection = net.connect(address).expect("connect");
+    connection.send("hi".to_bytes()).expect("send");
+    connection.close();
+}
+
+fn wait(kind: string) {
+    if kind.starts_with("never-") {
+        wait_forever(kind.replace("never-", ""));
+    } else {
+        wait_a_moment(kind);
+    }
+    println("waited");
+}
+
+fn wait_nested(kind: string) {
+    scope {
+        fork wait(kind);
+    };
+}
+
+gen fn with_task(kind: string) -> i64 {
+    scope {
+        fork wait(kind);
+        yield 1;
+        yield 2;
+    }
+}
+
+actor Waiter {
+    var kept: Option<Generator<i64, ()>> = .None;
+    receive fn turn(kind: string) {
+        wait(kind);
+    }
+    receive fn task(kind: string) {
+        wait_nested(kind);
+    }
+    receive fn keep(kind: string) {
+        let values = with_task(kind);
+        let _ = values.next();
+        kept = .Some(values);
+    }
+}
+
+fn main() {
+    let args = os.args();
+    let kind = args[1];
+    match args[2] {
+        "main" => wait(kind),
+        "task" => wait_nested(kind),
+        "nested" => {
+            scope {
+                fork wait_nested(kind);
+            };
+        }
+        "turn" => {
+            let _ = (spawn Waiter).turn(kind);
+        }
+        "turn-task" => {
+            let _ = (spawn Waiter).task(kind);
+        }
+        "message" => {
+            let _ = mailbox(spawn Waiter).turn(kind);
+        }
+        "message-task" => {
+            let _ = mailbox(spawn Waiter).task(kind);
+        }
+        "kept" => {
+            let _ = (spawn Waiter).keep(kind);
+        }
+        place => panic(f"no place {place}"),
+    }
+}

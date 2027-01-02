@@ -1161,7 +1161,7 @@ impl Checker {
         let exporters: Vec<String> = match (site, head) {
             (Some(site), Some(head)) => self
                 .scopes
-                .modules_exporting(site.file, head)
+                .modules_declaring(site.file, head)
                 .into_iter()
                 .map(|module| self.defs.module_path(module).to_string())
                 .collect(),

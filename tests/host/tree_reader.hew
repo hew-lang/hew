@@ -1,0 +1,22 @@
+//! Reads the trees of `tree_maker.hew`, whose `Item` has no `clone`.
+pub type Item {
+    name: string;
+}
+
+pub indirect enum Items {
+    Cons(Item, Items);
+    Nil;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        Item { name: self.name + "!" }
+    }
+}
+
+pub fn count(consume items: Items) -> i64 {
+    match items {
+        .Cons(item, rest) => item.name.len() + count(rest),
+        .Nil => 0,
+    }
+}

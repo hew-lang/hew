@@ -65,7 +65,8 @@ impl Session {
                 "C export input must be a library without a process entry".into(),
             ));
         }
-        let output = self.lower_hir_module(&module, tco, &declarations)?;
+        let mut output = self.lower_hir_module(&module, tco, &declarations)?;
+        output.values_outlive_code = true;
         Ok((output, declarations))
     }
 }

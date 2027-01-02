@@ -392,6 +392,29 @@ impl SemFunction {
         types
     }
 
+    /// The ownership obligation that `value` carries where it is defined.
+    #[must_use]
+    pub fn value_own(&self, value: ValueId) -> Option<OwnKind> {
+        let mut own = self
+            .params
+            .iter()
+            .find_map(|param| (param.value == value).then_some(param.own));
+        for block in &self.blocks {
+            let args = block.args.iter().map(|arg| (arg.value, arg.own));
+            let results = block.ops.iter().flat_map(|op| &op.results);
+            own = own.or_else(|| {
+                args.chain(results.map(|result| (result.id, result.own)))
+                    .find_map(|(defined, own)| (defined == value).then_some(own))
+            });
+            block.terminator.visit_results(|result| {
+                if result.id == value {
+                    own = Some(result.own);
+                }
+            });
+        }
+        own
+    }
+
     /// The binding a §1.6 diagnostic should name for `value`: the most recent
     /// one, because a later `let` shadows an earlier name for the same value.
     #[must_use]

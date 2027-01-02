@@ -38,8 +38,9 @@ runs:
         release: "15.1"
         # Leave 2 GiB for the runner and QEMU.
         mem: 14336
-        # Return reports and archives. The guest's build tree is elsewhere.
-        copyback: true
+        # The step below returns only what the part makes. Copying back the
+        # whole work tree moved gigabytes and lost its connection.
+        copyback: false
         prepare: |
           # Bound the ZFS cache before populating it with packages.
           if sysctl -n vfs.zfs.arc.max >/dev/null 2>&1; then
@@ -87,3 +88,17 @@ runs:
           export HEW_LLVM=/usr/local/llvm${{ env.LLVM_MAJOR }}
           export ${{ env.LLVM_SYS_PREFIX_VAR }}=/usr/local/llvm${{ env.LLVM_MAJOR }}
           su -m hew-ci -c 'bash .github/scripts/freebsd-suites.sh ${{ inputs.part }}'
+
+    - name: Copy back the reports and archives
+      # The VM runs until the job ends, under the ssh host name the action
+      # gives it. Its work tree sits at the same path as on the runner.
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE"
+        for path in ci-reports compiler.tar.zst nextest.tar.zst; do
+          if ssh freebsd test -e "$GITHUB_WORKSPACE/$path"; then
+            rsync -a --rsync-path=/usr/local/bin/rsync -e ssh "freebsd:$GITHUB_WORKSPACE/$path" .
+          fi
+        done

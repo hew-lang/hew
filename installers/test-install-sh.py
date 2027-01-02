@@ -132,6 +132,19 @@ cp "$HEW_FIXTURE/${url##*/}" "$destination"
         self.assertIn("missing required binary: hew", result.stderr)
         self.assertFalse((self.prefix / ".hew-version").exists())
 
+    def test_an_archive_with_another_checksum_is_not_installed(self):
+        self.archive()
+        sums = self.fixture / "hew-v0.10.0-checksums.txt"
+        digest, name = sums.read_text().split()
+        sums.write_text(f"{'0' * 64}  {name}\n")
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            f"checksum mismatch\n  expected: {'0' * 64}\n  got:      {digest}\n",
+            result.stderr,
+        )
+        self.assertFalse(self.prefix.exists())
+
     def test_shared_runtimes_install_side_by_side_and_replace_by_rename(self):
         self.archive(shared_runtime=b"runtime 0.10.0, new build")
         lib = self.prefix / "lib"

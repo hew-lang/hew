@@ -385,7 +385,9 @@ main() {
     fi
     actual="$(compute_sha256 "${TMPDIR_INSTALL}/${archive_name}")"
     if [ "$expected" != "$actual" ]; then
-        err "checksum mismatch\n  expected: ${expected}\n  got:      ${actual}"
+        err "checksum mismatch
+  expected: ${expected}
+  got:      ${actual}"
     fi
     step_done
 

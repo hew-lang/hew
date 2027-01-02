@@ -57,6 +57,33 @@ On the server, `request.body_bytes()` reads an upload, and
 plain text unless you name its content type. Each of these holds the whole body
 in memory and refuses one over 10 MiB.
 
+## Send a body as a stream
+
+Give a request a stream of `bytes` to send a body of any length. The client
+reads it no faster than the server takes it:
+
+```hew,no_run
+import std.net.http.client;
+import std.stream;
+
+fn main() fails dyn Error {
+    let backup = stream.open("backup.zip")?;
+    let reply = client.post("https://example.com/backups", backup, .Other("application/zip"))?;
+    println(reply.status());
+}
+```
+
+The stream can also be a `stream.pipe`, a generator through
+`stream.from_generator`, or another response's `body_stream()`. Here the
+request's `timeout:` covers the whole upload. A stream that fails gives the
+request up, which returns `HttpError.BodyFailed`. A server that answers with a
+redirect or an error before it has the whole body isn't sent the rest. In a web
+page, the browser holds the whole body before it sends it.
+
+A server streams with `request.respond_stream(200, .Other("application/zip"))`.
+It returns a sink that takes text or `bytes`, and
+`stream.forward(stream.open("backup.zip")?, sink)?` sends a file.
+
 ## Read a response as it arrives
 
 A request returns once the response's status and headers are here. `body()` and

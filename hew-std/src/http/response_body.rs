@@ -99,10 +99,11 @@ mod native {
     use std::sync::Arc;
 
     use hew_runtime::async_io::library::LibraryOperation;
-    use tokio::sync::Mutex;
+    use tokio::sync::{mpsc, Mutex};
 
     use super::{Answer, Arrived, Ready};
     use crate::http::client::{run_until_interrupted, HttpFailure};
+    use crate::http::upload::Part;
 
     /// A body on its connection. Dropping it closes one that has more to send.
     #[derive(Debug, Clone)]
@@ -112,6 +113,9 @@ mod native {
     struct Reading {
         arrived: Arrived,
         incoming: Option<reqwest::Response>,
+        /// The rest of a request body that the server did not wait for. Ending
+        /// it would close the connection under this body.
+        unsent: Option<mpsc::Sender<Part>>,
     }
 
     impl Body {
@@ -119,6 +123,7 @@ mod native {
             Self(Arc::new(Mutex::new(Reading {
                 arrived: Arrived::new(response.content_length(), limit),
                 incoming: Some(response),
+                unsent: None,
             })))
         }
 
@@ -131,7 +136,15 @@ mod native {
             Self(Arc::new(Mutex::new(Reading {
                 arrived,
                 incoming: None,
+                unsent: None,
             })))
+        }
+
+        /// Hold the connection open for a request whose body did not end.
+        pub fn keep_open(&mut self, parts: mpsc::Sender<Part>) {
+            if let Some(reading) = Arc::get_mut(&mut self.0) {
+                reading.get_mut().unsent = Some(parts);
+            }
         }
 
         /// Answer `operation` with what `ready` makes of the body. A read that
@@ -150,7 +163,9 @@ mod native {
 
         pub async fn receive(&self, ready: Ready) -> Answer {
             let mut reading = self.0.lock().await;
-            let Reading { arrived, incoming } = &mut *reading;
+            let Reading {
+                arrived, incoming, ..
+            } = &mut *reading;
             loop {
                 if let Some(answer) = ready(arrived) {
                     return answer;

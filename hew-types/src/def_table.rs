@@ -519,6 +519,7 @@ pub enum KnownDecl {
     HttpServer,
     HttpRequest,
     HttpResponse,
+    HttpUpload,
     QuicEndpoint,
     QuicConnection,
     QuicStream,
@@ -535,7 +536,7 @@ pub enum KnownDecl {
 }
 
 impl KnownDecl {
-    pub const ALL: [Self; 60] = [
+    pub const ALL: [Self; 61] = [
         Self::ActorError,
         Self::StartError,
         Self::OffloadError,
@@ -583,6 +584,7 @@ impl KnownDecl {
         Self::HttpServer,
         Self::HttpRequest,
         Self::HttpResponse,
+        Self::HttpUpload,
         Self::QuicEndpoint,
         Self::QuicConnection,
         Self::QuicStream,
@@ -649,6 +651,7 @@ impl KnownDecl {
             Self::HttpServer => "std.net.http.server.Server",
             Self::HttpRequest => "std.net.http.server.Request",
             Self::HttpResponse => "std.net.http.client.Response",
+            Self::HttpUpload => "std.net.http.client.Upload",
             Self::QuicEndpoint => "std.net.quic.QUICEndpoint",
             Self::QuicConnection => "std.net.quic.QUICConnection",
             Self::QuicStream => "std.net.quic.QUICStream",

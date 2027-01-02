@@ -23,6 +23,7 @@ pub enum IoHandleKind {
     HttpServer,
     HttpRequest,
     HttpResponse,
+    HttpUpload,
     QuicEndpoint,
     QuicConnection,
     QuicStream,
@@ -45,6 +46,7 @@ impl IoHandleKind {
             Self::HttpServer => KnownDecl::HttpServer,
             Self::HttpRequest => KnownDecl::HttpRequest,
             Self::HttpResponse => KnownDecl::HttpResponse,
+            Self::HttpUpload => KnownDecl::HttpUpload,
             Self::QuicEndpoint => KnownDecl::QuicEndpoint,
             Self::QuicConnection => KnownDecl::QuicConnection,
             Self::QuicStream => KnownDecl::QuicStream,
@@ -73,6 +75,7 @@ impl IoHandleKind {
             Self::HttpServer,
             Self::HttpRequest,
             Self::HttpResponse,
+            Self::HttpUpload,
             Self::QuicEndpoint,
             Self::QuicConnection,
             Self::QuicStream,
@@ -154,6 +157,9 @@ pub enum AsyncIoOp {
     HttpResponseBody,
     HttpResponseBodyBytes,
     HttpResponseChunk,
+    HttpUploadOpen,
+    HttpUploadSend,
+    HttpUploadFinish,
     QuicConnect,
     QuicAccept,
     QuicEndpointEvent,
@@ -179,6 +185,7 @@ impl AsyncIoOp {
             | Self::TlsConnect
             | Self::WebSocketConnect
             | Self::HttpSend
+            | Self::HttpUploadOpen
             | Self::SmtpConnect => crate::runtime_call::RuntimeAuthority::Ambient,
             Self::TcpRead
             | Self::TcpWrite
@@ -201,6 +208,8 @@ impl AsyncIoOp {
             | Self::HttpResponseBody
             | Self::HttpResponseBodyBytes
             | Self::HttpResponseChunk
+            | Self::HttpUploadSend
+            | Self::HttpUploadFinish
             | Self::QuicConnect
             | Self::QuicAccept
             | Self::QuicEndpointEvent
@@ -240,6 +249,9 @@ impl AsyncIoOp {
             | Self::HttpResponseBody
             | Self::HttpResponseBodyBytes
             | Self::HttpResponseChunk
+            | Self::HttpUploadOpen
+            | Self::HttpUploadSend
+            | Self::HttpUploadFinish
             | Self::SmtpConnect
             | Self::SmtpSend => AsyncIoLoan::UntilSubmitReturns,
             Self::TcpRead
@@ -291,6 +303,9 @@ impl AsyncIoOp {
             Self::HttpResponseBody => "hew_http_response_body",
             Self::HttpResponseBodyBytes => "hew_http_response_body_bytes",
             Self::HttpResponseChunk => "hew_http_response_chunk",
+            Self::HttpUploadOpen => "hew_http_upload_open",
+            Self::HttpUploadSend => "hew_http_upload_send",
+            Self::HttpUploadFinish => "hew_http_upload_finish",
             Self::QuicConnect => "hew_quic_endpoint_connect",
             Self::QuicAccept => "hew_quic_endpoint_accept",
             Self::QuicEndpointEvent => "hew_quic_endpoint_on_event",
@@ -337,6 +352,9 @@ impl AsyncIoOp {
             Self::HttpSend => "hew_async_http_send",
             Self::HttpResponseBody | Self::HttpResponseBodyBytes => "hew_async_http_response_body",
             Self::HttpResponseChunk => "hew_async_http_response_chunk",
+            Self::HttpUploadOpen => "hew_async_http_upload_open",
+            Self::HttpUploadSend => "hew_async_http_upload_send",
+            Self::HttpUploadFinish => "hew_async_http_upload_finish",
             Self::QuicConnect => "hew_async_quic_connect",
             Self::QuicAccept => "hew_async_quic_accept",
             Self::QuicEndpointEvent => "hew_async_quic_endpoint_event",
@@ -377,7 +395,11 @@ impl AsyncIoOp {
             Self::HttpRequestBody => AsyncIoResume::Library("hew_async_http_take_body"),
             Self::HttpRequestBodyBytes => AsyncIoResume::Library("hew_async_http_take_body_bytes"),
             Self::HttpRespond => AsyncIoResume::Library("hew_async_http_take_respond"),
-            Self::HttpSend => AsyncIoResume::Library("hew_async_http_take_response"),
+            Self::HttpSend | Self::HttpUploadFinish => {
+                AsyncIoResume::Library("hew_async_http_take_response")
+            }
+            Self::HttpUploadOpen => AsyncIoResume::Library("hew_async_http_take_upload"),
+            Self::HttpUploadSend => AsyncIoResume::Library("hew_async_http_take_upload_send"),
             Self::HttpResponseBody => AsyncIoResume::Library("hew_async_http_take_response_text"),
             Self::HttpResponseBodyBytes | Self::HttpResponseChunk => {
                 AsyncIoResume::Library("hew_async_http_take_response_bytes")
@@ -445,6 +467,10 @@ impl AsyncIoOp {
         };
         const HTTP_RESPONSE: RuntimeArgumentContract = RuntimeArgumentContract {
             ty: IoHandle(IoHandleKind::HttpResponse),
+            effect: RuntimeArgumentEffect::Borrow,
+        };
+        const HTTP_UPLOAD: RuntimeArgumentContract = RuntimeArgumentContract {
+            ty: IoHandle(IoHandleKind::HttpUpload),
             effect: RuntimeArgumentEffect::Borrow,
         };
         const QUIC_ENDPOINT: RuntimeArgumentContract = RuntimeArgumentContract {
@@ -536,6 +562,17 @@ impl AsyncIoOp {
             }
             Self::HttpResponseBodyBytes | Self::HttpResponseChunk => {
                 runtime_semantic_contract(&[HTTP_RESPONSE], FreshOwned(Bytes), &[])
+            }
+            Self::HttpUploadOpen => runtime_semantic_contract(
+                &[PATH, PATH, HEADERS, INTEGER],
+                FreshOwned(HTTP_UPLOAD.ty),
+                &[],
+            ),
+            Self::HttpUploadSend => {
+                runtime_semantic_contract(&[HTTP_UPLOAD, DATA], BitCopy(I32), &[])
+            }
+            Self::HttpUploadFinish => {
+                runtime_semantic_contract(&[HTTP_UPLOAD], FreshOwned(HTTP_RESPONSE.ty), &[])
             }
             Self::QuicConnect => runtime_semantic_contract(
                 &[QUIC_ENDPOINT, PATH, PATH],

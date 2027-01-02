@@ -727,11 +727,20 @@ are synchronous and cannot be interrupted after entry.
 
 ## 6. HTTP and WebSocket servers
 
-An HTTP request or response body is text or `bytes`: `client.request`,
-`client.post` and `Request.respond` take any `fs.Contents` value, and a string
-is sent as UTF-8. `body()` reads a body as text and fails when it is not UTF-8;
+An HTTP request or response body is text or `bytes`, and a string is sent as
+UTF-8: `Request.respond` takes any `fs.Contents` value, and `client.request` and
+`client.post` take a `client.Body`, which text, `bytes` and streams of `bytes`
+are. `body()` reads a body as text and fails when it is not UTF-8;
 `body_bytes()` reads any body unchanged. A server request hands its body to the
 first read, and a later one is empty.
+
+A request sends a `Stream<bytes>` or `Stream<Result<bytes, fs.IoError>>` as it
+reads it, in chunks unless the headers give its `Content-Length`. The request's
+deadline covers the reads too. When the stream yields an error the client closes
+the connection before the body's end and returns `BodyFailed`. When the server
+answers with a status of 300 or more before the body's end, the client sends no
+more of it and returns that response. GET, HEAD and DELETE refuse a stream with
+`InvalidRequest`. A WebAssembly host takes the whole body before it sends it.
 
 A client request returns when the response's status and headers arrive, and its
 deadline covers that wait. The body is read on demand: `body()` and

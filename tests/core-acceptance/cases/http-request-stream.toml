@@ -1,0 +1,11 @@
+[[case]]
+id = "http-request-stream"
+intent = "A request sends a stream as its body: one past the sending actor's heap, a pipe, and another response's body. A GET refuses one, a stream that fails gives the request up, and one that stalls counts against the request's timeout, over sockets and over a wasm host's messages."
+source = "cases/http-request-stream.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "module"]
+
+[case.expected]
+stdout = "bounded actor: 6291456 bytes\npassed on: true\nget: InvalidRequest: a GET request has no body to stream\nbroken: BodyFailed: Message: the source failed\nstalled: TimedOut: HTTP request body: the stream gave nothing in time\nend: 200\n"
+exit = 0

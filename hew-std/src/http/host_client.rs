@@ -2,9 +2,10 @@
 //!
 //! The host answers a `fetch` with the `response` head. It then sends one
 //! `chunk` of the body, or its `end`, for each `read`, so that it holds back
-//! what the program has not asked for.
+//! what the program has not asked for. A `fetch` with a `stream` waits for its
+//! body: a `part` for each piece, then `sent`.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use hew_cabi::string::HewString;
@@ -20,6 +21,7 @@ use super::client::{
 };
 use super::host;
 use super::response_body::{Answer, Arrived, Ready};
+use super::upload::Sent;
 
 type Send = LibraryOperation<Result<Reply, HttpFailure>>;
 
@@ -52,7 +54,7 @@ pub unsafe extern "C" fn hew_async_http_send(
             waker,
             OperationKind::Connect,
             |operation| match outbound_from_hew(method, url, body, headers, key_exchange)
-                .and_then(fetch)
+                .and_then(|outbound| fetch(outbound, false))
             {
                 Ok(id) => sent().push((id, operation)),
                 Err(error) => operation.complete(Err(error)),
@@ -61,7 +63,7 @@ pub unsafe extern "C" fn hew_async_http_send(
     }
 }
 
-fn fetch(mut outbound: Outbound) -> Result<u32, HttpFailure> {
+fn fetch(mut outbound: Outbound, stream: bool) -> Result<u32, HttpFailure> {
     static NEXT: AtomicU32 = AtomicU32::new(1);
     if outbound.post_quantum {
         return Err(HttpFailure::invalid_request(
@@ -83,11 +85,51 @@ fn fetch(mut outbound: Outbound) -> Result<u32, HttpFailure> {
     host::send(
         &json!({
             "type": "fetch", "id": id, "method": outbound.method,
-            "url": outbound.url, "headers": outbound.headers,
+            "url": outbound.url, "headers": outbound.headers, "stream": stream,
         }),
         &body,
     );
     Ok(id)
+}
+
+/// A request whose body the host gathers. Dropping it before it is sent tells
+/// the host to forget it.
+#[derive(Debug)]
+pub(super) struct Upload {
+    id: u32,
+    sent: AtomicBool,
+}
+
+impl Upload {
+    pub fn open(outbound: Outbound) -> Result<Self, HttpFailure> {
+        fetch(outbound, true).map(|id| Self {
+            id,
+            sent: AtomicBool::new(false),
+        })
+    }
+
+    pub fn send(&self, operation: LibraryOperation<Sent>, part: Vec<u8>) {
+        host::send(&json!({ "type": "part", "id": self.id }), &part);
+        operation.complete(Ok(true));
+    }
+
+    pub fn finish(&self, operation: Send) {
+        if self.sent.swap(true, Ordering::Relaxed) {
+            return operation.complete(Err(HttpFailure::invalid_request(
+                "the request was finished",
+            )));
+        }
+        host::send(&json!({ "type": "sent", "id": self.id }), &[]);
+        sent().push((self.id, operation));
+    }
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        if !*self.sent.get_mut() {
+            host::send(&json!({ "type": "cancel", "id": self.id }), &[]);
+        }
+    }
 }
 
 /// Tell the host to drop the requests whose callers gave up.

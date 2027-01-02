@@ -1,0 +1,87 @@
+// A request's body can be a stream, which is sent as it is read.
+import std.fs;
+import std.net.http.client;
+import std.net.http.server as http;
+import std.stream;
+
+/// 6 MiB in pieces, more than the sending actor may hold.
+const PIECES: i64 = 96;
+
+gen fn pieces() -> bytes {
+    for _ in 0..PIECES {
+        yield "x".repeat(65536).to_bytes();
+    }
+}
+
+gen fn broken() -> Result<bytes, fs.IoError> {
+    yield .Ok(b"begun");
+    yield .Err(.Message("the source failed"));
+}
+
+/// Answer each request with what its body held, until one asks for the end.
+fn serve(consume server: http.Server) {
+    for request in server.incoming() {
+        if request.path() == "/end" {
+            let _ = request.respond(200, "");
+            return;
+        }
+        match request.body_bytes() {
+            .Ok(body) => {
+                let binary = body == b"\x00\xff";
+                let _ = request.respond(200, if binary {
+                    body
+                } else {
+                    f"{body.len()} bytes".to_bytes()
+                });
+            }
+            .Err(_) => {}
+        }
+    }
+}
+
+/// Sends a body six times its own heap.
+#[max_heap(1048576)]
+actor Sender {
+    receive fn send(url: string) -> string fails client.HttpError {
+        let response = client.post(url, stream.from_generator(pieces()), .Other("x/pieces"))?;
+        response.body()?
+    }
+}
+
+fn report(what: string, result: Result<client.Response, client.HttpError>) {
+    match result {
+        .Ok(response) => println(f"{what}: {response.status()}"),
+        .Err(error) => println(f"{what}: {error}"),
+    }
+}
+
+fn send(url: string) fails client.HttpError {
+    let sender = spawn Sender;
+    match sender.send(url) {
+        .Ok(answer) => println(f"bounded actor: {answer}"),
+        .Err(error) => println(f"bounded actor: {error}"),
+    }
+    let (input, output): (Sink<bytes>, Stream<bytes>) = stream.pipe(2).expect("a pipe");
+    input.send(b"\x00").expect("the first part");
+    input.send(b"\xff").expect("the second part");
+    input.close();
+    let echo = client.request("PUT", url, output)?;
+    // One response's body is the next request's.
+    let again = client.post(url, echo.body_stream()?, .Text)?;
+    println(f"passed on: {again.body_bytes()? == b"\x00\xff"}");
+    report("get", client.request("GET", url, stream.from_generator(pieces())));
+    report("broken", client.post(url, stream.from_generator(broken()), .Text));
+    let (held, never): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("a pipe");
+    report("stalled", client.post(url, never, .Text, timeout: 50ms));
+    held.close();
+}
+
+fn main() fails dyn Error {
+    let server = http.listen("127.0.0.1:0")?;
+    let url = f"http://127.0.0.1:{server.port()}/";
+    scope {
+        fork serve(server);
+        send(url)?;
+        report("end", client.get(url + "end"));
+    }
+}

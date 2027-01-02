@@ -1,0 +1,73 @@
+// A generator gives way to other work inside a `close` while an actor reads or
+// tries it. The actor goes on, and a termination still ends its next wait.
+
+import std.stream;
+
+#[resource]
+type Slow {
+    held: Stream<i64>;
+}
+
+impl Slow {
+    fn close(consume self) {
+        var sum = 0;
+        for i in 0..100000 {
+            sum += i % 7;
+        }
+        assert(sum > 0);
+    }
+}
+
+gen fn one() -> i64 {
+    yield 1;
+}
+
+gen fn items() -> i64 {
+    {
+        let _slow = Slow { held: stream.from_generator(one()) };
+    };
+    yield 1;
+}
+
+fn read(source: Stream<i64>) -> i64 {
+    source.recv() ?? 0
+}
+
+actor Worker {
+    receive fn reads() -> string {
+        sleep(1ms);
+        let source = stream.from_generator(items());
+        let _ = read(source);
+        terminate(self);
+        sleep(2s);
+        "went on"
+    }
+
+    receive fn tries() -> string {
+        sleep(1ms);
+        let source = stream.from_generator(items());
+        let _ = source.try_recv();
+        terminate(self);
+        sleep(2s);
+        "went on"
+    }
+}
+
+actor Peer {
+    receive fn compute() -> i64 {
+        var sum = 0;
+        for i in 0..3000000 {
+            sum += i % 5;
+        }
+        sum
+    }
+}
+
+fn main() {
+    let peer = spawn Peer;
+    scope {
+        fork peer.compute();
+        println(f"reads: {(spawn Worker).reads() handle _ { "ended" }}");
+        println(f"tries: {(spawn Worker).tries() handle _ { "ended" }}");
+    }
+}

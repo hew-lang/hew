@@ -791,25 +791,10 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_submit_init_in_place( *mut HewActorCall, HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, *const HewWaker, i64, u8, Option<HewValueReleaseStart>, *const HewSender, *const c_void, bool, *const hew_cabi::value::HewValueLayout, *mut i32, ) -> *mut HewActorCall",
-        "wasm32-wasip1": "fn hew_actor_submit_init_in_place( *mut HewActorCall, HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, *const HewWaker, i64, u8, Option<HewValueReleaseStart>, *const HewSender, *const c_void, bool, *const hew_cabi::value::HewValueLayout, *mut i32, ) -> *mut HewActorCall"
+        "native": "fn hew_actor_submit_direct( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, bool, *const HewCoroState, *const BytesTriple, u8, Option<HewValueReleaseStart>, *const c_void, bool, *const hew_cabi::value::HewValueLayout, *mut HewActorCall, *mut bool, *mut bool, *mut i32, ) -> i32",
+        "wasm32-wasip1": "fn hew_actor_submit_direct( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, bool, *const HewCoroState, *const BytesTriple, u8, Option<HewValueReleaseStart>, *const c_void, bool, *const hew_cabi::value::HewValueLayout, *mut HewActorCall, *mut bool, *mut bool, *mut i32, ) -> i32"
       },
-      "symbol": "hew_actor_submit_init_in_place"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "non-declarable",
-      "extent": "length-or-count",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_actor_submit_init_inline( *mut HewActorCall, HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, *const HewWaker, i64, u8, Option<HewValueReleaseStart>, *const HewSender, *const c_void, bool, *const hew_cabi::value::HewValueLayout, *mut i32, ) -> *mut HewActorCall",
-        "wasm32-wasip1": "fn hew_actor_submit_init_inline( *mut HewActorCall, HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, *const HewWaker, i64, u8, Option<HewValueReleaseStart>, *const HewSender, *const c_void, bool, *const hew_cabi::value::HewValueLayout, *mut i32, ) -> *mut HewActorCall"
-      },
-      "symbol": "hew_actor_submit_init_inline"
+      "symbol": "hew_actor_submit_direct"
     },
     {
       "availability": [
@@ -1489,8 +1474,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_async_http_respond( *mut HewHttpRequest, i32, *const HewString, *const HewString, *const HewWaker, ) -> *const HewAsyncIo",
-        "wasm32-wasip1": "fn hew_async_http_respond( *mut HewHttpRequest, i32, *const HewString, *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+        "native": "fn hew_async_http_respond( *mut HewHttpRequest, i32, *const HewString, *const BytesTriple, *const HewWaker, ) -> *const HewAsyncIo",
+        "wasm32-wasip1": "fn hew_async_http_respond( *mut HewHttpRequest, i32, *const HewString, *const BytesTriple, *const HewWaker, ) -> *const HewAsyncIo"
       },
       "symbol": "hew_async_http_respond"
     },
@@ -1504,8 +1489,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_async_http_send( *const HewString, *const HewString, *const HewString, *mut HewVec, *const HewWaker, ) -> *const HewAsyncIo",
-        "wasm32-wasip1": "fn hew_async_http_send( *const HewString, *const HewString, *const HewString, *mut HewVec, *const HewWaker, ) -> *const HewAsyncIo"
+        "native": "fn hew_async_http_send( *const HewString, *const HewString, *const BytesTriple, *mut HewVec, i32, *const HewWaker, ) -> *const HewAsyncIo",
+        "wasm32-wasip1": "fn hew_async_http_send( *const HewString, *const HewString, *const BytesTriple, *mut HewVec, i32, *const HewWaker, ) -> *const HewAsyncIo"
       },
       "symbol": "hew_async_http_send"
     },
@@ -1538,6 +1523,21 @@
         "wasm32-wasip1": "fn hew_async_http_take_body( *const HewAsyncIo, *mut *mut HewString, ) -> i32"
       },
       "symbol": "hew_async_http_take_body"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_http_take_body_bytes( *const HewAsyncIo, *mut BytesTriple, ) -> i32",
+        "wasm32-wasip1": "fn hew_async_http_take_body_bytes( *const HewAsyncIo, *mut BytesTriple, ) -> i32"
+      },
+      "symbol": "hew_async_http_take_body_bytes"
     },
     {
       "availability": [
@@ -11138,6 +11138,32 @@
         "wasm32-wasip1": "fn hew_http_response_body( *const HewHttpResponse) -> *mut HewString"
       },
       "symbol": "hew_http_response_body"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [
+          "borrow"
+        ],
+        "release_symbol": "hew_bytes_drop",
+        "resource_param_types": [
+          "std.net.http.client.Response"
+        ],
+        "result": "fresh",
+        "result_retention": "transferred"
+      },
+      "signature": {
+        "native": "fn hew_http_response_body_bytes( *const HewHttpResponse) -> BytesTriple",
+        "wasm32-wasip1": "fn hew_http_response_body_bytes( *const HewHttpResponse) -> BytesTriple"
+      },
+      "symbol": "hew_http_response_body_bytes"
     },
     {
       "availability": [

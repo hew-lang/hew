@@ -191,8 +191,8 @@ Every acquisition and every operation that can fail reports it as a `Result`
 | Type             | Created by                                 | Methods                                                                                                                              |
 | ---------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `http.Server`    | `http.listen(addr)` or `http.listen(addr, .Some(limits))` → `Result<Server, NetError>` | `.incoming()` → `Stream<http.Request>` (consumes the server; ends on a shutdown request), `.accept()` → `Result<http.Request, NetError>`, `.stop_accepting()`, `.cancel_connections()`, `.close()` |
-| `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body()` → `Result<string, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`, `.headers()` → `Result<Vec<(string, string)>, NetError>`; `.respond()` and `.respond_stream()` each consume the request; `.close()` abandons it |
-| `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()` → `Result<Vec<(string, string)>, HttpError>`, `.close()` |
+| `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body()` → `Result<string, NetError>`, `.body_bytes()` → `Result<bytes, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`, `.headers()` → `Result<Vec<(string, string)>, NetError>`; `.respond()` and `.respond_stream()` each consume the request; `.close()` abandons it |
+| `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.body_bytes()` → `Result<bytes, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()` → `Result<Vec<(string, string)>, HttpError>`, `.close()` |
 | `net.Listener`   | `net.listen(addr) -> Result<Listener, NetError>` | `.accept()` → `Result<net.Connection, NetError>`, `.close()` |
 | `net.Connection` | `listener.accept()` or `net.connect(addr)` | `.recv()` → `Option<bytes> fails fs.IoError`, `.send(data)` → `Result<(), SendError>`, `.finish()`, `.split()` → `(Stream<Result<bytes, fs.IoError>>, Sink<bytes>)`, `.set_read_timeout(timeout)`, `.set_write_timeout(timeout)`, `.close()` |
 | `process.Child`  | `process.start(command) -> Result<Child, ProcessError>` | `.id()`, `.stdin()` → `Result<Sink<bytes>, ProcessError>`, `.stdout()`/`.stderr()` → `Result<Stream<Result<bytes, fs.IoError>>, ProcessError>`, `.wait()` → `Result<ExitStatus, ProcessError>`, `.try_wait()` → `Result<Option<ExitStatus>, ProcessError>`, `.terminate()`, `.kill()` → `Result<(), ProcessError>`, `.close()` (§4.6) |
@@ -725,6 +725,13 @@ ordinary `ReadDir`, `WriteDir` and child file APIs. WASI preview1 host syscalls
 are synchronous and cannot be interrupted after entry.
 
 ## 6. HTTP and WebSocket servers
+
+An HTTP request or response body is text or `bytes`: `client.request`,
+`client.post` and `Request.respond` take any `fs.Contents` value, and a string
+is sent as UTF-8. `body()` reads a body as text and fails when it is not UTF-8;
+`body_bytes()` reads any body unchanged. A client response can be read again
+either way. A server request hands its body to the first read, and a later one
+is empty.
 
 The standard HTTP server releases idle keep-alive connections at Close
 (language spec §5.9.3). It finishes admitted requests, including reading their

@@ -207,6 +207,10 @@ impl ValueOwner {
         }))
     }
 
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// The account of a new actor, when it has a limit.
     pub(crate) fn for_actor(limit: Option<u64>) -> Option<Self> {
         if account_everything() {

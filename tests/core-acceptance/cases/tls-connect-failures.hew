@@ -1,5 +1,8 @@
 import std.net;
+import std.net.http.client;
+import std.net.quic;
 import std.net.tls;
+import std.net.websocket;
 
 // `tls.connect` completes the handshake inside its deadline and reports each
 // failure as a typed `NetError`: a silent server is `TimedOut` within the
@@ -36,4 +39,21 @@ fn main() {
     var negative = tls.options();
     negative.io_timeout = 0s - 1s;
     println(describe(tls.connect("127.0.0.1", port, negative)));
+
+    // Asking for a post-quantum key exchange refuses plain ws:// and http://
+    // before any socket opens, and still reaches a TLS port.
+    var strict = tls.options();
+    strict.key_exchange = .PostQuantum;
+    strict.handshake_timeout = 10s;
+    println(describe(tls.connect("127.0.0.1", 1, strict)));
+    match websocket.connect("ws://127.0.0.1:1/", websocket.ConnectOptions { subprotocols: [], tls: strict }) {
+        .Ok(_) => println("connected"),
+        .Err(error) => println(error),
+    }
+    match client.get("http://127.0.0.1:1/", key_exchange: .PostQuantum) {
+        .Ok(_) => println("connected"),
+        .Err(.InvalidRequest(_)) => println("http refused"),
+        .Err(error) => println(error),
+    }
+    let _endpoint = quic.new_client(key_exchange: .PostQuantum).expect("a strict QUIC client");
 }

@@ -228,9 +228,23 @@ pub(crate) unsafe fn try_start_imported_actor_call(
     _reply_size: usize,
     _deadline_ns: i64,
     _waker: *const HewWaker,
-    _mode: crate::request_state::RequestAdmission,
+    _kind: crate::request_state::RequestKind,
 ) -> Option<ImportedActorCall> {
     None
+}
+
+#[inline]
+pub(crate) fn refuse_direct_imported_actor(
+    _token: HewLocalPidId,
+    _dispatch: *const std::ffi::c_void,
+    _message: i32,
+) -> Option<crate::internal::types::AskError> {
+    None
+}
+
+#[inline]
+pub(crate) fn is_imported_actor(_token: HewLocalPidId) -> bool {
+    false
 }
 
 pub(crate) struct DroppedImportedActor;

@@ -363,14 +363,21 @@ fn main() {
 
 #[test]
 fn direct_handler_long_loop_cancel_deadline_and_callee_park() {
-    let source = r#"fn wait_a_little() -> i64 {
+    let source = r#"import std.stream;
+
+fn wait_a_little() -> i64 {
     sleep(15ms);
     99
 }
 
+fn announce(started: Sink<bool>) {
+    started.send(true).expect("announced");
+}
+
 actor Looper {
-    receive fn spin_forever() -> i64 {
+    receive fn spin_forever(started: Sink<bool>) -> i64 {
         defer println("spin_defer");
+        announce(started);
         var i: i64 = 0;
         loop {
             i = i + 1;
@@ -392,23 +399,36 @@ actor Looper {
     }
 }
 
-fn main() {
-    // 1. Deadline expiry while direct handler runs a long loop, then terminate cancels it.
+// Whether the handler began to run before its actor ended.
+fn cancel_at_deadline(wait: duration) -> bool {
     let a = spawn Looper;
-    scope within 20ms {
-        let _ = a.spin_forever();
+    let (started, began): (Sink<bool>, Stream<bool>) = stream.pipe(1).expect("pipe");
+    scope within wait {
+        let _ = a.spin_forever(started);
     } handle failure {
-        println("deadline_cancelled");
+        assert(f"{failure}" == "Deadline");
     };
     terminate(a);
     stopped(a);
+    began.recv() ?? false
+}
+
+fn main() {
+    // 1. Deadline expiry while direct handler runs a long loop, then terminate cancels it.
+    //    A deadline can pass before the handler begins, so wait longer until one doesn't.
+    var wait = 20ms;
+    while !cancel_at_deadline(wait) {
+        wait = wait + wait;
+    }
+    println("deadline_cancelled");
 
     // 2. Sibling cancellation while direct handler runs a long loop, then terminate cancels it.
     let b = spawn Looper;
     scope {
-        let t1 = fork b.spin_forever();
+        let (started, began): (Sink<bool>, Stream<bool>) = stream.pipe(1).expect("pipe");
+        let t1 = fork b.spin_forever(started);
         let t2 = fork {
-            sleep(10ms);
+            let _ = began.recv();
             panic("cancel_loop");
         };
         let _ = await t1;

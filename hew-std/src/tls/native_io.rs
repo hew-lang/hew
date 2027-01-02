@@ -1,5 +1,6 @@
 //! TLS producers retain owned inputs and restore diagnostics on resumption.
 
+use crate::managed_bytes::bytes_view;
 use hew_runtime::async_io::library::{submit_connect_job, submit_socket_job, take_library_result};
 use hew_runtime::async_io::{AsyncIoStatus, HewAsyncIo};
 use hew_runtime::wake::HewWaker;
@@ -8,7 +9,7 @@ use std::os::raw::c_int;
 use std::sync::Arc;
 
 use super::{
-    bytes_view, caller_read_size, clear_tls_last_error, connect_validated, empty_bytes_triple,
+    caller_read_size, clear_tls_last_error, connect_validated, empty_bytes_triple,
     get_tls_last_errno, get_tls_last_error, get_tls_last_error_kind, read_tls_shared,
     set_connect_failure, set_tls_last_error, set_tls_last_error_full, write_tls_shared,
     BytesTriple, HewString, HewTlsReadResult, HewTlsStream, HewTlsWriteResult, TLS_CONNECT_OS,

@@ -7,6 +7,7 @@ use hew_cabi::string::HewString;
 use hew_cabi::vec::HewVec;
 use hew_runtime::async_io::library::{start_operation, LibraryOperation, OperationKind};
 use hew_runtime::async_io::HewAsyncIo;
+use hew_runtime::bytes::BytesTriple;
 use hew_runtime::wake::HewWaker;
 use serde_json::{json, Value};
 
@@ -21,19 +22,21 @@ fn sent() -> MutexGuard<'static, Vec<(u32, Send)>> {
     SENT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Hand a request to the host, which answers it later.
+/// Hand a request to the host, which answers it later. The host makes the
+/// connection, so a `key_exchange` other than 0 is refused.
 ///
 /// # Safety
 ///
-/// `method`, `url`, and `body` borrow managed strings (null means empty), and
-/// `headers` is null or a valid `Vec<(String, String)>` handle, during
+/// `method` and `url` borrow managed strings and `body` borrows a `bytes`
+/// value (null means empty), and `headers` is null or a valid `Vec<(String, String)>` handle, during
 /// submission. `waker` is null or live.
 #[no_mangle]
 pub unsafe extern "C" fn hew_async_http_send(
     method: *const HewString,
     url: *const HewString,
-    body: *const HewString,
+    body: *const BytesTriple,
     headers: *mut HewVec,
+    key_exchange: i32,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
     // SAFETY: the descriptor and inputs are live through synchronous admission.
@@ -41,7 +44,9 @@ pub unsafe extern "C" fn hew_async_http_send(
         start_operation(
             waker,
             OperationKind::Connect,
-            |operation| match outbound_from_hew(method, url, body, headers).and_then(fetch) {
+            |operation| match outbound_from_hew(method, url, body, headers, key_exchange)
+                .and_then(fetch)
+            {
                 Ok(id) => sent().push((id, operation)),
                 Err(error) => operation.complete(Err(error)),
             },
@@ -51,6 +56,12 @@ pub unsafe extern "C" fn hew_async_http_send(
 
 fn fetch(mut outbound: Outbound) -> Result<u32, HttpFailure> {
     static NEXT: AtomicU32 = AtomicU32::new(1);
+    if outbound.post_quantum {
+        return Err(HttpFailure::invalid_request(
+            "the host of a WebAssembly program makes its connections, so a \
+             post-quantum key exchange cannot be required",
+        ));
+    }
     outbound.method.make_ascii_uppercase();
     let body = match outbound.method.as_str() {
         "GET" | "HEAD" | "DELETE" => Vec::new(),
@@ -103,15 +114,13 @@ pub(super) fn answered(header: &Value, body: &[u8]) {
             message: host::text(header, "message"),
         })
     } else {
-        String::from_utf8(body.to_vec())
-            .map_err(|_| HttpFailure::invalid_utf8("failed to read response body: invalid UTF-8"))
-            .map(|body| Reply {
-                status: header["status"]
-                    .as_u64()
-                    .and_then(|status| u16::try_from(status).ok())
-                    .unwrap_or(0),
-                headers: host::headers(header),
-                body,
-            })
+        Ok(Reply {
+            status: header["status"]
+                .as_u64()
+                .and_then(|status| u16::try_from(status).ok())
+                .unwrap_or(0),
+            headers: host::headers(header),
+            body: body.to_vec(),
+        })
     });
 }

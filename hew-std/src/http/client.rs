@@ -6,20 +6,21 @@
 
 use super::headers_vec::{string_pair_elem_layout, HewStringPair};
 use super::runtime::record_failure;
+use crate::managed_bytes::{bytes_of, bytes_view};
 #[cfg(not(target_family = "wasm"))]
 use crate::network_runtime::runtime;
 use hew_cabi::{
-    cabi::{free_cstring, str_to_malloc},
-    string::{
-        string_as_bytes, string_as_str, string_from_str, string_from_utf8, string_release,
-        HewString,
-    },
+    cabi::{free_cstring, malloc_cstring},
+    string::{string_as_str, string_from_str, string_from_utf8, string_release, HewString},
     vec::{ElemKind, HewVec},
 };
 use hew_runtime::async_io::library::{start_operation, take_library_result, OperationKind};
 use hew_runtime::async_io::HewAsyncIo;
+use hew_runtime::bytes::BytesTriple;
 use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use hew_runtime::wake::HewWaker;
+#[cfg(not(target_family = "wasm"))]
+use hyper_util::client::legacy::connect::{Connected, Connection, HttpInfo};
 #[cfg(not(target_family = "wasm"))]
 use reqwest::Client;
 use std::ffi::{c_void, CStr};
@@ -119,11 +120,12 @@ fn http_allocation_failed(api: &str, detail: &str) {
     );
 }
 
-fn raw_http_str_to_malloc(s: &str) -> *mut c_char {
+fn raw_http_body_to_malloc(body: &[u8]) -> *mut c_char {
     if should_fail_http_allocation() {
         return std::ptr::null_mut();
     }
-    str_to_malloc(s)
+    // SAFETY: the slice is readable for its whole length.
+    unsafe { malloc_cstring(body.as_ptr(), body.len()) }
 }
 
 /// Return this actor's last HTTP client error.
@@ -157,8 +159,9 @@ pub extern "C" fn hew_http_last_error_limit() -> i64 {
 pub struct HewHttpResponse {
     /// HTTP status code, or -1 on network/transport error.
     pub status_code: i32,
-    /// Response body (NUL-terminated, allocated with `malloc`). Caller frees
-    /// the entire struct via `hew_http_response_free`.
+    /// Response body (NUL-terminated, allocated with `malloc`), which may hold
+    /// any bytes, NUL included. Caller frees the entire struct via
+    /// `hew_http_response_free`.
     pub body: *mut c_char,
     /// Length of body in bytes (not counting NUL terminator).
     pub body_len: usize,
@@ -210,7 +213,7 @@ impl HttpFailure {
         }
     }
 
-    pub fn invalid_utf8(msg: impl Into<String>) -> Self {
+    fn invalid_utf8(msg: impl Into<String>) -> Self {
         Self {
             kind: HTTP_ERR_INVALID_UTF8,
             limit: 0,
@@ -281,14 +284,14 @@ fn capture_headers(map: &reqwest::header::HeaderMap) -> Result<Vec<(String, Stri
     Ok(pairs)
 }
 
-/// Build a [`HewHttpResponse`] from a Rust string body and captured headers.
+/// Build a [`HewHttpResponse`] from a body and captured headers.
 fn build_response(
     status_code: i32,
-    body: &str,
+    body: &[u8],
     headers: *mut Vec<(String, String)>,
 ) -> *mut HewHttpResponse {
     let body_len = body.len();
-    let body_ptr = raw_http_str_to_malloc(body);
+    let body_ptr = raw_http_body_to_malloc(body);
     Box::into_raw(Box::new(HewHttpResponse {
         status_code,
         body: body_ptr,
@@ -300,7 +303,7 @@ fn build_response(
 
 /// Build an error response with `status_code = -1` and no headers.
 fn error_response(msg: &str) -> *mut HewHttpResponse {
-    build_response(-1, msg, std::ptr::null_mut())
+    build_response(-1, msg.as_bytes(), std::ptr::null_mut())
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -434,44 +437,50 @@ fn redirect_policy() -> reqwest::redirect::Policy {
 }
 
 #[cfg(not(target_family = "wasm"))]
-/// The process's client, which keeps its connections between requests.
-fn http_client() -> Result<Client, String> {
-    static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-    HTTP_CLIENT
+/// The process's client for requests like this one. Requests that require a
+/// post-quantum key exchange have clients of their own, so they never use a
+/// connection made without one. A client that doesn't `keep` its connections
+/// opens one for each request.
+fn http_client(post_quantum: bool, keep: bool) -> Result<Client, String> {
+    static CLIENTS: [OnceLock<Result<Client, String>>; 4] = [const { OnceLock::new() }; 4];
+    CLIENTS[usize::from(post_quantum) * 2 + usize::from(keep)]
         .get_or_init(|| {
-            build_client(|builder| {
-                builder.connector_layer(tower::util::MapRequestLayer::new(|target| {
-                    let _ = OPENED.try_with(|opened| opened.set(true));
-                    target
+            let mut builder = hew_runtime::generator::host("use the network", Client::builder)
+                .redirect(redirect_policy());
+            if post_quantum {
+                let tls = post_quantum_tls().map_err(|error| error.to_string())?;
+                builder = builder.https_only(true).tls_backend_preconfigured(tls);
+            }
+            builder = if keep {
+                builder.connector_layer(tower::util::MapResponseLayer::new(|connection| {
+                    let _ = OPENED.try_with(|opened| opened.set(local_addr(&connection)));
+                    connection
                 }))
-            })
+            } else {
+                builder.pool_max_idle_per_host(0)
+            };
+            builder.build().map_err(|error| error.to_string())
         })
         .clone()
 }
 
 #[cfg(not(target_family = "wasm"))]
-/// A client that opens a connection for each request.
-fn unpooled_client() -> Result<Client, String> {
-    static UNPOOLED_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-    UNPOOLED_CLIENT
-        .get_or_init(|| build_client(|builder| builder.pool_max_idle_per_host(0)))
-        .clone()
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn build_client(
-    configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
-) -> Result<Client, String> {
-    let builder = hew_runtime::generator::host("use the network", Client::builder);
-    configure(builder.redirect(redirect_policy()))
-        .build()
-        .map_err(|error| error.to_string())
-}
-
-#[cfg(not(target_family = "wasm"))]
 tokio::task_local! {
-    /// Whether the request that this task sends opened a connection.
-    static OPENED: std::cell::Cell<bool>;
+    /// The local address of the connection that this task's request opened. The
+    /// request may still go out on a kept one that came free in the meantime.
+    static OPENED: std::cell::Cell<Option<std::net::SocketAddr>>;
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn local_addr(connection: &impl Connection) -> Option<std::net::SocketAddr> {
+    address_of(&connection.connected())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn address_of(connection: &Connected) -> Option<std::net::SocketAddr> {
+    let mut extras = http::Extensions::new();
+    connection.get_extras(&mut extras);
+    extras.get::<HttpInfo>().map(HttpInfo::local_addr)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -481,6 +490,7 @@ tokio::task_local! {
 async fn send(
     client: &Client,
     request: reqwest::Request,
+    post_quantum: bool,
 ) -> Result<reqwest::Response, HttpFailure> {
     let failure = |error: reqwest::Error| HttpFailure::from_reqwest(&error, error.to_string());
     let started = std::time::Instant::now();
@@ -490,17 +500,17 @@ async fn send(
         None
     };
     let (answer, opened) = OPENED
-        .scope(std::cell::Cell::new(false), async {
+        .scope(std::cell::Cell::new(None), async {
             let answer = client.execute(request).await;
             (answer, OPENED.with(std::cell::Cell::get))
         })
         .await;
     match (answer, again) {
-        (Err(error), Some(mut again)) if !opened && closed_unanswered(&error) => {
+        (Err(error), Some(mut again)) if closed_unanswered(&error, opened) => {
             if let Some(timeout) = again.timeout_mut() {
                 *timeout = timeout.saturating_sub(started.elapsed());
             }
-            let client = unpooled_client().map_err(HttpFailure::connect)?;
+            let client = http_client(post_quantum, false).map_err(HttpFailure::connect)?;
             client.execute(again).await.map_err(failure)
         }
         (answer, _) => answer.map_err(failure),
@@ -508,14 +518,21 @@ async fn send(
 }
 
 #[cfg(not(target_family = "wasm"))]
-/// Whether the connection ended before any part of an answer arrived.
-fn closed_unanswered(error: &reqwest::Error) -> bool {
+/// Whether a kept connection, not the one that the request `opened`, ended
+/// before any part of an answer arrived.
+fn closed_unanswered(error: &reqwest::Error, opened: Option<std::net::SocketAddr>) -> bool {
     use std::io::ErrorKind;
     if error.is_timeout() || error.is_connect() {
         return false;
     }
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
+        if let Some(cause) = cause.downcast_ref::<hyper_util::client::legacy::Error>() {
+            let used = cause.connect_info().and_then(address_of);
+            if opened.is_some() && used == opened {
+                return false;
+            }
+        }
         if let Some(cause) = cause.downcast_ref::<hyper::Error>() {
             if cause.is_incomplete_message() || cause.is_canceled() {
                 return true;
@@ -535,6 +552,19 @@ fn closed_unanswered(error: &reqwest::Error) -> bool {
 }
 
 #[cfg(not(target_family = "wasm"))]
+/// Trust the certificates that reqwest trusts by default: the system's.
+fn post_quantum_tls() -> Result<rustls::ClientConfig, rustls::Error> {
+    let builder = crate::tls::client_builder(crate::tls::KeyExchange::PostQuantum)?;
+    let verifier = rustls_platform_verifier::Verifier::new(Arc::clone(builder.crypto_provider()))?;
+    let mut config = builder
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+#[cfg(not(target_family = "wasm"))]
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 pub(super) struct Outbound {
@@ -542,12 +572,14 @@ pub(super) struct Outbound {
     pub url: String,
     pub body: Option<Vec<u8>>,
     pub headers: Vec<(String, String)>,
+    /// Refuse a server that has no post-quantum key exchange.
+    pub post_quantum: bool,
 }
 
 pub(super) struct Reply {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: String,
+    pub body: Vec<u8>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -572,7 +604,7 @@ async fn execute_request(
             )))
         }
     };
-    let client = http_client().map_err(HttpFailure::connect)?;
+    let client = http_client(outbound.post_quantum, true).map_err(HttpFailure::connect)?;
     let mut request = client.request(method.clone(), &outbound.url);
     for (name, value) in &outbound.headers {
         request = request.header(name, value);
@@ -586,7 +618,7 @@ async fn execute_request(
     let request = request
         .build()
         .map_err(|error| HttpFailure::from_reqwest(&error, error.to_string()))?;
-    let mut response = send(&client, request).await?;
+    let mut response = send(&client, request, outbound.post_quantum).await?;
     let status = response.status().as_u16();
     let headers = capture_headers(response.headers())?;
     let limit = i64::try_from(max_body_bytes).unwrap_or(i64::MAX);
@@ -611,8 +643,6 @@ async fn execute_request(
         }
         body.extend_from_slice(&chunk);
     }
-    let body = String::from_utf8(body)
-        .map_err(|_| HttpFailure::invalid_utf8("failed to read response body: invalid UTF-8"))?;
     Ok(Reply {
         status,
         headers,
@@ -650,6 +680,7 @@ fn send_request(
         url: url.to_owned(),
         body: body.map(<[u8]>::to_vec),
         headers: headers.to_vec(),
+        post_quantum: false,
     };
     let runtime = match runtime() {
         Ok(runtime) => runtime,
@@ -819,25 +850,21 @@ pub unsafe extern "C" fn hew_http_request(
 ///
 /// # Safety
 ///
-/// `method`, `url`, and `body` borrow managed strings (null means empty).
-/// `headers` must be null or a valid `Vec<(String, String)>` handle
+/// `method` and `url` borrow managed strings and `body` borrows a `bytes`
+/// value (null means empty). `headers` must be null or a valid `Vec<(String, String)>` handle
 /// (Plain-kind `HewVec` with element size matching two pointer-width fields).
 pub(super) unsafe fn outbound_from_hew(
     method: *const HewString,
     url: *const HewString,
-    body: *const HewString,
+    body: *const BytesTriple,
     headers: *mut HewVec,
+    key_exchange: i32,
 ) -> Result<Outbound, HttpFailure> {
     // SAFETY: headers follows this function's documented tuple vector ABI.
     let headers = unsafe { parse_headers_from_hew_tuple_vec(headers) }?;
-    // SAFETY: the caller borrows managed strings throughout this call.
-    let (method, url, body) = unsafe {
-        (
-            string_as_str(method),
-            string_as_str(url),
-            string_as_bytes(body),
-        )
-    };
+    // SAFETY: the caller lends the strings and the body throughout this call.
+    let (method, url, body) =
+        unsafe { (string_as_str(method), string_as_str(url), bytes_view(body)) };
     if method.contains('\0') || url.contains('\0') {
         return Err(HttpFailure::invalid_request(
             "HTTP method or URL contains NUL",
@@ -848,30 +875,33 @@ pub(super) unsafe fn outbound_from_hew(
         url: url.to_owned(),
         body: Some(body.to_vec()),
         headers,
+        post_quantum: key_exchange != 0,
     })
 }
 
 #[cfg(not(target_family = "wasm"))]
 /// Send a request and wait for its whole response. The request is dropped when
-/// its caller gives up.
+/// its caller gives up. A `key_exchange` other than 0 refuses a server that
+/// has no post-quantum key exchange.
 ///
 /// # Safety
 ///
-/// `method`, `url`, and `body` borrow managed strings (null means empty), and
-/// `headers` is null or a valid `Vec<(String, String)>` handle, during
+/// `method` and `url` borrow managed strings and `body` borrows a `bytes`
+/// value (null means empty), and `headers` is null or a valid `Vec<(String, String)>` handle, during
 /// submission. `waker` is null or live.
 #[no_mangle]
 pub unsafe extern "C" fn hew_async_http_send(
     method: *const HewString,
     url: *const HewString,
-    body: *const HewString,
+    body: *const BytesTriple,
     headers: *mut HewVec,
+    key_exchange: i32,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
     // SAFETY: the descriptor and inputs are live through synchronous admission.
     unsafe {
         start_operation(waker, OperationKind::Connect, |operation| {
-            let outbound = match outbound_from_hew(method, url, body, headers) {
+            let outbound = match outbound_from_hew(method, url, body, headers, key_exchange) {
                 Ok(outbound) => outbound,
                 Err(error) => return operation.complete(Err::<Reply, _>(error)),
             };
@@ -942,7 +972,7 @@ pub unsafe extern "C" fn hew_http_response_free(resp: *mut HewHttpResponse) {
     let response = unsafe { Box::from_raw(resp) };
     if !response.body.is_null() {
         // SAFETY: body came from str_to_malloc's header-aware C-string allocation.
-        unsafe { free_cstring(response.body) }; // CSTRING-FREE: str-open (response.body via raw_http_str_to_malloc)
+        unsafe { free_cstring(response.body) }; // CSTRING-FREE: str-open (response.body via raw_http_body_to_malloc)
     }
     if !response.headers.is_null() {
         // SAFETY: headers was allocated with Box::into_raw for this response.
@@ -969,6 +999,46 @@ pub unsafe extern "C" fn hew_http_response_status(resp: *const HewHttpResponse) 
     unsafe { (*resp).status_code }
 }
 
+/// Borrow the response's body, or record why it has none under `call`.
+///
+/// # Safety
+///
+/// `resp` is null or a [`HewHttpResponse`] that outlives the returned slice.
+unsafe fn response_body<'a>(resp: *const HewHttpResponse, call: &str) -> Option<&'a [u8]> {
+    clear_http_last_error();
+    // SAFETY: the caller passes null or a live response.
+    let Some(response) = (unsafe { resp.as_ref() }) else {
+        set_http_last_error_classified(
+            HTTP_ERR_INVALID_REQUEST,
+            0,
+            0,
+            format!("http.response.{call}: invalid response handle"),
+        );
+        return None;
+    };
+    if response.body_allocation_failed || response.body.is_null() {
+        http_allocation_failed(
+            &format!("hew_http_response_{call}"),
+            "reading response body",
+        );
+        return None;
+    }
+    // SAFETY: the raw response owns body_len bytes independently of C terminators.
+    Some(unsafe { std::slice::from_raw_parts(response.body.cast(), response.body_len) })
+}
+
+/// Get a copy of the response body as an owned `bytes` value, which is empty
+/// for an invalid response.
+///
+/// # Safety
+///
+/// `resp` must be a valid [`HewHttpResponse`] pointer, or null.
+#[no_mangle]
+pub unsafe extern "C" fn hew_http_response_body_bytes(resp: *const HewHttpResponse) -> BytesTriple {
+    // SAFETY: the caller lends the response for the call.
+    bytes_of(unsafe { response_body(resp, "body_bytes") }.unwrap_or_default())
+}
+
 /// Get a copy of the response body as an owned managed string.
 ///
 /// Release the returned owner with `string_release`. Null is the canonical
@@ -979,24 +1049,10 @@ pub unsafe extern "C" fn hew_http_response_status(resp: *const HewHttpResponse) 
 /// `resp` must be a valid [`HewHttpResponse`] pointer, or null.
 #[no_mangle]
 pub unsafe extern "C" fn hew_http_response_body(resp: *const HewHttpResponse) -> *mut HewString {
-    clear_http_last_error();
-    if resp.is_null() {
-        set_http_last_error_classified(
-            HTTP_ERR_INVALID_REQUEST,
-            0,
-            0,
-            "http.response.body: invalid response handle",
-        );
+    // SAFETY: the caller lends the response for the call.
+    let Some(bytes) = (unsafe { response_body(resp, "body") }) else {
         return std::ptr::null_mut();
-    }
-    // SAFETY: resp is a live HewHttpResponse borrowed by this call.
-    let response = unsafe { &*resp };
-    if response.body_allocation_failed || response.body.is_null() {
-        http_allocation_failed("hew_http_response_body", "reading response body");
-        return std::ptr::null_mut();
-    }
-    // SAFETY: the raw response owns body_len bytes independently of C terminators.
-    let bytes = unsafe { std::slice::from_raw_parts(response.body.cast(), response.body_len) };
+    };
     if let Ok(text) = string_from_utf8(bytes) {
         text
     } else {
@@ -1210,7 +1266,7 @@ pub unsafe extern "C" fn hew_http_response_headers(resp: *const HewHttpResponse)
 mod tests {
     use super::*;
     use crate::test_operation::Pending;
-    use crate::test_string::ManagedString;
+    use crate::test_string::{ManagedBytes, ManagedString};
     use std::ffi::CString;
     use std::ptr;
 
@@ -1339,7 +1395,7 @@ mod tests {
 
     #[test]
     fn response_status_accessor_returns_code() {
-        let resp = build_response(201, "created", std::ptr::null_mut());
+        let resp = build_response(201, b"created", std::ptr::null_mut());
         // SAFETY: resp is a valid HewHttpResponse from build_response.
         assert_eq!(unsafe { hew_http_response_status(resp) }, 201);
         // SAFETY: resp is a valid HewHttpResponse.
@@ -1355,7 +1411,7 @@ mod tests {
     #[test]
     fn response_body_accessor_returns_copy() {
         clear_http_last_error();
-        let resp = build_response(200, "hello", std::ptr::null_mut());
+        let resp = build_response(200, b"hello", std::ptr::null_mut());
         // SAFETY: resp is a valid HewHttpResponse.
         let body_ptr = unsafe { hew_http_response_body(resp) };
         // SAFETY: body_ptr is an owned managed string.
@@ -1374,10 +1430,28 @@ mod tests {
     }
 
     #[test]
+    fn a_binary_body_is_read_as_bytes_and_refused_as_text() {
+        let resp = build_response(200, b"\xffa\0b", ptr::null_mut());
+        // SAFETY: resp is live and the test owns the value it returns.
+        let body = ManagedBytes::owning(unsafe { hew_http_response_body_bytes(resp) });
+        assert_eq!(body.as_slice(), b"\xffa\0b");
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_NONE);
+        // SAFETY: resp is live.
+        assert!(unsafe { hew_http_response_body(resp) }.is_null());
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_UTF8);
+        // SAFETY: resp is freed exactly once.
+        unsafe { hew_http_response_free(resp) };
+        // SAFETY: null is the tested case.
+        let absent = ManagedBytes::owning(unsafe { hew_http_response_body_bytes(ptr::null()) });
+        assert_eq!(absent.as_slice(), b"");
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
+    }
+
+    #[test]
     fn response_body_allocation_failure_sets_last_error() {
         clear_http_last_error();
         fail_http_allocations_after(0);
-        let resp = build_response(200, "hello", std::ptr::null_mut());
+        let resp = build_response(200, b"hello", std::ptr::null_mut());
         reset_http_allocation_failures();
         // SAFETY: the response is valid but its raw body allocation failed.
         let body_ptr = unsafe { hew_http_response_body(resp) };
@@ -1400,7 +1474,7 @@ mod tests {
             "Content-Type".to_string(),
             "application/json".to_string(),
         )]));
-        let resp = build_response(200, "", headers);
+        let resp = build_response(200, b"", headers);
         let name = ManagedString::new("content-type");
         // SAFETY: resp and name are valid.
         let h = unsafe { hew_http_response_header(resp, name.as_ptr()) };
@@ -1435,7 +1509,7 @@ mod tests {
                 hew_cabi::vec::hew_vec_free(headers);
             }
         }
-        let response = build_response(200, "", ptr::null_mut());
+        let response = build_response(200, b"", ptr::null_mut());
         let name = ManagedString::new("x-header\0suffix");
         // SAFETY: the response and managed name remain live through the lookup.
         let value = unsafe { hew_http_response_header(response, name.as_ptr()) };
@@ -1450,7 +1524,7 @@ mod tests {
 
     #[test]
     fn response_header_missing_returns_empty_string() {
-        let resp = build_response(200, "", std::ptr::null_mut());
+        let resp = build_response(200, b"", std::ptr::null_mut());
         let name = ManagedString::new("x-missing");
         // SAFETY: resp and name are valid.
         let h = unsafe { hew_http_response_header(resp, name.as_ptr()) };
@@ -1469,7 +1543,7 @@ mod tests {
             "content-type".to_string(),
             "text/plain".to_string(),
         )]));
-        let resp = build_response(200, "", headers);
+        let resp = build_response(200, b"", headers);
         // SAFETY: resp is a valid HewHttpResponse.
         let ct = unsafe { hew_http_response_content_type(resp) };
         // SAFETY: ct is an owned managed string.
@@ -1549,7 +1623,7 @@ mod tests {
 
     #[test]
     fn response_body_empty_returns_empty_string() {
-        let resp = build_response(204, "", ptr::null_mut());
+        let resp = build_response(204, b"", ptr::null_mut());
         // SAFETY: resp is a valid HewHttpResponse.
         let body_ptr = unsafe { hew_http_response_body(resp) };
         // SAFETY: body_ptr is an owned managed string.
@@ -1565,7 +1639,7 @@ mod tests {
 
     #[test]
     fn response_header_null_name_returns_empty() {
-        let resp = build_response(200, "", ptr::null_mut());
+        let resp = build_response(200, b"", ptr::null_mut());
         // SAFETY: name is null (tested scenario); resp is valid.
         let h = unsafe { hew_http_response_header(resp, ptr::null()) };
         // SAFETY: h is an owned managed string.
@@ -1607,7 +1681,7 @@ mod tests {
             ("Content-Type".to_string(), "application/json".to_string()),
             ("X-Rate-Limit".to_string(), "100".to_string()),
         ]));
-        let resp = build_response(200, "", headers);
+        let resp = build_response(200, b"", headers);
         let name = ManagedString::new("X-RATE-LIMIT");
         // SAFETY: resp and name are valid.
         let h = unsafe { hew_http_response_header(resp, name.as_ptr()) };
@@ -1653,7 +1727,7 @@ mod tests {
 
     #[test]
     fn response_headers_no_headers_field_returns_empty_vec() {
-        let resp = build_response(200, "", ptr::null_mut());
+        let resp = build_response(200, b"", ptr::null_mut());
         // SAFETY: resp is a valid HewHttpResponse with null headers.
         let vec = unsafe { hew_http_response_headers(resp) };
         assert!(!vec.is_null());
@@ -1673,7 +1747,7 @@ mod tests {
             ("content-type".to_string(), "application/json".to_string()),
             ("x-request-id".to_string(), "abc-123".to_string()),
         ]));
-        let resp = build_response(200, "", headers);
+        let resp = build_response(200, b"", headers);
         // SAFETY: resp is a valid HewHttpResponse.
         let vec = unsafe { hew_http_response_headers(resp) };
         assert!(!vec.is_null());
@@ -1710,7 +1784,7 @@ mod tests {
     #[test]
     fn response_headers_outlive_response_and_clone_release() {
         let headers = Box::into_raw(Box::new(vec![("x-owner".into(), "kept".into())]));
-        let response = build_response(200, "body", headers);
+        let response = build_response(200, b"body", headers);
         // SAFETY: the response owns its captured headers until release below.
         let values = unsafe { hew_http_response_headers(response) };
         // SAFETY: values is an owned descriptor-backed vector; the clone is independent.
@@ -1736,7 +1810,7 @@ mod tests {
             "x-custom".to_string(),
             "my-value".to_string(),
         )]));
-        let resp = build_response(200, "", headers);
+        let resp = build_response(200, b"", headers);
         // SAFETY: resp is a valid HewHttpResponse.
         let vec = unsafe { hew_http_response_headers(resp) };
         assert!(!vec.is_null());
@@ -1764,7 +1838,7 @@ mod tests {
 
     #[test]
     fn build_response_preserves_body_length() {
-        let resp = build_response(200, "hello world", ptr::null_mut());
+        let resp = build_response(200, b"hello world", ptr::null_mut());
         // SAFETY: resp is a valid HewHttpResponse from build_response.
         let r = unsafe { &*resp };
         assert_eq!(r.body_len, 11);
@@ -1824,6 +1898,55 @@ mod tests {
                     server.join().expect("HTTPS peer"),
                     rustls::NamedGroup::X25519MLKEM768,
                 );
+            },
+        );
+    }
+
+    fn post_quantum_get(url: String) -> Result<Reply, HttpFailure> {
+        runtime().unwrap().block_on(execute_request(
+            Outbound {
+                method: "GET".to_owned(),
+                url,
+                body: None,
+                headers: Vec::new(),
+                post_quantum: true,
+            },
+            MAX_BODY_BYTES,
+            Some(Duration::from_secs(5)),
+        ))
+    }
+
+    #[test]
+    fn a_post_quantum_request_refuses_every_other_connection() {
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "http::client::tests::a_post_quantum_request_refuses_every_other_connection",
+            &[("NO_PROXY", "*"), ("no_proxy", "*")],
+            || {
+                let (port, server) = crate::tls::tests::serve_classical_peer();
+                let refused = post_quantum_get(format!("https://localhost:{port}/"));
+                assert_eq!(refused.err().unwrap().kind, HTTP_ERR_CONNECT);
+                server.join().expect("classical peer");
+
+                // A hybrid server gets as far as its untrusted certificate.
+                let (port, server) = crate::tls::tests::serve_untrusted_peer();
+                let refused = post_quantum_get(format!("https://localhost:{port}/"));
+                assert_eq!(refused.err().unwrap().kind, HTTP_ERR_CONNECT);
+                assert_eq!(
+                    server.join().expect("hybrid peer"),
+                    rustls::NamedGroup::X25519MLKEM768,
+                );
+
+                // So does the client that sends a request again.
+                let (port, server) = crate::tls::tests::serve_classical_peer();
+                let again = http_client(true, false).unwrap();
+                let refused = runtime()
+                    .unwrap()
+                    .block_on(again.get(format!("https://localhost:{port}/")).send());
+                assert!(refused.unwrap_err().is_connect());
+                server.join().expect("classical peer");
+
+                let plain = post_quantum_get("http://localhost:1/".to_owned());
+                assert_eq!(plain.err().unwrap().kind, HTTP_ERR_INVALID_REQUEST);
             },
         );
     }
@@ -1971,7 +2094,14 @@ mod tests {
         // SAFETY: the inputs outlive the submission, and the operation is a send.
         unsafe {
             Pending::start(|waker| {
-                hew_async_http_send(method.as_ptr(), url.as_ptr(), ptr::null(), headers, waker)
+                hew_async_http_send(
+                    method.as_ptr(),
+                    url.as_ptr(),
+                    ptr::null(),
+                    headers,
+                    0,
+                    waker,
+                )
             })
             .take(ptr::null_mut(), hew_async_http_take_response)
         }
@@ -1987,7 +2117,14 @@ mod tests {
         let headers = unsafe { make_tuple_vec(&[]) };
         // SAFETY: the inputs outlive the submission.
         let pending = Pending::start(|waker| unsafe {
-            hew_async_http_send(method.as_ptr(), url.as_ptr(), ptr::null(), headers, waker)
+            hew_async_http_send(
+                method.as_ptr(),
+                url.as_ptr(),
+                ptr::null(),
+                headers,
+                0,
+                waker,
+            )
         });
         // SAFETY: the submission copied the headers.
         unsafe { hew_cabi::vec::hew_vec_free(headers) };
@@ -2385,6 +2522,7 @@ mod tests {
                     ptr::null(),
                     ptr::null(),
                     ptr::null_mut(),
+                    0,
                     waker,
                 )
             });
@@ -2433,6 +2571,7 @@ mod tests {
                 url: format!("{addr}/big"),
                 body: None,
                 headers: Vec::new(),
+                post_quantum: false,
             },
             16,
             None,
@@ -2450,7 +2589,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_invalid_utf8_body_error() {
+    fn a_binary_response_arrives_whole() {
         use std::io::{Read as _, Write as _};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2479,19 +2618,20 @@ mod tests {
         let resp = send(&method, &url, headers);
         server.join().unwrap();
 
-        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_UTF8);
-        assert!(get_http_last_error().contains("invalid UTF-8"));
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_NONE);
         // SAFETY: resp and headers are owned here.
         unsafe {
-            let (status, _) = take_response(resp);
-            assert_eq!(status, -1);
+            assert_eq!(hew_http_response_status(resp), 200);
+            let body = ManagedBytes::owning(hew_http_response_body_bytes(resp));
+            assert_eq!(body.as_slice(), b"\xff\xfe");
+            hew_http_response_free(resp);
             hew_cabi::vec::hew_vec_free(headers);
         }
     }
 
     #[test]
     fn response_header_validation_classifies_bad_names_and_null_handle() {
-        let resp = build_response(200, "", ptr::null_mut());
+        let resp = build_response(200, b"", ptr::null_mut());
         let bad = ManagedString::new("Bad Header");
         // SAFETY: resp and bad are valid.
         assert!(unsafe { hew_http_response_header(resp, bad.as_ptr()) }.is_null());
@@ -2568,6 +2708,7 @@ mod tests {
                     url: format!("http://{addr}/"),
                     body: None,
                     headers: Vec::new(),
+                    post_quantum: false,
                 },
                 16,
                 Some(Duration::from_secs(5)),
@@ -2577,12 +2718,12 @@ mod tests {
         };
 
         for _ in 0..20 {
-            assert_eq!(ask("GET"), Ok("ok".to_owned()));
+            assert_eq!(ask("GET"), Ok(b"ok".to_vec()));
         }
         let lost = (0..20)
             .filter(|_| match ask("POST") {
                 Ok(body) => {
-                    assert_eq!(body, "ok");
+                    assert_eq!(body, b"ok");
                     false
                 }
                 Err(kind) => {
@@ -2604,6 +2745,37 @@ mod tests {
         // Both methods met a kept connection that closed.
         assert!(served.iter().any(|(method, kept)| method == "GET" && *kept));
         assert!(lost > 0);
+    }
+
+    #[test]
+    fn a_read_goes_out_once_on_the_connection_it_opened() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            assert_eq!(read_method(&mut stream).as_deref(), Some("GET"));
+            drop(stream);
+            listener
+        });
+        let failure = runtime()
+            .unwrap()
+            .block_on(execute_request(
+                Outbound {
+                    method: "GET".to_owned(),
+                    url,
+                    body: None,
+                    headers: Vec::new(),
+                    post_quantum: false,
+                },
+                16,
+                Some(Duration::from_secs(5)),
+            ))
+            .err()
+            .expect("nobody answered");
+        assert_eq!(failure.kind, HTTP_ERR_PROTOCOL);
+        let listener = server.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "the request went out again");
     }
 
     #[test]
@@ -2637,6 +2809,7 @@ mod tests {
                 url: format!("http://{addr}/huge-cl"),
                 body: None,
                 headers: Vec::new(),
+                post_quantum: false,
             },
             16,
             Some(Duration::from_secs(5)),
@@ -2693,6 +2866,7 @@ mod tests {
                     url: format!("http://{hops_addr}/start"),
                     body: None,
                     headers: Vec::new(),
+                    post_quantum: false,
                 },
                 MAX_BODY_BYTES,
                 Some(Duration::from_secs(5)),

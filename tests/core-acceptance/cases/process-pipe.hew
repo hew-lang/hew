@@ -27,15 +27,18 @@ fn echo_through_cat() {
 }
 
 fn select_on_silent_stdout() {
-    var command = process.command("sh", ["-c", "sleep 0.3; printf late"]);
+    var command = process.command("sh", ["-c", "read go; printf late"]);
+    command.stdin = process.Stdio.Piped;
     command.stdout = process.Stdio.Piped;
     let child = process.start(command).expect("sh starts");
+    let input = child.stdin().expect("stdin is piped");
     let output = child.stdout().expect("stdout is piped");
     let first = select {
         chunk from output.recv() => f"early {chunk.is_some()}",
         after 50ms => "silent at the deadline",
     };
     println(first);
+    input.send("go\n".to_bytes()).expect("sh reads");
     match output.recv() {
         .Some(.Err(error)) => panic(f"read failed: {error}"),
         .Some(.Ok(chunk)) => println(f"then {chunk.len()} bytes"),

@@ -1,11 +1,11 @@
 [[case]]
 id = "tls-connect-failures"
-intent = "`tls.connect` reports each failure as a typed NetError: a loopback listener that never speaks TLS is TimedOut inside a 300 ms handshake deadline, a closed port is refused, and bad trust PEM, port or duration are InvalidArgument before any socket opens."
+intent = "`tls.connect` reports each failure as a typed NetError: a loopback listener that never speaks TLS is TimedOut inside a 300 ms handshake deadline, a closed port is refused, and bad trust PEM, port or duration are InvalidArgument before any socket opens. A connection that requires a post-quantum key exchange still reaches a TLS port, and plain `ws://` and `http://` are refused."
 source = "cases/tls-connect-failures.hew"
 suites = ["acceptance"]
 not_starved = "The program expects its handshake deadline to end the connection within two seconds."
 timeout_seconds = 30
 
 [case.expected]
-stdout = "timed out\nwithin deadline: true\nrefused\ninvalid\ninvalid\ninvalid\n"
+stdout = "timed out\nwithin deadline: true\nrefused\ninvalid\ninvalid\ninvalid\nrefused\nInvalidArgument: websocket.connect: a post-quantum key exchange needs a wss:// URL\nhttp refused\n"
 exit = 0

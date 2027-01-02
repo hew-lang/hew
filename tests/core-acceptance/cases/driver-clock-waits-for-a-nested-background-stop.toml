@@ -4,6 +4,7 @@ intent = "The virtual clock waits for the stop of a background child below a sup
 source = "cases/driver-clock-waits-for-a-nested-background-stop.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
+not_starved = "On worker threads its stop has to end within a sleep of two seconds."
 engines = ["threads", "driver", "wasi"]
 
 [case.expected]

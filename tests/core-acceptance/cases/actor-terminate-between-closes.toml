@@ -1,0 +1,16 @@
+[[case]]
+id = "actor-terminate-between-closes"
+intent = "A termination ends a handler that spends its time in closes, whether it only computes or takes ready items."
+source = "cases/actor-terminate-between-closes.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+workers = [1, 2]
+
+[case.expected]
+stdout = """
+stopped
+takes ready items: false
+and defers: false
+"""
+exit = 0

@@ -7,7 +7,7 @@ actor Worker {
 }
 
 supervisor Team {
-    child worker: Worker stop: 500ms;
+    child worker: Worker stop: 1m;
 }
 
 fn main() {

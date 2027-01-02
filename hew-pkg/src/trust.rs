@@ -21,7 +21,10 @@ use crate::signing;
 
 /// Fingerprints of the official registry's proof keys: the one in use, and a
 /// spare that is kept offline and replaces it if it is lost or stolen.
-pub const OFFICIAL_REGISTRY_KEYS: &[&str] = &[];
+pub const OFFICIAL_REGISTRY_KEYS: &[&str] = &[
+    "SHA256:QbPz34HmljiO9u86kzU6O4t/ty5gPzc6p8ARmAY298c",
+    "SHA256:3TvLJpt6dcaKQYypOFBL6SoZeGQrKOcbys82lOh+FPw",
+];
 
 const ED25519_KEY_LEN: usize = 32;
 

@@ -20,6 +20,28 @@ fn show(label: string, result: Result<client.Response, client.HttpError>) {
     }
 }
 
+/// Every byte value twice, so the body holds NULs and is not UTF-8.
+fn every_byte() -> bytes {
+    var data = bytes.new();
+    for i in 0..512 {
+        data.push((i % 256) as u8);
+    }
+    data
+}
+
+fn binary(base: string) fails client.HttpError {
+    let sent = every_byte();
+    let posted = client.post(f"{base}/binary", sent, .Bytes)?;
+    println(f"binary post: {posted.content_type()? ?? "none"} {posted.body_bytes()? == sent}");
+    match posted.body() {
+        .Ok(_) => println("binary read as text"),
+        .Err(.InvalidUtf8(_)) => println("binary as text: InvalidUtf8"),
+        .Err(error) => println(f"binary as text: {error}"),
+    }
+    let put = client.request("PUT", f"{base}/binary", body: b"\x00\xff")?;
+    println(f"binary put: {put.body_bytes()? == b"\x00\xff"}");
+}
+
 fn status_of(path: string) -> i64 {
     if path == "/bad" { 999 } else { 200 }
 }
@@ -40,6 +62,11 @@ fn serve(consume server: http.Server) -> Vec<string> fails net.NetError {
                 .Ok(_) => notes.push("bad status accepted"),
                 .Err(error) => notes.push(f"server: {error}"),
             }
+        } else if path == "/binary" {
+            let data = req.body_bytes()?;
+            let again = req.body_bytes()?;
+            notes.push(f"binary in: {data.len()}, then {again.len()}");
+            req.respond(200, data, .Bytes)?;
         } else if path == "/moved" {
             req.respond(200, "here", .Json)?;
         } else {
@@ -70,6 +97,7 @@ fn main() fails net.NetError {
         show("get", client.get(f"{base}/a?b=1"));
         show("post", client.post(f"{base}/p", "héllo", .Text));
         show("put", client.request("PUT", f"{base}/q", body: "x", headers: [("X-Test", "1")]));
+        binary(base).expect("binary bodies");
         show("moved", client.get(f"{base}/moved"));
         show("bad", client.get(f"{base}/bad"));
         show("slow", client.get(f"{base}/slow", timeout: 50ms));
@@ -80,6 +108,11 @@ fn main() fails net.NetError {
         }
     };
     show("method", client.request("BREW", f"{base}/"));
+    match client.get(f"{base}/a", key_exchange: .PostQuantum) {
+        .Err(.InvalidRequest(_)) => println("post-quantum key exchange refused"),
+        .Ok(_) => println("connected without a key exchange"),
+        .Err(error) => println(f"post-quantum: {error}"),
+    }
     match client.get(f"{base}/gone") {
         .Ok(_) => println("answered after close"),
         .Err(.Connect(_)) => println("connection refused after close"),

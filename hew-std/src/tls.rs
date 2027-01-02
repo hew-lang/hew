@@ -5,6 +5,7 @@
 //! programs via FFI. `host` and the result of [`hew_tls_last_error`] use
 //! managed UTF-8 strings; null is the canonical empty string.
 mod native_io;
+use crate::managed_bytes::bytes_view;
 use crate::socket_io::CancellableTcp;
 
 use std::io::{self, Read, Write};
@@ -267,6 +268,46 @@ pub(crate) fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::clone(PROVIDER.get_or_init(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider())))
 }
 
+/// The provider for connections that must not rest on elliptic curves alone.
+fn post_quantum_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    use rustls::crypto::aws_lc_rs::kx_group;
+    static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
+    Arc::clone(PROVIDER.get_or_init(|| {
+        Arc::new(rustls::crypto::CryptoProvider {
+            kx_groups: vec![
+                kx_group::X25519MLKEM768,
+                kx_group::SECP256R1MLKEM768,
+                kx_group::SECP384R1MLKEM1024,
+            ],
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        })
+    }))
+}
+
+/// Which key exchanges a client accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyExchange {
+    /// Hybrid ML-KEM first, and elliptic curves alone when the server has
+    /// nothing better.
+    Any,
+    /// Only the hybrids, over TLS 1.3.
+    PostQuantum,
+}
+
+/// Start a client configuration that accepts only `key_exchange`.
+pub(crate) fn client_builder(
+    key_exchange: KeyExchange,
+) -> Result<rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>, rustls::Error> {
+    match key_exchange {
+        KeyExchange::Any => rustls::ClientConfig::builder_with_provider(tls_provider())
+            .with_protocol_versions(rustls::DEFAULT_VERSIONS),
+        KeyExchange::PostQuantum => {
+            rustls::ClientConfig::builder_with_provider(post_quantum_provider())
+                .with_protocol_versions(&[&rustls::version::TLS13])
+        }
+    }
+}
+
 /// Which certificate authorities a client trusts.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Trust<'a> {
@@ -276,9 +317,28 @@ pub(crate) enum Trust<'a> {
     Pem(&'a [u8]),
 }
 
-/// Hew-side `Trust` discriminants carried across the C ABI.
-const TLS_TRUST_BUNDLED: c_int = 0;
+/// What the Hew side's `trust` integer means: bit 0 trusts only the PEM
+/// certificates given, and bit 1 refuses a key exchange without ML-KEM.
 const TLS_TRUST_PEM: c_int = 1;
+const TLS_REQUIRE_POST_QUANTUM: c_int = 2;
+
+/// Read a `trust` integer, or `None` when it has other bits.
+pub(crate) fn client_policy(trust: c_int, pem: &[u8]) -> Option<(Trust<'_>, KeyExchange)> {
+    if trust & !(TLS_TRUST_PEM | TLS_REQUIRE_POST_QUANTUM) != 0 {
+        return None;
+    }
+    let roots = if trust & TLS_TRUST_PEM == 0 {
+        Trust::Bundled
+    } else {
+        Trust::Pem(pem)
+    };
+    let key_exchange = if trust & TLS_REQUIRE_POST_QUANTUM == 0 {
+        KeyExchange::Any
+    } else {
+        KeyExchange::PostQuantum
+    };
+    Some((roots, key_exchange))
+}
 
 /// Connect failure classes, reported with an OS errno where one exists.
 pub(crate) const TLS_CONNECT_INVALID_ARGUMENT: c_int = 1;
@@ -360,9 +420,11 @@ fn set_connect_failure(kind: i32, errno: i64) {
     }
 }
 
-fn build_client_config(roots: RootCertStore) -> Result<Arc<rustls::ClientConfig>, ConnectFailure> {
-    let config = rustls::ClientConfig::builder_with_provider(tls_provider())
-        .with_protocol_versions(rustls::DEFAULT_VERSIONS)
+fn build_client_config(
+    roots: RootCertStore,
+    key_exchange: KeyExchange,
+) -> Result<Arc<rustls::ClientConfig>, ConnectFailure> {
+    let config = client_builder(key_exchange)
         .map_err(|err| ConnectFailure::invalid(format!("tls configuration: {err}")))?
         .with_root_certificates(roots)
         .with_no_client_auth();
@@ -372,20 +434,28 @@ fn build_client_config(roots: RootCertStore) -> Result<Arc<rustls::ClientConfig>
 /// Build the verified client configuration for raw TLS and secure WebSocket.
 /// Verification is always on.
 ///
-/// `Trust::Bundled` is cached process-wide so connections share the parsed
-/// Mozilla root store and rustls's default in-memory session resumption cache
-/// (256-slot FIFO cache covering up to 32 server names and 8 TLS 1.3 tickets
-/// per server). `Trust::Pem` always builds an isolated `ClientConfig`.
-pub(crate) fn client_config(trust: Trust<'_>) -> Result<Arc<rustls::ClientConfig>, ConnectFailure> {
+/// `Trust::Bundled` is cached process-wide for each key exchange, so
+/// connections share the parsed Mozilla root store and rustls's default
+/// in-memory session resumption cache (256-slot FIFO cache covering up to 32
+/// server names and 8 TLS 1.3 tickets per server). `Trust::Pem` always builds an isolated `ClientConfig`.
+pub(crate) fn client_config(
+    trust: Trust<'_>,
+    key_exchange: KeyExchange,
+) -> Result<Arc<rustls::ClientConfig>, ConnectFailure> {
     match trust {
         Trust::Bundled => {
-            static BUNDLED_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> =
-                OnceLock::new();
-            BUNDLED_CONFIG
+            type Config = OnceLock<Result<Arc<rustls::ClientConfig>, String>>;
+            static ANY: Config = OnceLock::new();
+            static POST_QUANTUM: Config = OnceLock::new();
+            let config = match key_exchange {
+                KeyExchange::Any => &ANY,
+                KeyExchange::PostQuantum => &POST_QUANTUM,
+            };
+            config
                 .get_or_init(|| {
                     let mut roots = RootCertStore::empty();
                     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-                    build_client_config(roots).map_err(|failure| failure.message)
+                    build_client_config(roots, key_exchange).map_err(|failure| failure.message)
                 })
                 .as_ref()
                 .map(Arc::clone)
@@ -405,7 +475,7 @@ pub(crate) fn client_config(trust: Trust<'_>) -> Result<Arc<rustls::ClientConfig
                     .add(certificate)
                     .map_err(|err| ConnectFailure::invalid(format!("trust PEM: {err}")))?;
             }
-            build_client_config(roots)
+            build_client_config(roots, key_exchange)
         }
     }
 }
@@ -542,7 +612,7 @@ pub(crate) fn io_timeout(ms: i64) -> Option<Duration> {
 fn connect_tls(
     host: &str,
     port: u16,
-    trust: Trust<'_>,
+    (trust, key_exchange): (Trust<'_>, KeyExchange),
     handshake_ms: i64,
     io_ms: i64,
     cancellation: Option<&SocketCancellation>,
@@ -550,7 +620,7 @@ fn connect_tls(
     let deadline = connection_deadline(io_timeout(handshake_ms), cancellation);
     let server_name = ServerName::try_from(host.to_string())
         .map_err(|err| ConnectFailure::invalid(format!("server name {host:?}: {err}")))?;
-    let config = client_config(trust)?;
+    let config = client_config(trust, key_exchange)?;
     let mut tcp = connect_tcp(host, port, deadline, cancellation)?;
     if let Some(cancellation) = cancellation {
         cancellation
@@ -761,10 +831,10 @@ fn record_connect_failure(failure: &ConnectFailure) {
 
 /// Open a verified TLS connection to `host:port` and complete its handshake.
 ///
-/// `trust` is `0` for the bundled roots or `1` for only the certificates in
-/// `pem`. `handshake_ms` bounds the TCP connect and the handshake together;
-/// `io_ms` then bounds each read and write. Zero means no bound. Returns null
-/// on failure, with the class and errno in [`hew_tls_connect_failure`] and
+/// Bit 0 of `trust` trusts only the certificates in `pem` instead of the
+/// bundled roots, and bit 1 refuses a key exchange without ML-KEM.
+/// `handshake_ms` bounds the TCP connect and the handshake together; `io_ms`
+/// then bounds each read and write. Zero means no bound. Returns null on failure, with the class and errno in [`hew_tls_connect_failure`] and
 /// [`hew_tls_connect_errno`] and the detail in [`hew_tls_last_error`].
 ///
 /// # Safety
@@ -807,15 +877,11 @@ fn connect_validated(
     io_ms: i64,
     cancellation: Option<&SocketCancellation>,
 ) -> Result<HewTlsStream, ConnectFailure> {
-    let trust = match trust {
-        TLS_TRUST_BUNDLED => Some(Trust::Bundled),
-        TLS_TRUST_PEM => Some(Trust::Pem(pem)),
-        _ => None,
-    };
+    let policy = client_policy(trust, pem);
     if host.is_empty() {
         Err(ConnectFailure::invalid("host is empty"))
-    } else if let (Ok(port), Some(trust)) = (u16::try_from(port), trust) {
-        connect_tls(host, port, trust, handshake_ms, io_ms, cancellation)
+    } else if let (Ok(port), Some(policy)) = (u16::try_from(port), policy) {
+        connect_tls(host, port, policy, handshake_ms, io_ms, cancellation)
     } else {
         Err(ConnectFailure::invalid(format!("invalid port {port}")))
     }
@@ -838,28 +904,6 @@ pub extern "C" fn hew_tls_connect_errno() -> i64 {
 #[no_mangle]
 pub extern "C" fn hew_tls_is_valid(stream: *const HewTlsStream) -> bool {
     !stream.is_null()
-}
-
-/// Borrow the active region of a `bytes` value passed by address.
-///
-/// # Safety
-///
-/// `data` is null or a live `BytesTriple` that outlives the returned slice.
-pub(crate) unsafe fn bytes_view<'a>(data: *const BytesTriple) -> &'a [u8] {
-    // SAFETY: the caller passes null or a live triple.
-    let Some(triple) = (unsafe { data.as_ref() }) else {
-        return &[];
-    };
-    if triple.len == 0 || triple.ptr.is_null() {
-        return &[];
-    }
-    // SAFETY: BytesTriple invariant: ptr+offset..ptr+offset+len is readable.
-    unsafe {
-        std::slice::from_raw_parts(
-            triple.ptr.add(triple.offset as usize).cast_const(),
-            triple.len as usize,
-        )
-    }
 }
 
 /// Return this actor's last TLS client error.
@@ -2311,7 +2355,7 @@ pub(crate) mod tests {
 
     #[test]
     fn bundled_config_does_not_panic() {
-        assert!(client_config(Trust::Bundled).is_ok());
+        assert!(client_config(Trust::Bundled, KeyExchange::Any).is_ok());
     }
 
     #[test]
@@ -2371,11 +2415,71 @@ pub(crate) mod tests {
         (ca_cert.pem(), Arc::new(config))
     }
 
+    /// The `trust` integer of a connection with default options.
+    const TLS_TRUST_BUNDLED: c_int = 0;
+
+    /// A provider that has only elliptic-curve key exchanges.
+    pub(crate) fn classical_provider() -> Arc<rustls::crypto::CryptoProvider> {
+        use rustls::crypto::aws_lc_rs::kx_group;
+        Arc::new(rustls::crypto::CryptoProvider {
+            kx_groups: vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1],
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        })
+    }
+
+    /// A server without ML-KEM, which the client and it must fail to agree with.
+    pub(crate) fn serve_classical_peer() -> (u16, thread::JoinHandle<()>) {
+        let (_, config) = ca_and_server_with_provider(classical_provider());
+        let (port, server) = serve_refused_handshake(config);
+        let server = thread::spawn(move || {
+            let (tls, error) = server.join().expect("classical server");
+            assert!(tls.negotiated_key_exchange_group().is_none());
+            assert!(
+                matches!(
+                    error
+                        .get_ref()
+                        .and_then(|source| source.downcast_ref::<rustls::Error>()),
+                    Some(rustls::Error::PeerIncompatible(
+                        rustls::PeerIncompatible::NoKxGroupsInCommon
+                    ))
+                ),
+                "expected no common key exchange: {error}"
+            );
+        });
+        (port, server)
+    }
+
     /// Observe the group selected by a client using its built-in trust store.
     /// The private test CA is outside that store and the client sends an alert.
     pub(crate) fn serve_untrusted_peer() -> (u16, thread::JoinHandle<rustls::NamedGroup>) {
         let (_, config) = ca_and_server();
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind untrusted TLS peer");
+        let (port, server) = serve_refused_handshake(config);
+        let server = thread::spawn(move || {
+            let (tls, error) = server.join().expect("untrusted server");
+            assert!(
+                matches!(
+                    error
+                        .get_ref()
+                        .and_then(|source| source.downcast_ref::<rustls::Error>()),
+                    Some(rustls::Error::AlertReceived(_))
+                ),
+                "expected a client TLS alert: {error}"
+            );
+            tls.negotiated_key_exchange_group()
+                .expect("selected TLS key exchange group")
+                .name()
+        });
+        (port, server)
+    }
+
+    /// Serve one client whose handshake must fail.
+    fn serve_refused_handshake(
+        config: Arc<rustls::ServerConfig>,
+    ) -> (
+        u16,
+        thread::JoinHandle<(rustls::ServerConnection, io::Error)>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind TLS peer");
         let port = listener.local_addr().expect("TLS peer address").port();
         listener
             .set_nonblocking(true)
@@ -2403,19 +2507,8 @@ pub(crate) mod tests {
             let mut tls = rustls::ServerConnection::new(config).expect("TLS server connection");
             let error = tls
                 .complete_io(&mut tcp)
-                .expect_err("client must reject the test CA");
-            assert!(
-                matches!(
-                    error
-                        .get_ref()
-                        .and_then(|source| source.downcast_ref::<rustls::Error>()),
-                    Some(rustls::Error::AlertReceived(_))
-                ),
-                "expected a client TLS alert: {error}"
-            );
-            tls.negotiated_key_exchange_group()
-                .expect("selected TLS key exchange group")
-                .name()
+                .expect_err("the handshake must fail");
+            (tls, error)
         });
         (port, server)
     }
@@ -3466,21 +3559,22 @@ pub(crate) mod tests {
             "aws-lc crypto provider must be cached in OnceLock"
         );
 
-        let bundled_a = client_config(Trust::Bundled).expect("bundled config 1");
-        let bundled_b = client_config(Trust::Bundled).expect("bundled config 2");
+        let bundled_a = client_config(Trust::Bundled, KeyExchange::Any).expect("bundled config 1");
+        let bundled_b = client_config(Trust::Bundled, KeyExchange::Any).expect("bundled config 2");
         assert!(
             Arc::ptr_eq(&bundled_a, &bundled_b),
             "Trust::Bundled ClientConfig must be reused across connections"
         );
 
         let (ca_pem, _) = ca_and_server();
-        let pem_cfg = client_config(Trust::Pem(ca_pem.as_bytes())).expect("PEM config");
+        let pem_cfg =
+            client_config(Trust::Pem(ca_pem.as_bytes()), KeyExchange::Any).expect("PEM config");
         assert!(
             !Arc::ptr_eq(&bundled_a, &pem_cfg),
             "custom PEM trust must never alias the shared bundled config"
         );
 
-        let bundled_c = client_config(Trust::Bundled).expect("bundled config 3");
+        let bundled_c = client_config(Trust::Bundled, KeyExchange::Any).expect("bundled config 3");
         assert!(Arc::ptr_eq(&bundled_a, &bundled_c));
     }
 
@@ -4101,6 +4195,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_post_quantum_connection_needs_a_hybrid_server() {
+        for (provider, accepted) in [(tls_provider(), true), (classical_provider(), false)] {
+            let (ca_pem, server_config) = ca_and_server_with_provider(provider);
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = c_int::from(listener.local_addr().expect("address").port());
+            let server = thread::spawn(move || {
+                let (mut tcp, _) = listener.accept().expect("accept");
+                let mut tls = rustls::ServerConnection::new(server_config).expect("server");
+                while tls.is_handshaking() {
+                    tls.complete_io(&mut tcp).ok()?;
+                }
+                tls.negotiated_key_exchange_group()
+                    .map(rustls::crypto::SupportedKxGroup::name)
+            });
+            let connected = connect_validated(
+                "localhost",
+                port,
+                TLS_TRUST_PEM | TLS_REQUIRE_POST_QUANTUM,
+                ca_pem.as_bytes(),
+                5_000,
+                5_000,
+                None,
+            );
+            assert_eq!(
+                server.join().expect("server thread"),
+                accepted.then_some(rustls::NamedGroup::X25519MLKEM768)
+            );
+            match connected {
+                Ok(_) => assert!(accepted, "connected without ML-KEM"),
+                Err(failure) => {
+                    assert!(!accepted, "{failure:?}");
+                    assert_eq!(failure.class, TLS_CONNECT_TLS);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_trust_bits_are_refused() {
+        assert!(client_policy(4, b"").is_none());
+        assert!(client_policy(-1, b"").is_none());
+    }
+
+    #[test]
     fn shared_client_config_enables_tls13_session_resumption() {
         let (ca_pem, server_config) = ca_and_server();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
@@ -4120,7 +4258,8 @@ pub(crate) mod tests {
         });
 
         // Build one shared ClientConfig via the same helper used for Trust::Bundled.
-        let config = client_config(Trust::Pem(ca_pem.as_bytes())).expect("shared client config");
+        let config = client_config(Trust::Pem(ca_pem.as_bytes()), KeyExchange::Any)
+            .expect("shared client config");
         let mut kinds = Vec::new();
         for _ in 0..2 {
             let mut tcp = TcpStream::connect(addr).expect("tcp connect");

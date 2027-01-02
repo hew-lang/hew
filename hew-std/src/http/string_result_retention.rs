@@ -1,7 +1,7 @@
 //! Managed string results survive sibling releases and leave their producer usable.
 //! Raw protocol objects retain their own independent storage and release path.
 
-use crate::test_string::ManagedString;
+use crate::test_string::{ManagedBytes, ManagedString};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::thread::JoinHandle;
@@ -107,7 +107,7 @@ impl RequestFixture {
 
 impl Drop for RequestFixture {
     fn drop(&mut self) {
-        let response = ManagedString::new("retention-complete");
+        let response = ManagedBytes::new("retention-complete");
         // SAFETY: the fixture owns a live request. A body read restores the
         // inner request, so this response also proves the request remains
         // operational after caller-side result releases.

@@ -269,14 +269,21 @@ new language release or overwrite an existing immutable release.
 
 ## Prerequisites
 
-A conflicted pull request cannot produce a merge ref, so its `pull_request`
-workflow may never start; an empty or unrelated green check set is not a
-readiness result. Resolve the conflict and require the configured checks on the
-exact candidate commit. Preserve a completed check's evidence while its inputs remain unchanged.
+A release comes from `main`, or, once its minor has a published candidate,
+from that minor's fix branch `vX.Y.Z-fixes` (see
+[Fix branches](#fix-branches-main-stays-open-during-a-release)). A conflicted pull
+request cannot produce a merge ref, so its `pull_request` workflow may never
+start; an empty or unrelated green check set is not a readiness result. Resolve
+the conflict and require the configured checks on the exact candidate
+commit. Preserve a completed check's evidence while its inputs remain unchanged.
 
-- [ ] All release PRs merged to `main`
-- [ ] Required protected `main` checks pass; other results have been assessed
-      under the [platform policy](#platform-policy)
+- [ ] All release PRs merged to the release's base: `main`, or `vX.Y.Z-fixes`
+      for a release from a fix branch, each with a clean review and green
+      complete CI on its exact head
+- [ ] The base's checks pass on its tip: the required protected checks on
+      `main`, or the complete CI run dispatched after the fix branch's last
+      merge. Other results have been assessed under the
+      [platform policy](#platform-policy)
       (check [Actions → CI](https://github.com/hew-lang/hew/actions/workflows/ci.yml))
 - [ ] Sanitizer and nightly evidence covers the contracts changed for this
       release. Retained results identify their tested revision and scope; any
@@ -359,12 +366,26 @@ minor and the release finishes on its own branch.
    done
    ```
 
-6. Each candidate is cut from the branch as `release/vX.Y.Z-rcN` (Phase 3).
+6. Each candidate is cut from the branch's final tip as `release/vX.Y.Z-rcN`
+   (Phase 3), and that branch is opened as a pull request into
+   `vX.Y.Z-fixes`. Nothing is pushed to the fix branch directly. The release
+   gate, release dry run and complete CI that the branch push starts run on
+   the exact commit to be tagged. A fix to the candidate goes on the release
+   branch, and all three runs repeat on the new commit.
+7. After the tag (Phase 5), merge the release pull request into
+   `vX.Y.Z-fixes` with a merge commit pinned to the tagged commit, so the tag
+   is reachable from the fix branch and, after step 4, from `main`:
+
+   ```bash
+   gh api -X PUT repos/hew-lang/hew/pulls/N/merge -f sha="$release_sha" \
+     -f merge_method=merge
+   ```
 
 ## Phase 1 — Assemble the candidate
 
 ```bash
-# Ensure you're on a clean, up-to-date main
+# Ensure you're on a clean, up-to-date main, or vX.Y.Z-fixes for a release
+# from a fix branch
 git checkout main && git pull --ff-only
 
 # Verify the candidate commit
@@ -481,6 +502,15 @@ release_sha="$(git rev-parse HEAD)"
 git checkout -b "release/${release_tag}"
 git push origin "release/${release_tag}"
 printf 'Record candidate %s: %s\n' "$release_tag" "$release_sha"
+```
+
+For a release from a fix branch, open the release branch as a pull request
+into it, and merge it only after the tag (see
+[Fix branches](#fix-branches-main-stays-open-during-a-release), step 7):
+
+```bash
+gh pr create --base vX.Y.Z-fixes --head "release/${release_tag}" \
+  --title "chore(release): prepare ${release_tag}"
 ```
 
 Record the full `release_sha` with the qualification evidence before merging.
@@ -710,17 +740,18 @@ release blocker.
 
 ## Phase 5 — Candidate tag and publication order
 
-Tag the qualified release-branch commit after its release PR merges into its
-base: `main`, or `vX.Y.Z-fixes` for a release cut from a
-[fix branch](#fix-branches-main-stays-open-during-a-release). Use a merge commit
-so that the candidate and its tag are reachable from the base and
-`git describe` resolves for later commits there. Main can continue
-receiving changes while the candidate is qualified; the published source stays
-the exact source that passed the release gate and dry run.
+Tag the qualified release-branch commit on the release's fix branch or
+`main`. A release from `main` is tagged after its release PR merges into
+`main`. A release from a fix branch is tagged first, and its release PR then
+merges into the fix branch. Either way, use a merge commit so that the
+candidate and its tag are reachable from the branch and `git describe`
+resolves for later commits. The base can continue receiving changes while the
+candidate is qualified; the published source stays the exact source that
+passed the release gate and dry run.
 
 Restore `release_sha` from the recorded, fully qualified candidate if using a
-new shell, then check out that commit. Run these guards from its clean checkout
-after the merge; they use only the base, so the release branch may be deleted:
+new shell, then check out that commit and run these guards from its clean
+checkout:
 
 ```bash
 set -euo pipefail
@@ -729,9 +760,19 @@ set -euo pipefail
 test "$(git status --porcelain)" = ""
 test "$(git rev-parse HEAD)" = "$release_sha"
 release_tag="$(scripts/release-identity.sh)"
-release_base=main # vX.Y.Z-fixes for a release cut from a fix branch
+# The release's base: main, or vX.Y.Z-fixes for a release from a fix branch.
+release_base="${release_base:-main}"
 git fetch origin "$release_base"
-git merge-base --is-ancestor "$release_sha" "origin/$release_base"
+if [[ "$release_base" == main ]]; then
+  # After the merge; only main is used, so the release branch may be deleted.
+  git merge-base --is-ancestor "$release_sha" origin/main
+else
+  # Before the merge: the candidate is its release branch's tip and holds the
+  # fix branch's tip, so the release PR merges without changing it.
+  git fetch origin "release/${release_tag}"
+  test "$(git rev-parse "origin/release/${release_tag}")" = "$release_sha"
+  git merge-base --is-ancestor "origin/${release_base}" "$release_sha"
+fi
 ```
 
 1. Confirm the recorded candidate satisfies the platform policy and required
@@ -766,13 +807,23 @@ git merge-base --is-ancestor "$release_sha" "origin/$release_base"
    the run reaches it; everything else proceeds on its own. If a job fails,
    fix the cause and use **Re-run failed jobs**; npm and OCI content already
    published must match the producer artefacts before the job completes.
-4. Verify npm with `npm view @hew-lang/wasm@<version> dist-tags version` and,
-   from a scratch project that installs both packages, `npm audit signatures`
-   (verified registry signatures and attestations). A prerelease must hold
-   `next`, never `latest`.
-5. Pin the candidate and cut over the banner in `hew.sh` and `hew.run` (see
+4. Verify all three npm packages, which publish on the same dist-tag, and,
+   from a scratch project that installs `@hew-lang/wasm` and
+   `@hew-lang/wasm-host`, run `npm audit signatures` (verified registry
+   signatures and attestations). A prerelease must hold `next`, never
+   `latest`:
+
+   ```bash
+   for p in wasm sandbox-vm wasm-host; do
+     npm view "@hew-lang/$p@<version>" dist-tags version --registry https://registry.npmjs.org
+   done
+   ```
+
+5. For a release from a fix branch, merge its release PR (see
+   [Fix branches](#fix-branches-main-stays-open-during-a-release), step 7).
+6. Pin the candidate and cut over the banner in `hew.sh` and `hew.run` (see
    "Downstream repositories").
-6. Rebuild Android from the tagged candidate and verify its artifact.
+7. Rebuild Android from the tagged candidate and verify its artifact.
 
 Do not tag until the recorded candidate satisfies the platform policy and
 relevant release packaging proof. Resolve major supported-platform build/run
@@ -804,7 +855,12 @@ macOS release notes:
       agree with the receipt; `gh attestation verify
 <asset> --repo hew-lang/hew` passes for a downloaded archive
 - [ ] Download and smoke-test at least one platform archive
-- [ ] `docker run --rm ghcr.io/hew-lang/hew:<version> version` reports the tag
+- [ ] `ghcr.io/hew-lang/hew:<version>` is an index of
+      `ghcr.io/hew-lang/hew:<version>-amd64` and `<version>-arm64`
+      (`docker buildx imagetools inspect` each), and
+      `docker run --rm --platform linux/amd64 ghcr.io/hew-lang/hew:<version> version`,
+      and the same with `linux/arm64`, report the tag. For a prerelease,
+      `ghcr.io/hew-lang/hew:latest` still names the last final release
 - [ ] Homebrew formula updated: `brew install hew-lang/hew/hew`, or
       `hew-lang/hew/hew-next` for a candidate
 - [ ] The GitHub Release contains

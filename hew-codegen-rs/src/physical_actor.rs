@@ -1758,6 +1758,17 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         descriptor.set_linkage(Linkage::Internal);
         descriptor.set_constant(true);
         let managed = self.emit_actor_message_managed(actor, handler, message_ty)?;
+        let message_transfer_inert = handler.params.iter().all(|ty| {
+            self.module
+                .managed_types
+                .get(ty)
+                .is_some_and(|row| row.transfer_inert_unbudgeted)
+        });
+        let release_flags = if message_transfer_inert {
+            hew_cabi::value::HewValueLayout::TRANSFER_INERT_UNBUDGETED
+        } else {
+            0
+        };
         descriptor.set_initializer(
             &runtime_abi::value_layout::RECORD.constant(
                 descriptor_ty,
@@ -1781,7 +1792,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     ),
                     (
                         runtime_abi::value_layout::RELEASE_FLAGS,
-                        self.ctx.i8_type().const_zero().into(),
+                        self.ctx
+                            .i8_type()
+                            .const_int(u64::from(release_flags), false)
+                            .into(),
                     ),
                     (runtime_abi::value_layout::CLONE_FN, ptr.const_null().into()),
                     (

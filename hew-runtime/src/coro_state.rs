@@ -293,6 +293,22 @@ pub(crate) unsafe fn unbind_consumer(state: *mut HewCoroState) {
     execution.set_construction(None);
 }
 
+/// One deferred region of resumable code in an invocation's poll suppression.
+/// The low half counts everything that suppresses polls. The high half counts
+/// only such regions, each of which the running thread counts too.
+const DEFERRED_REGION: u32 = (1 << 16) | 1;
+
+/// Count the deferred regions that `state` and its callers are inside in or
+/// out of the running thread's count.
+/// # Safety
+/// `state` is the live invocation this thread runs.
+unsafe fn count_open_regions(state: *const HewCoroState, entering: bool) {
+    // SAFETY: the caller runs this live invocation.
+    let open = unsafe { (*state).invocation.poll_suppression } >> 16;
+    let open = open.cast_signed();
+    crate::turn_poll::suppress(if entering { open } else { -open });
+}
+
 /// Replace the poll suppression `lent` to a suspended producer by its last
 /// consumer with that of `consumer`, beside what its own regions hold.
 /// # Safety
@@ -302,7 +318,7 @@ pub(crate) unsafe fn lend_suppression(
     consumer: Option<&HewCoroState>,
     lent: &mut u32,
 ) {
-    let next = consumer.map_or(0, |consumer| consumer.invocation.poll_suppression);
+    let next = consumer.map_or(0, |consumer| consumer.invocation.poll_suppression & 0xFFFF);
     // SAFETY: the caller owns the producer exclusively.
     let own = unsafe { &mut (*state).invocation.poll_suppression };
     *own = *own - *lent + next;
@@ -1379,7 +1395,10 @@ pub unsafe extern "C" fn hew_coro_state_waker(state: *const HewCoroState) -> *co
 }
 
 /// Let other work run before `state` goes on, as at a safepoint: its next wait
-/// ends at once.
+/// ends at once. [`hew_coro_state_go_on`] follows that wait.
+///
+/// A deferred region may give way while it reads a generator. The thread then
+/// runs other code, so it stops counting the region.
 ///
 /// # Safety
 /// `state` is the live invocation this thread runs.
@@ -1388,8 +1407,19 @@ pub unsafe extern "C" fn hew_coro_state_give_way(state: *const HewCoroState) {
     // SAFETY: the caller runs this live invocation.
     unsafe {
         crate::actor_native::note_yield(state);
+        count_open_regions(state, false);
         (*state).execution().waker.wake();
     }
+}
+
+/// Go on after [`hew_coro_state_give_way`], perhaps on another thread.
+///
+/// # Safety
+/// `state` is the live invocation this thread runs.
+#[no_mangle]
+pub unsafe extern "C" fn hew_coro_state_go_on(state: *const HewCoroState) {
+    // SAFETY: the caller runs this live invocation.
+    unsafe { count_open_regions(state, true) };
 }
 
 /// Whether the running body is cancelled. A deferred region runs to
@@ -1658,10 +1688,9 @@ pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u3
 pub unsafe extern "C" fn hew_coro_safepoint_suppress(state: *mut HewCoroState) {
     // SAFETY: the caller exclusively owns execution of the state.
     unsafe {
-        (*state).invocation.poll_suppression += 1;
+        (*state).invocation.poll_suppression += DEFERRED_REGION;
     }
-    // The region neither polls nor suspends: the thread's count tells a
-    // shutdown deadline that the action runs.
+    // The thread's count tells a shutdown deadline that the action runs.
     crate::turn_poll::suppress(1);
 }
 
@@ -1673,7 +1702,7 @@ pub unsafe extern "C" fn hew_coro_safepoint_suppress(state: *mut HewCoroState) {
 pub unsafe extern "C" fn hew_coro_safepoint_restore(state: *mut HewCoroState) {
     // SAFETY: the caller pairs this with the region's enter on every exit.
     unsafe {
-        (*state).invocation.poll_suppression -= 1;
+        (*state).invocation.poll_suppression -= DEFERRED_REGION;
     }
     crate::turn_poll::suppress(-1);
 }

@@ -315,6 +315,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_coro_state_finish", Some(Abi::Scalar("pii", "")), Some(Abi::Scalar("pii", ""))),
     ("hew_coro_state_free", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_coro_state_give_way", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
+    ("hew_coro_state_go_on", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_coro_state_init_construction", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
     ("hew_coro_state_is_cancelled", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_coro_state_leave_token", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),

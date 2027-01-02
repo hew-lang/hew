@@ -111,6 +111,8 @@ mod error_pages_e2e;
 mod eval_e2e;
 #[path = "suite/eval_lines.rs"]
 mod eval_lines;
+#[path = "suite/every_wait_e2e.rs"]
+mod every_wait_e2e;
 #[path = "suite/extern_ownership_double_release_e2e.rs"]
 mod extern_ownership_double_release_e2e;
 #[path = "suite/ffi_link_e2e.rs"]

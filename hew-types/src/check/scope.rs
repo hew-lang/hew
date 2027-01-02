@@ -595,7 +595,7 @@ impl Scopes {
     /// The modules `file` imports whole that declare `name`, once each in
     /// import order, for the hint on a bare reference.
     #[must_use]
-    pub fn modules_exporting(&self, file: ModuleId, name: Symbol) -> Vec<ModuleId> {
+    pub fn modules_declaring(&self, file: ModuleId, name: Symbol) -> Vec<ModuleId> {
         let Some(scope) = self.files.get(&file) else {
             return Vec::new();
         };

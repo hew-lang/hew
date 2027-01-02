@@ -16,15 +16,20 @@
 use crate::runtime_sync::{fence, AtomicU64};
 use std::sync::atomic::Ordering;
 
-/// Whether work just published needs a parked worker woken. Called after the
-/// publication. `true` puts the worker that the caller now wakes in the
-/// spinning set; a caller that finds none to wake calls [`abandon_wake`].
-pub(crate) fn claim_wake(spinning: &AtomicU64, parked: &AtomicU64) -> bool {
+/// Whether something just published needs a parked worker woken. Called after
+/// the publication.
+pub(crate) fn needs_wake(spinning: &AtomicU64, parked: &AtomicU64) -> bool {
     fence(Ordering::SeqCst);
     // A spinner takes the work, or stops spinning before its next probe and
     // sees it there.
-    spinning.load(Ordering::SeqCst) == 0
-        && parked.load(Ordering::SeqCst) != 0
+    spinning.load(Ordering::SeqCst) == 0 && parked.load(Ordering::SeqCst) != 0
+}
+
+/// As [`needs_wake`], for work that any worker can take. `true` puts the
+/// worker that the caller now wakes in the spinning set; a caller that finds
+/// none to wake calls [`abandon_wake`].
+pub(crate) fn claim_wake(spinning: &AtomicU64, parked: &AtomicU64) -> bool {
+    needs_wake(spinning, parked)
         && spinning
             .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()

@@ -1575,7 +1575,13 @@ fn request_slot_watch(sched: &Scheduler) {
             )
             .is_ok()
     {
-        wake_one_worker(sched);
+        // The worker comes to watch a slot, not to look for work, so it does
+        // not stand in for a wake that queued work needs.
+        if wake_handshake::needs_wake(&sched.spinning_workers, &sched.parked_workers)
+            && notify_parked_worker_inner(sched, next_wake_start(sched), false).is_some()
+        {
+            crate::observe::record_scheduler_unpark();
+        }
     }
 }
 
@@ -1641,10 +1647,20 @@ pub(crate) fn wake_a_parked_worker() {
     }
 }
 
-fn wake_one_worker(sched: &Scheduler) {
+/// Where this thread's next scan for a sleeping worker starts, so its wakes
+/// take turns over the workers.
+fn next_wake_start(sched: &Scheduler) -> usize {
     std::thread_local! {
         static WAKE_COUNTER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
+    WAKE_COUNTER.with(|counter| {
+        let next = counter.get().wrapping_add(1);
+        counter.set(next);
+        next % sched.worker_count
+    })
+}
+
+fn wake_one_worker(sched: &Scheduler) {
     if sched.worker_count == 0 {
         return;
     }
@@ -1652,12 +1668,7 @@ fn wake_one_worker(sched: &Scheduler) {
     // remains wakes a peer itself (`wake_peer_if_work_remains`), and so does
     // the worker woken here, which counts as a spinner until it finds work.
     while wake_handshake::claim_wake(&sched.spinning_workers, &sched.parked_workers) {
-        let start = WAKE_COUNTER.with(|counter| {
-            let next = counter.get().wrapping_add(1);
-            counter.set(next);
-            next % sched.worker_count
-        });
-        if notify_parked_worker_inner(sched, start, true).is_some() {
+        if notify_parked_worker_inner(sched, next_wake_start(sched), true).is_some() {
             crate::observe::record_scheduler_unpark();
             return;
         }
@@ -1943,15 +1954,9 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
             }
         };
         parked.take_woken();
-        if std::mem::take(&mut parked.resume_next)
-            && parked.resume_one(|| taking_work(&mut pick.watch))
-        {
-            continue;
-        }
-        if !parked.turns.is_empty()
-            && peer_takes_queued_work(sched, id)
-            && parked.resume_one(|| taking_work(&mut pick.watch))
-        {
+        let resume_first = std::mem::take(&mut parked.resume_next)
+            || (!parked.turns.is_empty() && peer_takes_queued_work(sched, id));
+        if resume_first && parked.resume_one(|| taking_work(&mut pick.watch)) {
             continue;
         }
         // Claim the pop-to-activation handoff BEFORE looking for work, so no
@@ -4705,12 +4710,6 @@ mod tests {
         sched.parked_workers.store(1, Ordering::SeqCst);
     }
 
-    /// Worker `id` finds nothing after a wake and leaves the spinning set.
-    fn finish_search(sched: &Scheduler, id: usize) {
-        assert!(sched.parkers[id].searching.swap(false, Ordering::Relaxed));
-        wake_handshake::leave_spinning(&sched.spinning_workers);
-    }
-
     /// A woken worker that takes other work leaves a slot's watch request
     /// behind, so it wakes a peer for it.
     #[test]
@@ -4915,7 +4914,11 @@ mod tests {
         publish_parked(&sched, 1);
         enqueue(first_ptr);
         assert_eq!(notifications(), 1, "no watcher: the store wakes one worker");
-        finish_search(&sched, 1);
+        assert_eq!(
+            sched.spinning_workers.load(Ordering::SeqCst),
+            0,
+            "a worker that comes to watch does not stand in for other wakes"
+        );
         assert_eq!(sched.watcher.load(Ordering::SeqCst), WATCH_REQUESTED);
 
         take_slot();

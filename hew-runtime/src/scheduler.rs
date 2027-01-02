@@ -495,9 +495,10 @@ pub(crate) struct Scheduler {
     /// Upper bound on spin iterations before a worker or synchronous waiter
     /// parks; zero disables spinning (see [`spin`]).
     spin_limit: u32,
-    /// Workers currently spinning for work. A notifier skips waking a parked
-    /// worker while one spins: the spinner either takes the work or stops
-    /// spinning before its final under-lock probe, which then observes it.
+    /// Workers looking for work: those that spin, and those a notifier woke
+    /// that have not looked yet. A notifier skips waking a parked worker while
+    /// one looks. That worker wakes a peer if it leaves work behind, or stops
+    /// counting before its final under-lock probe, which then observes the work.
     spinning_workers: crate::util::CachePadded<AtomicU64>,
 }
 
@@ -554,6 +555,9 @@ struct Parker {
     /// Published under `mutex` before the final queue probe and cleared under
     /// the same mutex after wake/timeout or a refused park.
     parked: AtomicBool,
+    /// Set under `mutex` by a notifier that counted this worker as spinning
+    /// when it woke it. The worker takes it after its park and leaves the set.
+    searching: AtomicBool,
     /// Number of work-path notifications issued to this parker. Tests use this
     /// to distinguish a real notification from a permitted spurious wake.
     #[cfg(test)]
@@ -566,6 +570,7 @@ impl Parker {
             mutex: Mutex::new(()),
             cond: Condvar::new(),
             parked: AtomicBool::new(false),
+            searching: AtomicBool::new(false),
             #[cfg(test)]
             work_notifications: AtomicU64::new(0),
         }
@@ -591,6 +596,12 @@ impl Parker {
     /// before releasing the mutex and notifying, preventing duplicate wakes and
     /// lock-held-across-notify futex bounces.
     fn notify_one_if_parked(&self) -> bool {
+        self.wake_if_parked(false)
+    }
+
+    /// As [`Self::notify_one_if_parked`]; `searching` hands the worker the
+    /// caller's claim from [`wake_handshake::claim_wake`].
+    fn wake_if_parked(&self, searching: bool) -> bool {
         if !crate::turn_wake_handshake::should_notify_parker(&self.parked) {
             return false;
         }
@@ -599,6 +610,9 @@ impl Parker {
             return false;
         }
         self.parked.store(false, Ordering::SeqCst);
+        if searching {
+            self.searching.store(true, Ordering::Relaxed);
+        }
         #[cfg(test)]
         self.work_notifications.fetch_add(1, Ordering::Relaxed);
         drop(guard);
@@ -1561,7 +1575,13 @@ fn request_slot_watch(sched: &Scheduler) {
             )
             .is_ok()
     {
-        wake_one_worker(sched);
+        // The worker comes to watch a slot, not to look for work, so it does
+        // not stand in for a wake that queued work needs.
+        if wake_handshake::needs_wake(&sched.spinning_workers, &sched.parked_workers)
+            && notify_parked_worker_inner(sched, next_wake_start(sched), false).is_some()
+        {
+            crate::observe::record_scheduler_unpark();
+        }
     }
 }
 
@@ -1622,30 +1642,49 @@ pub fn sched_try_wake() {
 pub(crate) fn wake_a_parked_worker() {
     if let Some(sched) = get_scheduler() {
         if sched.worker_count != 0 && all_asleep(&sched) {
-            let _ = notify_parked_worker_inner(&sched, 0);
+            let _ = notify_parked_worker_inner(&sched, 0, false);
         }
     }
 }
 
-fn wake_one_worker(sched: &Scheduler) {
+/// Where this thread's next scan for a sleeping worker starts, so its wakes
+/// take turns over the workers.
+fn next_wake_start(sched: &Scheduler) -> usize {
     std::thread_local! {
         static WAKE_COUNTER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
+    WAKE_COUNTER.with(|counter| {
+        let next = counter.get().wrapping_add(1);
+        counter.set(next);
+        next % sched.worker_count
+    })
+}
+
+fn wake_one_worker(sched: &Scheduler) {
     if sched.worker_count == 0 {
         return;
     }
     // The caller just published work. A spinner that takes it while more
-    // remains wakes a peer itself (`wake_peer_if_work_remains`).
-    if !wake_handshake::needs_wake(&sched.spinning_workers, &sched.parked_workers) {
-        return;
-    }
-    let start = WAKE_COUNTER.with(|counter| {
-        let next = counter.get().wrapping_add(1);
-        counter.set(next);
-        next % sched.worker_count
-    });
-    if notify_parked_worker_inner(sched, start).is_some() {
-        crate::observe::record_scheduler_unpark();
+    // remains wakes a peer itself (`wake_peer_if_work_remains`), and so does
+    // the worker woken here, which counts as a spinner until it finds work.
+    while wake_handshake::claim_wake(&sched.spinning_workers, &sched.parked_workers) {
+        if notify_parked_worker_inner(sched, next_wake_start(sched), true).is_some() {
+            crate::observe::record_scheduler_unpark();
+            return;
+        }
+        let again = wake_handshake::abandon_wake(
+            &sched.spinning_workers,
+            || wake_owed(sched),
+            || {
+                sched
+                    .parkers
+                    .iter()
+                    .any(|parker| parker.parked.load(Ordering::SeqCst))
+            },
+        );
+        if !again {
+            return;
+        }
     }
 }
 
@@ -1654,13 +1693,18 @@ fn wake_one_worker(sched: &Scheduler) {
 /// Returns the selected worker id for deterministic scheduler tests.
 #[cfg(test)]
 fn notify_parked_worker(sched: &Scheduler, start: usize) -> Option<usize> {
-    if !wake_handshake::needs_wake(&sched.spinning_workers, &sched.parked_workers) {
+    if !wake_handshake::claim_wake(&sched.spinning_workers, &sched.parked_workers) {
         return None;
     }
-    notify_parked_worker_inner(sched, start)
+    let woken = notify_parked_worker_inner(sched, start, true);
+    if woken.is_none() {
+        wake_handshake::leave_spinning(&sched.spinning_workers);
+    }
+    woken
 }
 
-fn notify_parked_worker_inner(sched: &Scheduler, start: usize) -> Option<usize> {
+/// `searching` hands the selected worker the caller's claimed wake.
+fn notify_parked_worker_inner(sched: &Scheduler, start: usize, searching: bool) -> Option<usize> {
     // O(1) parked-worker selection via `parked_mask` when `worker_count <= 64`,
     // preserving round-robin order from `start` without touching busy workers'
     // parker cache lines.
@@ -1674,7 +1718,7 @@ fn notify_parked_worker_inner(sched: &Scheduler, start: usize) -> Option<usize> 
             let rotated = mask.rotate_right(start as u32);
             let offset = rotated.trailing_zeros() as usize;
             let idx = (start + offset) % 64;
-            if idx < sched.worker_count && sched.parkers[idx].notify_one_if_parked() {
+            if idx < sched.worker_count && sched.parkers[idx].wake_if_parked(searching) {
                 sched
                     .parked_mask
                     .fetch_and(!(1u64 << idx), Ordering::Release);
@@ -1691,7 +1735,7 @@ fn notify_parked_worker_inner(sched: &Scheduler, start: usize) -> Option<usize> 
     // This is also the path for more than 64 workers.
     for offset in 0..sched.worker_count {
         let idx = (start + offset) % sched.worker_count;
-        if sched.parkers[idx].notify_one_if_parked() {
+        if sched.parkers[idx].wake_if_parked(searching) {
             if idx < 64 {
                 sched
                     .parked_mask
@@ -1770,6 +1814,25 @@ impl Drop for EndsProgramOnPanic {
     }
 }
 
+/// Stop here while a test holds this worker's shutdown gate.
+#[cfg(test)]
+fn hold_shutdown_for_test(id: usize) {
+    let gate = WORKER_SHUTDOWN_GATE.access(|gate| {
+        gate.as_ref()
+            .filter(|gate| gate.worker_id == id)
+            .map(|gate| {
+                (
+                    std::sync::Arc::clone(&gate.entered),
+                    std::sync::Arc::clone(&gate.release),
+                )
+            })
+    });
+    if let Some((entered, release)) = gate {
+        entered.wait();
+        release.wait();
+    }
+}
+
 /// Main loop executed by each worker thread.
 ///
 /// `rt` is the [`RuntimeInner`] that owns this worker. The worker `enter()`s it
@@ -1821,6 +1884,8 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
     let mut spin_budget = spin::SpinBudget::new(sched.spin_limit);
     // Set when this worker ran out of work; cleared by the next item it takes.
     let mut leaving_idle = false;
+    // Set when a notifier counted this worker as spinning; see `Parker`.
+    let mut searching = false;
     // Iterations a spin took to see work; the search that follows scores the
     // spin, since a peer may take the work first.
     let mut spun: Option<u32> = None;
@@ -1867,19 +1932,7 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
         // NoWorkerSchedulerForTest::Drop free the transient underneath it.
         if sched.shutdown.load(Ordering::Acquire) {
             #[cfg(test)]
-            if let Some((entered, release)) = WORKER_SHUTDOWN_GATE.access(|gate| {
-                gate.as_ref()
-                    .filter(|gate| gate.worker_id == id)
-                    .map(|gate| {
-                        (
-                            std::sync::Arc::clone(&gate.entered),
-                            std::sync::Arc::clone(&gate.release),
-                        )
-                    })
-            }) {
-                entered.wait();
-                release.wait();
-            }
+            hold_shutdown_for_test(id);
             break;
         }
         // No Hew frame is live between jobs, so a stack-overflow unwind from
@@ -1892,15 +1945,18 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
             if let Some(spent) = spun.take() {
                 spin_budget.hit(spent, sched.spin_limit);
             }
-            // A notifier may have skipped a peer wake while we spun.
+            if std::mem::take(&mut searching) {
+                wake_handshake::leave_spinning(&sched.spinning_workers);
+            }
+            // A notifier may have skipped a peer wake while we looked for work.
             if std::mem::take(&mut leaving_idle) {
                 wake_peer_if_work_remains(sched);
             }
         };
         parked.take_woken();
-        if std::mem::take(&mut parked.resume_next)
-            && parked.resume_one(|| taking_work(&mut pick.watch))
-        {
+        let resume_first = std::mem::take(&mut parked.resume_next)
+            || (!parked.turns.is_empty() && peer_takes_queued_work(sched, id));
+        if resume_first && parked.resume_one(|| taking_work(&mut pick.watch)) {
             continue;
         }
         // Claim the pop-to-activation handoff BEFORE looking for work, so no
@@ -1936,13 +1992,17 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
         if spun.take().is_some() {
             spin_budget.miss();
         }
-        leaving_idle = sched.spin_limit != 0;
+        if std::mem::take(&mut searching) {
+            wake_handshake::leave_spinning(&sched.spinning_workers);
+        }
+        leaving_idle = true;
         let spin_inbox = (!parked.waiting.is_empty()).then_some(&*parked.inbox);
         match spin_for_work(sched, local, spin_inbox, &mut spin_budget) {
             spin::SpinOutcome::Ready { spent } => spun = Some(spent),
             spin::SpinOutcome::Stopped => {}
             spin::SpinOutcome::Exhausted => {
                 parked.park_idle(sched, id, local, &mut pick.watch);
+                searching = sched.parkers[id].searching.swap(false, Ordering::Relaxed);
             }
         }
     }
@@ -2473,16 +2533,39 @@ fn work_visible(sched: &Scheduler, local: &WorkDeque) -> bool {
         || sched.stealers.iter().any(|stealer| !stealer.is_empty())
 }
 
-/// Wake one parked peer when runnable work remains beyond what this worker
-/// took. Every peer deque is visible through `stealers`, including this
-/// worker's own after a global batch steal.
-fn wake_peer_if_work_remains(sched: &Scheduler) {
-    if !sched.global_queue.is_empty()
-        || sched.stealers.iter().any(|stealer| !stealer.is_empty())
-        || sched.pending_tasks.load(Ordering::Acquire) != 0
+/// Whether a worker that has started turns leaves the queues to a sleeping
+/// peer, which this wakes if nobody looks for work yet.
+///
+/// A started turn resumes only on its own worker. A worker that kept taking
+/// new work beside it would collect turns that have to share its core, while
+/// the peers find the queues empty and sleep on. What sits in the worker's own
+/// LIFO slot is its own to run.
+fn peer_takes_queued_work(sched: &Scheduler, id: usize) -> bool {
+    if sched.parked_workers.load(Ordering::SeqCst) == 0
+        || !sched.workers[id].lifo.load(Ordering::Relaxed).is_null()
     {
+        return false;
+    }
+    wake_peer_if_work_remains(sched);
+    true
+}
+
+/// Wake one parked peer when runnable work or a watch request remains beyond
+/// what this worker took. Every peer deque is visible through `stealers`,
+/// including this worker's own after a global batch steal.
+fn wake_peer_if_work_remains(sched: &Scheduler) {
+    if wake_owed(sched) {
         wake_one_worker(sched);
     }
+}
+
+/// Whether a publisher may have skipped a wake that is still owed: a queue
+/// that every worker can take from holds work, or a slot asked for a watcher.
+fn wake_owed(sched: &Scheduler) -> bool {
+    sched.watcher.load(Ordering::SeqCst) == WATCH_REQUESTED
+        || !sched.global_queue.is_empty()
+        || sched.stealers.iter().any(|stealer| !stealer.is_empty())
+        || sched.pending_tasks.load(Ordering::Acquire) != 0
 }
 
 /// Spin within the worker's adaptive budget until work becomes visible.
@@ -4629,6 +4712,23 @@ mod tests {
         sched.parked_workers.store(1, Ordering::SeqCst);
     }
 
+    /// A woken worker that takes other work leaves a slot's watch request
+    /// behind, so it wakes a peer for it.
+    #[test]
+    fn a_watch_request_skipped_for_a_searching_worker_is_passed_on() {
+        let _sched_lock = SchedTestLock::acquire();
+        let (sched, _local0, _local1) = two_worker_scheduler();
+        let notifications = || sched.parkers[1].work_notifications.load(Ordering::Relaxed);
+        publish_parked(&sched, 1);
+        sched.spinning_workers.store(1, Ordering::SeqCst);
+        request_slot_watch(&sched);
+        assert_eq!(notifications(), 0, "a worker already looks for work");
+
+        wake_handshake::leave_spinning(&sched.spinning_workers);
+        wake_peer_if_work_remains(&sched);
+        assert_eq!(notifications(), 1, "the request still gets its watcher");
+    }
+
     /// A worker can park again before the notifier that woke it clears its
     /// mask bit, which leaves it asleep with the bit clear. Another worker's
     /// stale bit must not then hide it from the next wake.
@@ -4816,6 +4916,11 @@ mod tests {
         publish_parked(&sched, 1);
         enqueue(first_ptr);
         assert_eq!(notifications(), 1, "no watcher: the store wakes one worker");
+        assert_eq!(
+            sched.spinning_workers.load(Ordering::SeqCst),
+            0,
+            "a worker that comes to watch does not stand in for other wakes"
+        );
         assert_eq!(sched.watcher.load(Ordering::SeqCst), WATCH_REQUESTED);
 
         take_slot();
@@ -5016,6 +5121,147 @@ mod tests {
         assert!(!keep_or_take_slot_watch(&sched, 1, &mut watch));
         assert!(!watch.holding);
         assert_eq!(sched.watcher.load(Ordering::SeqCst), WATCH_NONE);
+    }
+
+    /// Every job waits for all the others, so the burst ends only once each
+    /// worker runs one. Its wakes were all skipped for a worker already
+    /// looking, and workers beyond the cores never spin, so each worker that
+    /// takes a job has to wake the next.
+    #[test]
+    fn a_burst_wakes_every_worker_it_needs() {
+        struct Meet {
+            arrived: Mutex<usize>,
+            changed: Condvar,
+            expected: usize,
+        }
+        struct Job(std::sync::Arc<Meet>);
+        impl crate::wake::scheduled::ReadyWork for Job {
+            fn poll(self: std::sync::Arc<Self>) {
+                let mut arrived = self.0.arrived.lock_or_recover();
+                *arrived += 1;
+                self.0.changed.notify_all();
+                let all = self.0.changed.wait_timeout_while(
+                    arrived,
+                    Duration::from_secs(10),
+                    |arrived| *arrived < self.0.expected,
+                );
+                drop(all);
+            }
+        }
+
+        let _rt = crate::runtime_test_guard();
+        let workers = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) + 1;
+        let _scheduler = RealSchedulerForTest::install_with_workers(workers);
+        let sched = get_scheduler().expect("real scheduler installed");
+        assert_eq!(sched.spin_limit, 0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while sched.parked_workers.load(Ordering::SeqCst) != workers as u64 {
+            assert!(Instant::now() < deadline, "the workers go to sleep");
+            thread::yield_now();
+        }
+
+        let meet = std::sync::Arc::new(Meet {
+            arrived: Mutex::new(0),
+            changed: Condvar::new(),
+            expected: workers,
+        });
+        assert!(wake_handshake::claim_wake(
+            &sched.spinning_workers,
+            &sched.parked_workers
+        ));
+        for _ in 0..workers {
+            enqueue_work(std::sync::Arc::new(Job(std::sync::Arc::clone(&meet))));
+        }
+        wake_handshake::leave_spinning(&sched.spinning_workers);
+        wake_peer_if_work_remains(&sched);
+
+        let (arrived, _) = meet
+            .changed
+            .wait_timeout_while(
+                meet.arrived.lock_or_recover(),
+                Duration::from_secs(5),
+                |arrived| *arrived < workers,
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(*arrived, workers, "every worker runs a job of the burst");
+    }
+
+    /// End to end on two real workers: a turn queues a job whose wake is
+    /// skipped, gives way twice and then holds its worker until the job has
+    /// run. The worker must leave the job to its sleeping peer.
+    #[cfg(hew_stack_switch)]
+    #[test]
+    fn a_worker_with_a_started_turn_leaves_a_queued_job_to_its_peer() {
+        struct Job(std::sync::mpsc::Sender<thread::ThreadId>);
+        impl crate::wake::scheduled::ReadyWork for Job {
+            fn poll(self: std::sync::Arc<Self>) {
+                let _ = self.0.send(thread::current().id());
+            }
+        }
+        struct Turn(std::sync::mpsc::Sender<bool>);
+        impl crate::wake::scheduled::ReadyWork for Turn {
+            fn poll(self: std::sync::Arc<Self>) {
+                let sched = get_scheduler().expect("real scheduler installed");
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while sched.parked_workers.load(Ordering::SeqCst) == 0 && Instant::now() < deadline
+                {
+                    thread::yield_now();
+                }
+                let (ran_on, job_ran) = std::sync::mpsc::channel();
+                sched.spinning_workers.fetch_add(1, Ordering::SeqCst);
+                enqueue_work(std::sync::Arc::new(Job(ran_on)));
+                wake_handshake::leave_spinning(&sched.spinning_workers);
+                // A turn that gives way the first time resumes before the
+                // worker looks at the queues at all.
+                assert!(crate::fiber::park() && crate::fiber::park());
+                let peer_ran_it = job_ran
+                    .recv_timeout(Duration::from_secs(10))
+                    .is_ok_and(|thread| thread != thread::current().id());
+                let _ = self.0.send(peer_ran_it);
+            }
+        }
+
+        let _rt = crate::runtime_test_guard();
+        let _scheduler = RealSchedulerForTest::install_with_workers(2);
+        let (answer, answered) = std::sync::mpsc::channel();
+        enqueue_work(std::sync::Arc::new(Turn(answer)));
+        assert_eq!(
+            answered.recv_timeout(Duration::from_secs(30)),
+            Ok(true),
+            "the sleeping peer runs the queued job"
+        );
+    }
+
+    /// A worker with a started turn wakes a sleeping peer for queued work
+    /// instead of starting that work beside the turn.
+    #[test]
+    fn queued_work_goes_to_a_sleeping_peer_of_a_worker_with_a_turn() {
+        let _sched_lock = SchedTestLock::acquire();
+        let (sched, local0, _local1) = two_worker_scheduler();
+        let notifications = || sched.parkers[1].work_notifications.load(Ordering::Relaxed);
+        let mut actor = stub_actor();
+        let actor: *mut HewActor = (&raw mut actor).cast();
+        local0.push(actor.cast());
+        assert!(
+            !peer_takes_queued_work(&sched, 0),
+            "no peer sleeps, so the worker takes the work itself"
+        );
+
+        publish_parked(&sched, 1);
+        assert!(peer_takes_queued_work(&sched, 0));
+        assert_eq!(notifications(), 1);
+        assert!(peer_takes_queued_work(&sched, 0));
+        assert_eq!(notifications(), 1, "the woken peer is still on its way");
+
+        sched.workers[0].lifo.store(actor, Ordering::Relaxed);
+        assert!(
+            !peer_takes_queued_work(&sched, 0),
+            "the worker's own slot is its own to run"
+        );
+        sched.workers[0]
+            .lifo
+            .store(ptr::null_mut(), Ordering::Relaxed);
+        assert!(local0.pop().is_some());
     }
 
     /// End to end on real workers: an actor wakes a peer and then blocks

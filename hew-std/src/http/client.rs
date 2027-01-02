@@ -438,14 +438,7 @@ fn redirect_policy() -> reqwest::redirect::Policy {
 fn http_client() -> Result<Client, String> {
     static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     HTTP_CLIENT
-        .get_or_init(|| {
-            build_client(|builder| {
-                builder.connector_layer(tower::util::MapRequestLayer::new(|target| {
-                    let _ = OPENED.try_with(|opened| opened.set(true));
-                    target
-                }))
-            })
-        })
+        .get_or_init(|| build_client(|builder| builder))
         .clone()
 }
 
@@ -469,15 +462,11 @@ fn build_client(
 }
 
 #[cfg(not(target_family = "wasm"))]
-tokio::task_local! {
-    /// Whether the request that this task sends opened a connection.
-    static OPENED: std::cell::Cell<bool>;
-}
-
-#[cfg(not(target_family = "wasm"))]
 /// Send a request. A server may close a kept connection just as the request
 /// goes out on it. A GET or HEAD asks for no change, so it goes out once more,
 /// on a connection of its own; any other request may have taken effect.
+/// The client can't say which connection carried the request: it may begin to
+/// open one and then take a kept one that becomes free first.
 async fn send(
     client: &Client,
     request: reqwest::Request,
@@ -489,14 +478,8 @@ async fn send(
     } else {
         None
     };
-    let (answer, opened) = OPENED
-        .scope(std::cell::Cell::new(false), async {
-            let answer = client.execute(request).await;
-            (answer, OPENED.with(std::cell::Cell::get))
-        })
-        .await;
-    match (answer, again) {
-        (Err(error), Some(mut again)) if !opened && closed_unanswered(&error) => {
+    match (client.execute(request).await, again) {
+        (Err(error), Some(mut again)) if closed_unanswered(&error) => {
             if let Some(timeout) = again.timeout_mut() {
                 *timeout = timeout.saturating_sub(started.elapsed());
             }

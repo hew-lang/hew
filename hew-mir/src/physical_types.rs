@@ -503,6 +503,12 @@ pub struct PhysicalManagedType {
     pub slot_bytes: u64,
     pub shape: hew_sir::ManagedStorageShape,
     pub has_managed_children: bool,
+    /// True only when the complete recursive type graph contains strictly
+    /// allowlisted pure-data shapes (no `Rc`/`Weak`, callable, trait object,
+    /// resource, stream/sink, generator, task, actor call, actor handle, or
+    /// opaque handle), so moving a value between two unbudgeted turns needs no
+    /// freeze or rebind walk.
+    pub transfer_inert_unbudgeted: bool,
     pub recipe: PhysicalValueRecipe,
 }
 

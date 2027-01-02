@@ -2546,9 +2546,84 @@ fn only_waiting_submissions_register_a_parking_edge() {
                     .is_some()
             })
         };
-        assert!(used("hew_actor_submit_take"));
+        assert!(used("hew_actor_submit_direct"), "{policy}");
+        assert_eq!(used("hew_actor_submit_take"), waits, "{policy}");
         assert_eq!(used("hew_actor_wait_edge_new_for_call"), waits, "{policy}");
         assert_eq!(used("hew_actor_call_poll"), waits, "{policy}");
+    }
+}
+
+#[test]
+fn compile_time_split_selects_direct_or_waiting_one_way_send() {
+    use inkwell::values::BasicValue;
+
+    let triple = native_emission_triple();
+    let machine =
+        crate::llvm::target_machine_for_triple_with_opt_level(&triple, OptLevel::O0).unwrap();
+    let cases = [
+        // Unbounded local non-wire provider-free -> direct-only (no wait path)
+        (
+            "actor Sink { mailbox unbounded; receive fn put(n: i64) {} }
+             fn main() { let s = spawn Sink; let _ = mailbox(s).put(1); }",
+            true,
+            "unbounded local scalar",
+        ),
+        // Drop-new local non-wire with String -> direct-only
+        (
+            "actor Sink { mailbox { capacity: 1; overflow: drop_new; } receive fn put(s: string) {} }
+             fn main() { let a = spawn Sink; let _ = mailbox(a).put(\"hi\"); }",
+            true,
+            "drop_new local string",
+        ),
+        // Bounded blocking mailbox with on_full: .Reject -> direct-only
+        (
+            "actor Sink { mailbox { capacity: 1; overflow: block; } receive fn put(n: i64) {} }
+             fn main() { let a = spawn Sink; let _ = mailbox(a, on_full: .Reject).put(1); }",
+            true,
+            "blocking mailbox with reject policy",
+        ),
+        // Default bounded blocking mailbox with declared policy -> keeps cold waiting fallback
+        (
+            "actor Sink { receive fn put(n: i64) {} }
+             fn main() { let a = spawn Sink; let _ = mailbox(a).put(1); }",
+            false,
+            "default blocking mailbox with declared policy",
+        ),
+        // Unbounded local mailbox with provider-bearing payload (callable) -> keeps cold waiting fallback
+        (
+            "fn inc(x: i64) -> i64 { x + 1 }
+             actor Sink { mailbox unbounded; receive fn put(f: fn[send](i64) -> i64) {} }
+             fn main() {
+                 let a = spawn Sink;
+                 let _ = mailbox(a).put(inc);
+             }",
+            false,
+            "provider-bearing payload keeps waiting path",
+        ),
+    ];
+    for (source, direct_only, label) in cases {
+        let semantic = lower_source(source);
+        let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+        let target = physical_target_for_inventory(&triple, &inventory).unwrap();
+        let physical = hew_mir::lower_physical_module(&semantic, target).unwrap();
+        let ctx = Context::create();
+        let llvm = build_module(&ctx, physical.module(), "direct_split", &machine).unwrap();
+        llvm.verify().unwrap();
+        let used = |name| {
+            llvm.get_function(name).is_some_and(|f| {
+                f.as_global_value()
+                    .as_pointer_value()
+                    .get_first_use()
+                    .is_some()
+            })
+        };
+        assert!(used("hew_actor_submit_direct"), "{label}");
+        assert_eq!(used("hew_actor_submit_take"), !direct_only, "{label}");
+        assert_eq!(
+            used("hew_actor_wait_edge_new_for_call"),
+            !direct_only,
+            "{label}"
+        );
     }
 }
 

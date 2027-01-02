@@ -110,6 +110,27 @@ pub unsafe extern "C" fn hew_cancel_unobserve(observer: *mut HewCancelObserver) 
     crate::recycle::release_arc(&OBSERVERS, observer);
 }
 
+/// Whether `observer` has no concurrent cancellation-sweep clones and its
+/// cancellation token has not fired.
+///
+/// # Safety
+/// `observer` must be null or a live observer returned by [`hew_cancel_observe`].
+#[inline]
+pub(crate) unsafe fn cancel_observer_is_exclusive(observer: *const HewCancelObserver) -> bool {
+    if observer.is_null() {
+        return true;
+    }
+    // SAFETY: `observer` came from `Arc::into_raw` and remains live until
+    // `hew_cancel_unobserve`; `ManuallyDrop` reads `strong_count` without
+    // modifying it.
+    let borrowed = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(observer) });
+    if Arc::strong_count(&borrowed) != 1 {
+        return false;
+    }
+    // SAFETY: `observer` retains its token until drop.
+    unsafe { borrowed.token.as_ref() }.is_none_or(|token| token.reached_reason() == 0)
+}
+
 thread_local! {
     /// Retired observer blocks, reused by the next subscription on this thread.
     static OBSERVERS: crate::recycle::ArcCache<HewCancelObserver> =

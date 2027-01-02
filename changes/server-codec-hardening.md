@@ -1,9 +1,0 @@
-### Security
-
-- Reject non-loopback `Host` headers and cross-origin `Origin` headers on the profiler HTTP server (`HEW_PPROF`) with `403 Forbidden`, and enforce a concurrent connection cap (`64`) and 5-second header read timeout.
-- Refuse symlinks (`symlink_metadata`) and create profiler discovery directories atomically with `0o700` permissions in both `hew-runtime` and `hew-observe`.
-- Validate `hew.generate` workspace root containment and reject flag-shaped CLI arguments in `hew-lsp` `execute_command`.
-
-### Fixed
-
-- Return null fail-closed from `hew_ser_finish_raw` when payload buffer allocation fails.

@@ -5,8 +5,11 @@
 //!
 //! Requests and body decoding return checked errors with operation detail.
 //!
-//! Response accessors: `status()`, `body()`, `header(name)`, `content_type()`,
-//! `headers()` (all headers as `Vec<(string, string)>`), and `close()`.
+//! A request body is text or `bytes`.
+//!
+//! Response accessors: `status()`, `body()` for text, `body_bytes()` for any
+//! content, `header(name)`, `content_type()`, `headers()` (all headers as
+//! `Vec<(string, string)>`), and `close()`.
 //!
 //! # Examples
 //!
@@ -29,7 +32,10 @@
 //! }
 //! ```
 
+import std.fs;
+
 import std.net.mime;
+import std.net.tls;
 
 /// An opaque HTTP response handle.
 ///
@@ -124,7 +130,8 @@ impl Response {
         }
     }
 
-    /// Return a copy of the response body as a string.
+    /// Return a copy of the response body as text. A body that is not UTF-8
+    /// returns `InvalidUtf8`, and `body_bytes()` still reads it.
     pub fn body(self) -> string fails HttpError {
         let body = unsafe {
             hew_http_response_body(self)
@@ -141,6 +148,34 @@ impl Response {
             };
             let message = if !detail.is_empty() { detail } else { "failed to read response body" };
             return error http_error_from_parts(kind, limit, message);
+        }
+        body
+    }
+
+    /// Return a copy of the response body as it arrived.
+    ///
+    /// # Examples
+    ///
+    /// ```hew,no_run
+    /// import std.fs;
+    /// import std.net.http.client;
+    ///
+    /// fn main() {
+    ///     let image = client.get("https://example.com/logo.png").expect("request succeeds");
+    ///     fs.write("logo.png", image.body_bytes().expect("read the image")).expect("save the image");
+    /// }
+    /// ```
+    pub fn body_bytes(self) -> bytes fails HttpError {
+        let body = unsafe {
+            hew_http_response_body_bytes(self)
+        };
+        let kind = unsafe {
+            hew_http_last_error_kind()
+        };
+        if kind != HTTP_ERR_NONE {
+            return error http_error_from_parts(kind, 0, unsafe {
+                hew_http_last_error()
+            });
         }
         body
     }
@@ -225,6 +260,12 @@ impl Response {
 ///
 /// Once admitted, a request waits for its response across shutdown.
 ///
+/// With `key_exchange: .PostQuantum` the request fails unless the URL is
+/// `https://` and the server has a post-quantum key exchange; redirects must
+/// meet the same rule. A WebAssembly host makes its own connections, so there
+/// it is always `InvalidRequest`.
+///
+/// The `body` is text or `bytes`; GET, HEAD and DELETE send none.
 /// Each header entry is a `(name, value)` pair, e.g. `("Accept", "application/json")`.
 ///
 /// # Examples
@@ -238,9 +279,13 @@ impl Response {
 /// }
 /// ```
 #[io_timeout]
-pub fn request(method: string, url: string, body: string = "", headers: Vec<(string, string)> = []) -> Response fails HttpError {
+pub fn request(method: string, url: string, body: dyn fs.Contents = "", headers: Vec<(string, string)> = [], key_exchange: tls.KeyExchange = .Any) -> Response fails HttpError {
+    let post_quantum: i32 = match key_exchange {
+        .Any => 0,
+        .PostQuantum => 1,
+    };
     let response = unsafe {
-        hew_http_request_hew(method, url, body, headers)
+        hew_http_request_hew(method, url, body.contents(), headers, post_quantum)
     };
     if response.status() < 0 {
         let kind = unsafe {
@@ -281,11 +326,12 @@ pub fn request(method: string, url: string, body: string = "", headers: Vec<(str
 /// }
 /// ```
 #[io_timeout]
-pub fn get(url: string) -> Response fails HttpError {
-    request("GET", url)?
+pub fn get(url: string, key_exchange: tls.KeyExchange = .Any) -> Response fails HttpError {
+    request("GET", url, key_exchange: key_exchange)?
 }
 
-/// Perform an HTTP POST request and return a `Response` handle.
+/// Perform an HTTP POST request with a text or `bytes` body and return a
+/// `Response` handle.
 ///
 /// # Examples
 ///
@@ -298,19 +344,20 @@ pub fn get(url: string) -> Response fails HttpError {
 /// }
 /// ```
 #[io_timeout]
-pub fn post(url: string, body: string, content_type: mime.ContentType) -> Response fails HttpError {
-    request("POST", url, body, [("Content-Type", f"{content_type}")])?
+pub fn post(url: string, body: dyn fs.Contents, content_type: mime.ContentType, key_exchange: tls.KeyExchange = .Any) -> Response fails HttpError {
+    request("POST", url, body, [("Content-Type", f"{content_type}")], key_exchange)?
 }
 
 // ── FFI bindings (implementation detail) ──────────────────────────────
 extern "C" {
-    fn hew_http_request_hew(method: string, url: string, body: string, headers: Vec<(string, string)>) -> Response;
+    fn hew_http_request_hew(method: string, url: string, body: bytes, headers: Vec<(string, string)>, key_exchange: i32) -> Response;
     fn hew_http_last_error() -> string;
     fn hew_http_last_error_kind() -> i32;
     fn hew_http_last_error_limit() -> i64;
     fn hew_http_response_free(consume resp: Response);
     fn hew_http_response_status(resp: Response) -> i32;
     fn hew_http_response_body(resp: Response) -> string;
+    fn hew_http_response_body_bytes(resp: Response) -> bytes;
     fn hew_http_response_header(resp: Response, name: string) -> string;
     fn hew_http_response_has_header(resp: Response, name: string) -> bool;
     fn hew_http_response_headers(resp: Response) -> Vec<(string, string)>;

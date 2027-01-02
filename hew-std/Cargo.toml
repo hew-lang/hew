@@ -82,7 +82,10 @@ hyper = { version = "1", default-features = false, features = [
   "http1",
   "server",
 ] }
-hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+hyper-util = { version = "0.1", default-features = false, features = [
+  "client-legacy",
+  "tokio",
+] }
 parking_lot = "0.12"
 quinn = { version = "0.11", default-features = false, features = [
   "bloom",
@@ -95,6 +98,7 @@ rcgen = { version = "0.14.8", default-features = false, features = [
   "aws_lc_rs",
 ] }
 rustls = { workspace = true, features = ["tls12"] }
+rustls-platform-verifier = "0.7"
 tokio = { version = "1", default-features = false, features = [
   "rt",
   "rt-multi-thread",

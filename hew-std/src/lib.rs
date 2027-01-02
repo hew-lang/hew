@@ -71,6 +71,8 @@ pub mod http;
 
 #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
 mod bind_addr;
+#[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
+mod managed_bytes;
 #[cfg(not(target_family = "wasm"))]
 mod network_runtime;
 // Shared #[cfg(test)] scaffolding for the tls/smtp/quic actor-scoped

@@ -10,11 +10,12 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use hew_cabi::sink::{into_nonblocking_sink_ptr, set_last_error, HewSink};
-use hew_cabi::string::{string_as_bytes, string_as_str, string_from_utf8, HewString};
+use hew_cabi::string::{string_as_str, HewString};
 use hew_runtime::async_io::library::{
     self, start_operation, take_library_result, LibraryOperation, OperationKind,
 };
 use hew_runtime::async_io::HewAsyncIo;
+use hew_runtime::bytes::BytesTriple;
 use hew_runtime::io_deadline;
 use hew_runtime::wake::HewWaker;
 use serde_json::{json, Value};
@@ -26,6 +27,7 @@ use super::host;
 use super::runtime::record_failure;
 pub use super::server_entries::*;
 use crate::bind_addr::normalize_bind_addr;
+use crate::managed_bytes::bytes_view;
 
 const MAX_BODY_SIZE: usize = 10 * 1024 * 1024;
 const MAX_CONNECTIONS: i64 = 1024;
@@ -331,24 +333,16 @@ pub unsafe extern "C" fn hew_async_http_request_body(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn hew_async_http_take_body(
-    operation: *const HewAsyncIo,
-    out: *mut *mut HewString,
-) -> i32 {
+/// Take a finished read's body, or `Err` with this actor's HTTP error set.
+/// `None` when the read was cancelled.
+pub(super) unsafe fn take_body(operation: *const HewAsyncIo) -> Option<Result<Vec<u8>, ()>> {
     clear_http_last_error();
-    // SAFETY: the caller owns the matching operation and its output storage.
+    // SAFETY: the caller owns the matching operation.
     unsafe {
-        *out = std::ptr::null_mut();
-        if let Some(read) = take_library_result::<Result<Vec<u8>, String>>(operation) {
-            match read.map(|body| string_from_utf8(&body)) {
-                Ok(Ok(text)) => *out = text,
-                Ok(Err(_)) => set_http_last_error("http.request.body: body is not valid UTF-8"),
-                Err(detail) => set_http_last_error(detail),
-            }
-            return 1;
-        }
-        i32::from(record_failure(operation, "http.request.body").is_some())
+        let Some(read) = take_library_result::<Result<Vec<u8>, String>>(operation) else {
+            return record_failure(operation, "http.request.body").map(|_| Err(()));
+        };
+        Some(read.map_err(set_http_last_error))
     }
 }
 
@@ -377,7 +371,7 @@ pub unsafe extern "C" fn hew_async_http_respond(
     req: *mut HewHttpRequest,
     status: i32,
     content_type: *const HewString,
-    body: *const HewString,
+    body: *const BytesTriple,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
     // SAFETY: the descriptor and all inputs remain live through admission.
@@ -386,7 +380,7 @@ pub unsafe extern "C" fn hew_async_http_respond(
             let sent = response_head(status, content_type).and_then(|content_type| {
                 let inner = answer(req, "http.respond")?;
                 // As natively, a client that left is no failure of the program.
-                respond(inner.id, status, content_type, string_as_bytes(body));
+                respond(inner.id, status, content_type, bytes_view(body));
                 Ok(())
             });
             operation.complete(sent);

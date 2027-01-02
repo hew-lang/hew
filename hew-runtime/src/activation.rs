@@ -1452,10 +1452,12 @@ pub(crate) unsafe fn settle_pending_resume(actor: *mut HewActor) {
         // reads the latch, so one of the two requeues the actor. The resume
         // that follows takes the cancellation, so this does not spin.
         std::sync::atomic::fence(Ordering::SeqCst);
-        if (crate::coro_exec::take_pending_wake(a)
+        if crate::coro_exec::take_pending_wake(a)
             // SAFETY: the activation keeps the mailbox live.
-            || unsafe { mailbox::mailbox_turn_cancel_pending(mailbox) })
-            && a.actor_state
+            || unsafe { mailbox::mailbox_turn_cancel_pending(mailbox) }
+        {
+            // Another wake may have queued the actor already.
+            if a.actor_state
                 .compare_exchange(
                     HewActorState::Suspended as i32,
                     HewActorState::Runnable as i32,
@@ -1463,8 +1465,9 @@ pub(crate) unsafe fn settle_pending_resume(actor: *mut HewActor) {
                     Ordering::Acquire,
                 )
                 .is_ok()
-        {
-            sched_requeue_self(actor);
+            {
+                sched_requeue_self(actor);
+            }
             return;
         }
         // Latch re-check AFTER publishing `Suspended`, mirroring the FG3 drain
@@ -1475,7 +1478,6 @@ pub(crate) unsafe fn settle_pending_resume(actor: *mut HewActor) {
         // this load) by waking the actor so this path runs again.
         // SAFETY: the mailbox pointer is valid for the actor's lifetime.
         if unsafe { mailbox::mailbox_stop_requested(mailbox) }
-            && !in_cleanup
         // SAFETY: the caller owns this activation and its parked child state.
         && !unsafe { crate::actor_native::cancel_checked_turn(a) }
             && a.actor_state

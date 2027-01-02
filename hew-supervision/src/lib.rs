@@ -679,6 +679,26 @@ impl Forest {
         })
     }
 
+    /// Whether nothing below `node` restarts any more.
+    fn is_closing(&self, node: NodeId) -> bool {
+        self.is_ending(node) || self.is_abandoned(node)
+    }
+
+    /// Whether `node` is part of a replacement whose role is spent. It ends once
+    /// it is constructed.
+    fn is_abandoned(&self, node: NodeId) -> bool {
+        self.path_above(node).any(|(parent, role)| {
+            self.role(parent, role)
+                .is_some_and(|slot| slot.state == State::Gone)
+        })
+    }
+
+    /// The role that `node` was made for, and that of each supervisor above it.
+    fn path_above(&self, node: NodeId) -> impl Iterator<Item = (NodeId, RoleIx)> + '_ {
+        let parent = self.nodes.get(&node).and_then(|state| state.parent);
+        parent.into_iter().flat_map(|role| self.path(role))
+    }
+
     /// Whether no role waits for `node`, which is under construction.
     fn is_orphaned(&self, node: NodeId) -> bool {
         let parent = self.nodes.get(&node).and_then(|state| state.parent);
@@ -867,7 +887,7 @@ impl Forest {
             self.forget(child);
         }
         let fault = fault.filter(|fault| self.faults.contains(*fault));
-        let ending = self.is_ending(node);
+        let ending = self.is_closing(node);
         let Some(state) = self.role(node, role) else {
             if let Some(fault) = fault {
                 self.settle(fault, Outcome::Unrecovered);
@@ -994,7 +1014,7 @@ impl Forest {
             self.settle(fault, Outcome::Accepted);
             return;
         }
-        if !self.is_ending(node) {
+        if !self.is_closing(node) {
             if self.faults[&fault].late {
                 // The replacement of its supervisor would still answer it.
                 self.leave_late(node, role, Some((fault, answer)));
@@ -1055,6 +1075,7 @@ impl Forest {
             self.drop_requests(node, at);
             self.commands.push(Command::Spent { node, role: at });
             self.leave_restarts(node, at);
+            self.leave_replacement(node, at);
         }
     }
 
@@ -1107,19 +1128,11 @@ impl Forest {
             failed,
         });
         self.pass_requests_on(node);
-        let below: Vec<_> = self
-            .recoveries
-            .walk()
-            .filter(|(_, recovery)| self.is_below(recovery.node, node))
-            .map(|(id, _)| id)
-            .collect();
-        for recovery in below {
-            self.abandon(recovery);
-        }
+        self.abandon_below(node);
         self.end_late(node);
     }
 
-    /// `node` ends, so nothing in or below it can answer a late crash any more.
+    /// Nothing in or below `node` can answer a late crash any more.
     fn end_late(&mut self, node: NodeId) {
         let ending: Vec<_> = self
             .nodes

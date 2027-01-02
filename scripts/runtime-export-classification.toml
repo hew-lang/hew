@@ -136,6 +136,7 @@ non-declarable-stdlib = [
   "hew_async_http_send",
   "hew_async_http_server_recv",
   "hew_async_http_take_body",
+  "hew_async_http_take_body_bytes",
   "hew_async_http_take_request",
   "hew_async_http_take_respond",
   "hew_async_http_take_response",
@@ -649,6 +650,7 @@ stable-stdlib = [
   "hew_http_request_path",
   "hew_http_respond_stream",
   "hew_http_response_body",
+  "hew_http_response_body_bytes",
   "hew_http_response_free",
   "hew_http_response_has_header",
   "hew_http_response_header",
@@ -862,8 +864,7 @@ non-declarable = [
   "hew_actor_stream_poll_release",
   "hew_actor_stream_request",
   "hew_actor_stream_result",
-  "hew_actor_submit_init_in_place",
-  "hew_actor_submit_init_inline",
+  "hew_actor_submit_direct",
   "hew_actor_submit_native",
   "hew_actor_submit_native_inline",
   "hew_actor_submit_native_terminal",
@@ -1017,6 +1018,7 @@ non-declarable = [
   "hew_coro_state_finish",
   "hew_coro_state_free",
   "hew_coro_state_give_way",
+  "hew_coro_state_go_on",
   "hew_coro_state_init_construction",
   "hew_coro_state_is_cancelled",
   "hew_coro_state_leave_token",
@@ -3914,6 +3916,15 @@ discharge-depth = "shallow"
 result-retention = "transferred"
 
 [[ownership.contracts]]
+symbol = "hew_http_request_body_bytes"
+result = "fresh"
+params = ["borrow"]
+resource-param-types = ["std.net.http.server.Request"]
+release-symbol = "hew_bytes_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
+
+[[ownership.contracts]]
 symbol = "hew_http_request_free"
 result = "none"
 params = ["consume"]
@@ -4066,7 +4077,7 @@ result-retention = "transferred"
 [[ownership.contracts]]
 symbol = "hew_http_request_hew"
 result = "fresh"
-params = ["borrow", "borrow", "borrow", "borrow"]
+params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
 resource-result-type = "std.net.http.client.Response"
 release-symbol = "hew_http_response_free"
 discharge-depth = "deep"
@@ -4079,6 +4090,15 @@ result = "fresh"
 params = ["borrow"]
 resource-param-types = ["std.net.http.client.Response"]
 release-symbol = "hew_string_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
+
+[[ownership.contracts]]
+symbol = "hew_http_response_body_bytes"
+result = "fresh"
+params = ["borrow"]
+resource-param-types = ["std.net.http.client.Response"]
+release-symbol = "hew_bytes_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 

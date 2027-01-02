@@ -18,6 +18,10 @@ pub const DETERMINISTIC_ENV: &str = "HEW_DETERMINISTIC";
 /// deadline longer than this never expires only because work was slow to start.
 pub const HOST_LAG_MS: u64 = 100;
 
+/// The same for a program that may expect nothing of how soon its work runs:
+/// any wait of up to this long may end between two of its steps.
+pub const STARVED_LAG_MS: u64 = 3000;
+
 /// What the exploring clock may do while the program's work is ready.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Clock {
@@ -25,6 +29,8 @@ pub enum Clock {
     Exact,
     /// Time may run ahead, as on a host that is slow to run ready threads.
     Lagging,
+    /// Time may run far ahead, as on a host with hardly any processor time.
+    Starved,
 }
 
 impl Clock {
@@ -34,6 +40,7 @@ impl Clock {
         match self {
             Self::Exact => "exact",
             Self::Lagging => "lagging",
+            Self::Starved => "starved",
         }
     }
 }
@@ -44,6 +51,7 @@ pub fn seeded(seed: u64, clock: Clock) -> String {
     match clock {
         Clock::Exact => format!("schedule=random,seed={seed:#x}"),
         Clock::Lagging => format!("schedule=random,seed={seed:#x},lag={HOST_LAG_MS}"),
+        Clock::Starved => format!("schedule=random,seed={seed:#x},lag={STARVED_LAG_MS}"),
     }
 }
 

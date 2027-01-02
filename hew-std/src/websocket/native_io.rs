@@ -1,5 +1,6 @@
 //! WebSocket operations use the shared cancellable native I/O lifecycle.
 
+use crate::managed_bytes::bytes_view;
 use hew_runtime::async_io::library::{
     submit_blocking_job, submit_connect_job, submit_listener_job, submit_socket_job,
     take_library_result, OperationKind, SocketCancellation, CANCELLED_ERRNO,
@@ -9,7 +10,7 @@ use hew_runtime::wake::HewWaker;
 
 use super::{
     accept_connection, clear_ws_last_error, connect_client, lock_or_recover, lock_receive, receive,
-    send_shared, set_ws_last_error, tls, websocket_config_from_env, ws_errno_of, ActiveCallGuard,
+    send_shared, set_ws_last_error, websocket_config_from_env, ws_errno_of, ActiveCallGuard,
     BytesTriple, ConnectError, ConnectOptions, HewString, HewWsAcceptResult, HewWsConn,
     HewWsConnInner, HewWsServer, Received, SendCompletion, RECV_BINARY, RECV_CLOSED, RECV_FAILED,
     RECV_TEXT, RECV_TIMED_OUT, WS_INVALID_ARGUMENT, WS_TIMED_OUT,
@@ -45,13 +46,13 @@ pub unsafe extern "C" fn hew_async_ws_connect(
         (
             string_as_str(url).to_owned(),
             string_as_str(protocols).to_owned(),
-            tls::bytes_view(pem).to_vec(),
+            bytes_view(pem).to_vec(),
         )
     };
     // SAFETY: the caller lends the descriptor; the job owns its inputs.
     unsafe {
         submit_connect_job(waker, move |cancellation| {
-            let options = ConnectOptions::new(&protocols, trust, &pem, handshake_ms, io_ms);
+            let options = ConnectOptions::new(&protocols, trust, &pem, handshake_ms, io_ms)?;
             connect(&url, &options, Some(cancellation))
         })
     }
@@ -257,7 +258,7 @@ pub unsafe extern "C" fn hew_async_ws_send_binary(
     let (inner, data) = unsafe {
         (
             connection.as_ref().map(|conn| Arc::clone(&conn.inner)),
-            tls::bytes_view(data).to_vec(),
+            bytes_view(data).to_vec(),
         )
     };
     // SAFETY: the descriptor is borrowed for submit; the closure owns its inputs.

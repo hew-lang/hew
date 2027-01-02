@@ -168,6 +168,14 @@ impl WaitSlot {
         reg_seq
     }
 
+    /// Publish a new registration and arm it immediately on the owning thread.
+    #[inline]
+    pub(crate) fn install_prepared(&self, wait: &Wait<'_>) -> u64 {
+        let reg_seq = self.install(wait);
+        self.arm_now();
+        reg_seq
+    }
+
     /// Withdraw the registration's armed or pending state; true when it was
     /// pending. The RMW synchronizes with `prepare`'s, so a predicate release
     /// store sequenced before the disarm happens-before the predicate check
@@ -183,6 +191,11 @@ impl WaitSlot {
         if self.seq.load(Ordering::Acquire) != reg_seq {
             return;
         }
+        self.arm_now();
+    }
+
+    #[inline]
+    fn arm_now(&self) {
         let _ = self
             .state
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |word| {

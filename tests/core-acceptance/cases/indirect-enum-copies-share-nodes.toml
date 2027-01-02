@@ -1,0 +1,11 @@
+[[case]]
+id = "indirect-enum-copies-share-nodes"
+intent = "Copies of a recursive enum share its nodes: a value that refers to itself twice per level stays small, taking one copy apart leaves the others as they were, and a bounded actor can keep a hundred copies."
+source = "cases/indirect-enum-copies-share-nodes.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "leaf 200\n2\nleaf 200\nleaf 200\nleaf 6, a longer name\n27 475\n100\n100\n88200\n88200\n27\n"
+exit = 0

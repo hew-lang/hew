@@ -669,6 +669,10 @@ pub struct PhysicalVariantGlue {
     pub ty: ResolvedTy,
     pub own: OwnKind,
     pub is_indirect: bool,
+    /// Whether copies of a value share its heap node, as they share the
+    /// storage of strings and collections. Only an indirect enum whose copy
+    /// runs no authored code and counts nothing a program can read does.
+    pub shares_node: bool,
     pub variants: Vec<PhysicalVariantCase>,
     /// The closed runtime roles SIR froze for this exact shape.
     pub runtime_tags: Vec<(hew_sir::RuntimeVariantRole, u32)>,

@@ -85,6 +85,10 @@ const _: () = assert!(
     "Option<HewValueDropThunk> must be niche-optimized to the same size as HewValueDropThunk",
 );
 
+/// How far before an indirect enum node its owner count sits, where the enum
+/// shares its nodes. The count is one `usize`.
+pub const VARIANT_NODE_OWNERS: usize = 8;
+
 /// Shared layout and ownership protocol for a concrete Hew value type.
 ///
 /// The callbacks implement the concrete value's semantic copy and cleanup.

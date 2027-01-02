@@ -533,12 +533,6 @@ the registry's proof for each package, and the ones in your cache from an earlie
 version have none. Before you build offline or with a cache that you carry
 between machines, run `hew pkg install` online in each project.
 
-**Circular package dependencies are always refused.** `hew pkg install` already
-refused packages that depend on each other in a circle, but missed some circles
-that go through an optional dependency. Those now fail too, with `circular
-dependency detected` and the packages on the circle. Turn off the feature that
-adds the optional dependency, or move what both packages share into a third one.
-
 - **Patterns move their parts at the last use.** With
   `let entry = Entry { rc: Rc.new(1) };` and `entry` never read again,
   `let Entry { rc } = entry;` leaves `rc.strong_count()` at 1; it was 2. An
@@ -1044,6 +1038,16 @@ post-quantum key exchange.
   that has no body, then with one `chunk`, or `end`, for each `read` the program
   sends; a `cancel` may also name a body that is still arriving. Update
   `@hew-lang/wasm-host` with the runtime.
+
+## Hew 0.15.1
+
+### Behaviour changes
+
+**Circular package dependencies are always refused.** `hew pkg install` already
+refused packages that depend on each other in a circle, but missed some circles
+that go through an optional dependency. Those now fail too, with `circular
+dependency detected` and the packages on the circle. Turn off the feature that
+adds the optional dependency, or move what both packages share into a third one.
 
 ## Hew 0.15.0
 

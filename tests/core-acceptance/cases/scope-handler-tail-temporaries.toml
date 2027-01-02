@@ -1,0 +1,21 @@
+[[case]]
+id = "scope-handler-tail-temporaries"
+intent = "Values that the last expression of a handle block makes end before the code after the block goes on."
+source = "cases/scope-handler-tail-temporaries.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = """
+first has 40
+1
+close handler
+after
+7
+close body
+4
+close failure
+11
+"""
+exit = 0

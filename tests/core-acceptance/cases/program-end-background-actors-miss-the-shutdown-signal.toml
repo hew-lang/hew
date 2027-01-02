@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-background-actors-miss-the-shutdown-signal"
+intent = "When a program ends by itself, a #[background] actor that reads a termination signal subscription is terminated there; it neither runs on nor changes the exit status, and every stop hook runs."
+source = "cases/program-end-background-actors-miss-the-shutdown-signal.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver"]
+
+[case.expected]
+stdout = "work done\nwork stopped\n"
+exit = 0
+reports = ""

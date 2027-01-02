@@ -33,7 +33,22 @@ impl Owner {
     }
 }
 
-type Notification = Box<dyn Fn() + Send + Sync>;
+/// A wait for Close.
+struct Wait {
+    owner: Owner,
+    /// Whether ordinary code waits: not an open handle, and not code of a
+    /// `#[background]` actor.
+    ordinary: bool,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+/// Whether the running code belongs to a `#[background]` actor: a turn of it or
+/// a task that one forked.
+fn in_background() -> bool {
+    crate::actor_names::has_background()
+        && crate::lifetime::live_actors::pin_incarnation(crate::fault::owning_actor())
+            .is_some_and(|pin| pin.actor().is_background())
+}
 
 pub(crate) struct Observers {
     closed: bool,
@@ -41,7 +56,7 @@ pub(crate) struct Observers {
     pub(crate) joins: BTreeMap<u64, join::Join>,
     pub(crate) calls: BTreeMap<u64, std::sync::Arc<join::Pending>>,
     pub(crate) holds: BTreeMap<u64, (ActorIncarnation, Owner, bool)>,
-    waits: BTreeMap<u64, (Owner, Notification)>,
+    waits: BTreeMap<u64, Wait>,
 }
 
 pub(crate) fn observers() -> MutexGuard<'static, Observers> {
@@ -84,9 +99,8 @@ impl Observers {
         let mut passive: BTreeSet<_> = self
             .waits
             .values()
-            .filter_map(|(owner, _)| {
-                matches!(owner, Owner::Actor(_) | Owner::Task(_)).then_some(*owner)
-            })
+            .map(|wait| wait.owner)
+            .filter(|owner| matches!(owner, Owner::Actor(_) | Owner::Task(_)))
             .collect();
         if !passive.is_empty() {
             loop {
@@ -110,8 +124,9 @@ impl Observers {
         passive
     }
 
+    /// Whether ordinary code waits for Close and runs on after it.
     pub(super) fn has_waiters(&self) -> bool {
-        !self.waits.is_empty()
+        self.waits.values().any(|wait| wait.ordinary)
     }
 }
 
@@ -129,6 +144,7 @@ impl CloseObserver {
     }
 
     pub(super) fn register(owner: Owner, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let ordinary = owner != Owner::Library && !in_background();
         let mut observers = observers();
         if observers.closed {
             drop(observers);
@@ -137,7 +153,12 @@ impl CloseObserver {
         }
         let id = observers.next;
         observers.next += 1;
-        observers.waits.insert(id, (owner, Box::new(wake)));
+        let wait = Wait {
+            owner,
+            ordinary,
+            wake: Box::new(wake),
+        };
+        observers.waits.insert(id, wait);
         Self(Some(id))
     }
 }
@@ -158,8 +179,8 @@ pub(super) fn close_observers() {
         observers.closed = true;
         std::mem::take(&mut observers.waits)
     };
-    for (_, wake) in notifications.into_values() {
-        wake();
+    for wait in notifications.into_values() {
+        (wait.wake)();
     }
 }
 
@@ -194,7 +215,7 @@ pub(crate) fn awaits_external_request() -> bool {
     observers()
         .waits
         .values()
-        .any(|(owner, _)| *owner != Owner::Library)
+        .any(|wait| wait.owner != Owner::Library)
 }
 
 /// A parked invocation whose only readiness sources are its retained tasks.

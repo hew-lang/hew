@@ -1,0 +1,39 @@
+// Nothing requests the end of this program. Its `#[background]` actors read a
+// termination signal subscription and are terminated there, so neither sees the
+// shutdown nor sets the exit status.
+import std.os;
+
+#[background]
+actor SignalWatch {
+    receive fn run() {
+        let _ = os.shutdown_signal().recv();
+        println("signal watch ran on");
+        exit(130);
+    }
+}
+
+supervisor Watches {
+    child signal: SignalWatch;
+}
+
+actor Work {
+    receive fn go() {
+        sleep(20ms);
+        println("work done");
+    }
+
+    #[on(stop)]
+    fn bye() {
+        println("work stopped");
+    }
+}
+
+fn main() {
+    let signal = spawn SignalWatch;
+    let watches = spawn Watches;
+    let work = spawn Work;
+    let _ = mailbox(signal).run();
+    let _ = mailbox(watches.signal).run();
+    let _ = mailbox(work).go();
+    sleep(5ms);
+}

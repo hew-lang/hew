@@ -794,6 +794,9 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   or connection, used to return an error there. `main` now ends instead, with
   its deferred actions and closes, so code that matched on those errors no
   longer runs. The same calls as above keep such a `main` running.
+- **A `children` member whose supervisor is being replaced answers `Dead`.** It
+  used to answer `Restarting`, although it never comes back. Start a new member
+  in the set of the new supervisor.
 - **A `#[max_heap]` actor is charged for results built outside its turn:**
   extern calls that return a string, bytes or a collection, `fs.read` and
   other offloaded or native I/O results, codec results, interceptor metadata,

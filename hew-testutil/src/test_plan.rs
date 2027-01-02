@@ -376,6 +376,7 @@ const RULES: &[Rule] = &[
     rule("scripts/corpus-ratchet.sh", &[Suites, Corpus], Tests::None),
     // The FreeBSD guests and the other platforms' suites use these alone.
     rule(".github/actions/freebsd-guest/", &[], Tests::None),
+    rule(".github/actions/name-release-commit/", &[], Tests::None),
     rule(".github/actions/setup-native-suites/", &[], Tests::None),
     rule(".github/scripts/cross-build-freebsd", &[], Tests::None),
     rule(".github/scripts/freebsd-suites.sh", &[], Tests::None),

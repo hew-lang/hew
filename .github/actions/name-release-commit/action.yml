@@ -1,0 +1,19 @@
+name: Name the release commit
+description: >-
+  Give a release branch's commit its release tag in this checkout only, so its
+  artifacts report the version the tag build will. Other refs are left alone.
+inputs:
+  tag:
+    description: Release tag, such as v0.16.0
+    required: true
+runs:
+  using: composite
+  steps:
+    - if: github.ref == format('refs/heads/release/{0}', inputs.tag)
+      shell: bash
+      env:
+        RELEASE_TAG: ${{ inputs.tag }}
+      run: |
+        set -euo pipefail
+        tagged="$(git rev-parse --quiet --verify "refs/tags/${RELEASE_TAG}^{commit}" || true)"
+        [[ "${tagged}" == "$(git rev-parse HEAD)" ]] || git tag --no-sign "${RELEASE_TAG}"

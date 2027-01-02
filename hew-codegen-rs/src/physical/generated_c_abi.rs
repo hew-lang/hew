@@ -99,7 +99,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_async_file_write", Some(Abi::Scalar("pppp", "")), Some(Abi::Scalar("pppp", ""))),
     ("hew_async_http_request_body", Some(Abi::Scalar("ppp", "")), Some(Abi::Scalar("ppp", ""))),
     ("hew_async_http_respond", Some(Abi::Scalar("pipppp", "")), Some(Abi::Scalar("pipppp", ""))),
-    ("hew_async_http_send", Some(Abi::Scalar("pppppp", "")), Some(Abi::Scalar("pppppp", ""))),
+    ("hew_async_http_send", Some(Abi::Scalar("ppppipp", "")), Some(Abi::Scalar("ppppipp", ""))),
     ("hew_async_http_server_recv", Some(Abi::Scalar("ppp", "")), Some(Abi::Scalar("ppp", ""))),
     ("hew_async_http_take_body", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
     ("hew_async_http_take_body_bytes", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),

@@ -211,6 +211,23 @@ exporter. Package index sync uses system Git's transport settings. Plain HTTP
 and WebSocket listeners can use a TLS terminator that negotiates the hybrid
 group.
 
+A program can refuse servers that have no post-quantum key exchange, one
+connection at a time:
+
+| Client            | Setting                                                               |
+| ----------------- | --------------------------------------------------------------------- |
+| Raw TLS           | `options.key_exchange = .PostQuantum`                                 |
+| Secure WebSocket  | `options.tls.key_exchange = .PostQuantum`; the URL must be `wss://`   |
+| HTTP              | `client.get(url, key_exchange: .PostQuantum)`, and the same argument on `post` and `request`; the URL and every redirect must be `https://` |
+| QUIC              | `quic.new_client(key_exchange: .PostQuantum)`                         |
+
+Such a connection uses TLS 1.3 and X25519MLKEM768, SecP256r1MLKEM768 or
+SecP384r1MLKEM1024. SMTP has no such setting: it prefers X25519MLKEM768 and
+accepts less. In a WebAssembly program the host makes HTTP connections, so there
+a request with this setting is refused. The setting is about the key exchange,
+which protects recorded traffic from being read later. The server's certificate
+can still be signed with RSA or ECDSA.
+
 ## Other listeners
 
 - **`std.net.http` server.** Each client has the request timeout (30 seconds

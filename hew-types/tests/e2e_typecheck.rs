@@ -1984,7 +1984,7 @@ fn a_module_host_supplies_http_but_no_sockets() {
         ("std.net.http.server", "server.listen(\":8080\", .None)"),
         (
             "std.net.http.client",
-            "client.get(\"http://localhost:8080\")",
+            "client.get(\"http://localhost:8080\", .Any)",
         ),
     ] {
         let source = source(import, call);
@@ -2316,8 +2316,8 @@ fn http_client_module_helpers_typecheck_natively() {
 
         fn main() {
             let headers: Vec<(string, string)> = Vec.new();
-            let _ = client.get("https://example.com", timeout: 2s);
-            let _body = client.request("GET", "https://example.com", "", headers);
+            let _ = client.get("https://example.com", .Any, timeout: 2s);
+            let _body = client.request("GET", "https://example.com", "", headers, .Any);
         }
         "#,
     );
@@ -2339,8 +2339,8 @@ fn http_client_module_helpers_rejected_on_wasm() {
             import {import};
             fn main() {{
                 let headers: Vec<(string, string)> = Vec.new();
-                let _ = {module}.get("https://example.com", timeout: 2s);
-                let _body = {module}.request("GET", "https://example.com", "", headers);
+                let _ = {module}.get("https://example.com", .Any, timeout: 2s);
+                let _body = {module}.request("GET", "https://example.com", "", headers, .Any);
                 let _request = {module}.request;
             }}
             "#,
@@ -2353,8 +2353,8 @@ fn http_client_module_helpers_rejected_on_wasm() {
         import std.net.http.client.{request, get};
         fn main() {
             let headers: Vec<(string, string)> = Vec.new();
-            let _ = get("https://example.com", timeout: 2s);
-            let _body = request("GET", "https://example.com", "", headers);
+            let _ = get("https://example.com", .Any, timeout: 2s);
+            let _body = request("GET", "https://example.com", "", headers, .Any);
             let _request = request;
         }
         "#,

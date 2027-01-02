@@ -711,10 +711,10 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_http_send",
      "{\"native\": \"fn hew_async_http_send( *const HewString, *const "
-     "HewString, *const BytesTriple, *mut HewVec, *const HewWaker, ) -> *const "
-     "HewAsyncIo\", \"wasm32-wasip1\": \"fn hew_async_http_send( *const "
-     "HewString, *const HewString, *const BytesTriple, *mut HewVec, *const "
-     "HewWaker, ) -> *const HewAsyncIo\"}",
+     "HewString, *const BytesTriple, *mut HewVec, i32, *const HewWaker, ) -> "
+     "*const HewAsyncIo\", \"wasm32-wasip1\": \"fn hew_async_http_send( *const "
+     "HewString, *const HewString, *const BytesTriple, *mut HewVec, i32, "
+     "*const HewWaker, ) -> *const HewAsyncIo\"}",
      "native,wasm32-wasip1", "non-declarable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_http_server_recv",

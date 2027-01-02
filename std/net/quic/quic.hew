@@ -481,7 +481,8 @@ pub enum Identity {
 }
 
 /// Create a QUIC client endpoint bound to an ephemeral local port. It verifies
-/// the server's certificate against `trust`.
+/// the server's certificate against `trust`. With `key_exchange: .PostQuantum`
+/// its connections fail unless the server has a post-quantum key exchange.
 ///
 /// # Examples
 ///
@@ -493,13 +494,17 @@ pub enum Identity {
 ///     let conn = ep.connect("node2.example.com:4433", "node2.example.com").expect("QUIC operation succeeds");
 /// }
 /// ```
-pub fn new_client(trust: tls.Trust = .Bundled) -> QUICEndpoint fails net.NetError {
+pub fn new_client(trust: tls.Trust = .Bundled, key_exchange: tls.KeyExchange = .Any) -> QUICEndpoint fails net.NetError {
     let (code, pem): (i32, bytes) = match trust {
         .Bundled => (0, b""),
         .Pem(document) => (1, document),
     };
+    let post_quantum: i32 = match key_exchange {
+        .Any => 0,
+        .PostQuantum => 2,
+    };
     opened(unsafe {
-        hew_quic_new_client(code, pem)
+        hew_quic_new_client(code + post_quantum, pem)
     })?
 }
 

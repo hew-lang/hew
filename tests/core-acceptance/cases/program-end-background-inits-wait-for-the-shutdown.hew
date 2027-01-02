@@ -1,0 +1,33 @@
+// The `init` of a `#[background]` actor waits for the shutdown on the turn of the
+// ordinary actor that spawns it. That turn is work, so the program announces the
+// shutdown and the turn goes on.
+import std.os;
+
+#[background]
+actor Late {
+    init() {
+        os.wait_for_shutdown();
+        println("late starts");
+    }
+
+    receive fn answer() -> i64 {
+        3
+    }
+}
+
+actor Spawner {
+    receive fn go() {
+        let late = spawn Late;
+        println(f"late answers {late.answer():?}");
+    }
+
+    #[on(stop)]
+    fn bye() {
+        println("spawner stopped");
+    }
+}
+
+fn main() {
+    let spawner = spawn Spawner;
+    let _ = mailbox(spawner).go();
+}

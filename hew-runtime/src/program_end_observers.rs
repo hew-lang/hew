@@ -42,14 +42,6 @@ struct Wait {
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
-/// Whether the running code belongs to a `#[background]` actor: a turn of it or
-/// a task that one forked.
-fn in_background() -> bool {
-    crate::actor_names::has_background()
-        && crate::lifetime::live_actors::pin_incarnation(crate::fault::owning_actor())
-            .is_some_and(|pin| pin.actor().is_background())
-}
-
 pub(crate) struct Observers {
     closed: bool,
     next: u64,
@@ -144,7 +136,7 @@ impl CloseObserver {
     }
 
     pub(super) fn register(owner: Owner, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        let ordinary = owner != Owner::Library && !in_background();
+        let ordinary = owner != Owner::Library && crate::actor::in_background() != Some(true);
         let mut observers = observers();
         if observers.closed {
             drop(observers);

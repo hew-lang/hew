@@ -1,0 +1,39 @@
+// The `init` of a `#[background]` actor forks a task that waits for the shutdown.
+// That holds up the turn of the ordinary actor that spawns it, so the program
+// announces the shutdown and the turn goes on.
+import std.os;
+
+fn wait_in_task() {
+    os.wait_for_shutdown();
+    println("task ends");
+}
+
+#[background]
+actor Forking {
+    init() {
+        scope {
+            fork wait_in_task();
+        };
+    }
+
+    receive fn answer() -> i64 {
+        4
+    }
+}
+
+actor Spawner {
+    receive fn go() {
+        let forking = spawn Forking;
+        println(f"forking answers {forking.answer():?}");
+    }
+
+    #[on(stop)]
+    fn bye() {
+        println("spawner stopped");
+    }
+}
+
+fn main() {
+    let spawner = spawn Spawner;
+    let _ = mailbox(spawner).go();
+}

@@ -686,13 +686,15 @@ impl Forest {
         }) || self.unruled_takers(node, role).next().is_some()
     }
 
-    /// The other roles whose crash is not ruled on yet and will take `role`.
+    /// The other roles whose crash is not ruled on yet and will take `role`. One
+    /// with no restart left for it takes none.
     fn unruled_takers(&self, node: NodeId, role: RoleIx) -> impl Iterator<Item = RoleIx> + '_ {
         let crashed = |at: &Role| at.declared.returns.crashed;
         self.takers(node, role).filter(move |failed| {
             *failed != role
                 && self.faults.waits_for_ruling(node, *failed)
                 && self.role(node, *failed).is_some_and(crashed)
+                && !self.is_ruled_out(node, *failed)
         })
     }
 }

@@ -488,7 +488,7 @@ recovery cannot run.
 `hew test` as well. Keep the test selector, seed and schedule options.
 
 Native tests run with your account's permissions. For isolated execution in a
-page, use [the browser compiler's test API](hew-browser-compiler/README.md#run-tests-in-a-page).
+page, use [the browser compiler's test API](web/hew-browser-compiler/README.md#run-tests-in-a-page).
 
 - If you deny `len_zero_comparison` or treat warnings as errors, an emptiness
   test on a `HashMap` or `bytes` can now stop the build. Run `hew fix` or
@@ -977,7 +977,7 @@ or inconsistent checker metadata is a compiler fault, reported as
 
 **`@hew-lang/sandbox-vm` is no longer published.** Compile programs in the page
 with `@hew-lang/browser-compiler` and run them with `@hew-lang/wasm-host`; the
-[browser compiler's README](hew-browser-compiler/README.md) has a complete
+[browser compiler's README](web/hew-browser-compiler/README.md) has a complete
 worker. `@hew-lang/wasm` no longer exports `compileToSandboxBytecode`,
 `compileProjectToSandboxBytecode` or the functions that the VM called, and its
 analysis functions are unchanged.

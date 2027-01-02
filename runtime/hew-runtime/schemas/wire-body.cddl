@@ -1,0 +1,135 @@
+; Hew wire BODY CDDL schema — doc-of-truth for the per-`#[wire]`-type CBOR body
+; that travels inside an envelope frame's `payload` slot.
+;
+; `envelope.cddl` describes the transport CONTAINER (the `wire-frame` map and its
+; `payload: 6 => bstr` slot). This schema describes what lives INSIDE that
+; `bstr`: the tagged-CBOR body the codegen serializer emits for each
+; `#[wire]`-annotated (or otherwise `Serializable`) message type. Together the two
+; schemas make the whole internode wire — frame and body — CDDL-described.
+;
+; ── Provenance: schema ⇄ code ────────────────────────────────────────────────
+;
+; The shapes below mirror the codegen emitter and the runtime reader EXACTLY.
+; When either side changes, this schema changes with it; the conformance test
+; (`runtime/hew-runtime/tests/wire_body_cddl_conformance.rs`) feeds emitted bytes through
+; a real CDDL validator against these rules so drift is caught, not narrated.
+;
+;   struct body  — the codec walk's `hew_ser_record_begin` over a tagged
+;                  table (`compiler/hew-codegen/src/physical_wire.rs`), written by
+;                  `hew_codec::Sink` (`runtime/hew-codec/src/sink.rs`).
+;   enum body    — `hew_ser_variant` / `hew_de_variant` over the same table;
+;                  `hew_codec::Source::variant` is the reader.
+;
+; ── Fail-closed posture (do NOT relax) ───────────────────────────────────────
+;
+; This CDDL is an ADDITIVE description, not a replacement for the runtime
+; reader's validation. A body that does not match these rules still fails closed
+; at the runtime decoder (`xnode_serial.rs::decode_payload` → null; the codec
+; thunks trap on malformed/out-of-range/arity-mismatch input). The CDDL makes the
+; contract machine-checkable in tests; the runtime reader is the trust boundary.
+
+; ── Top-level body rule ──────────────────────────────────────────────────────
+;
+; A wire body is the CBOR encoding of one `#[wire]` value: either a struct body
+; (a tag-keyed map) or an enum body (a unit tag or a map-of-one). A scalar-leaf
+; value is never a top-level body on its own — every internode message type is a
+; struct or an enum.
+
+wire-body = wire-struct-body / wire-enum-body
+
+; ── Struct body — `@N`-keyed map ─────────────────────────────────────────────
+;
+; A `#[wire]` struct serializes as a CBOR map whose keys are the unsigned field
+; tags (`@N`) and whose values are the per-field leaf encodings. Keys are
+; emitted in canonical (ascending) order. Forward-compatibility: a decoder
+; tolerates extra keys it does not know. A known absent key is accepted only
+; when checked field-presence metadata marks it optional; required keys fail
+; closed. The generic shape remains an open map of `uint => value`, while each
+; per-type refinement records required and optional occurrences exactly.
+;
+; A per-type refinement names each tag explicitly; `wire-point-body` below is the
+; worked example used by the conformance test and the cross-process fixture.
+
+wire-struct-body = { * uint => wire-value }
+
+; Worked example: `#[wire] type WirePoint { x: i64 @1, y: i64 @2 }`.
+; The conformance test asserts the emitted bytes for this type validate against
+; this exact rule.
+wire-point-body = {
+    1 => int,            ; x  (@1)
+    2 => int,            ; y  (@2)
+}
+
+; Presence and Option's null/value shape are independent. In this refinement,
+; key 1 is required bare T, key 2 is required Option<T>, and key 3 is optional
+; Option<T>. Required Option None is a PRESENT `2 => null`; optional None omits
+; key 3. A present `3 => null` is also accepted and reconstructs None.
+wire-presence-body = {
+    1 => int,
+    2 => int / null,
+  ? 3 => int / null,
+}
+
+; ── Enum body — unit tag OR map-of-one ───────────────────────────────────────
+;
+; A `#[wire]` enum serializes one of two ways, selected by whether the active
+; variant carries a payload:
+;   * a UNIT variant  → a bare unsigned tag `N` (the variant's `@N`);
+;   * a PAYLOAD variant → a single-entry map from `N` to its payload: the value
+;     itself for one positional field, an array for several, and a map keyed by
+;     text key for named fields.
+; The reader accepts exactly these shapes and fails closed on an unknown tag, a
+; multi-entry map, or a payload of the wrong shape.
+
+wire-enum-body = wire-enum-unit / wire-enum-payload
+
+wire-enum-unit    = uint                    ; bare variant tag
+wire-enum-payload = { uint => wire-value }  ; single-entry map-of-one
+
+; Worked example: `#[wire] enum WireCmd { Ping @0; Move(WirePoint) @1; }` — the
+; cross-process fixture type. `Ping` → `0`; `Move(p)` → `{ 1 => <wire-point-body> }`.
+wire-cmd-body = wire-enum-unit / { 1 => wire-point-body }
+
+; ── Leaf value floor ─────────────────────────────────────────────────────────
+;
+; The values a struct field or enum payload element may take. The checker admits
+; only data (`compiler/hew-types/src/data_shape.rs`), and a remote payload's records and
+; enums must be `#[wire]`, so nothing else reaches the wire.
+; `Option<T>` adds `null` for `None`; `Some(v)` is exactly the inner value's
+; encoding. The checker rejects nested options because this encoding cannot
+; distinguish their two absent states. Only a per-field occurrence permits
+; an absent key.
+
+wire-value = wire-scalar
+           / wire-text
+           / wire-bytes
+           / null
+           / wire-vector
+           / wire-map
+           / wire-struct-body   ; nested `#[wire]` struct → nested map
+           / wire-enum-body     ; nested `#[wire]` enum   → unit tag / map-of-one
+
+; Scalars. Signed integer types (`i8`..`i64`, `isize`, `Duration`) and `bool`
+; encode as CBOR int / bool; unsigned types (`u8`..`u64`, `usize`) encode as
+; CBOR uint (a subset of `int`); floats (`f32`/`f64`) widen to a CBOR float.
+; `char` is a one-scalar text string.
+wire-scalar = int / bool / float
+
+; `string` → CBOR text string; `bytes` → CBOR byte string.
+wire-text  = tstr
+wire-bytes = bstr
+
+; `Vec<T>`, tuples and arrays → a CBOR array of element encodings; a `HashSet`
+; is an array in canonical order.
+wire-vector = [* wire-value]
+
+; `HashMap<K, V>` → a CBOR map in canonical key order.
+wire-map = { * wire-value => wire-value }
+
+; ── Body-shape disambiguation note ───────────────────────────────────────────
+;
+; A single-field struct whose field is a Vec encodes as `{ N: [...] }` —
+; byte-identical to an enum payload variant (`wire-enum-payload`). The runtime
+; decoder disambiguates by static type, not by inspecting the bytes; this is not
+; schema drift. The `wire-body` rule admits both alternatives and both are valid
+; encodings of their respective types.

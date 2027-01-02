@@ -20,39 +20,39 @@ macro_rules! cabi_guard {
 }
 
 #[cfg(feature = "managed_budget")]
-#[path = "../../../hew-runtime/src/owned_value_budget/budget_limit.rs"]
+#[path = "../../../runtime/hew-runtime/src/owned_value_budget/budget_limit.rs"]
 mod budget_limit;
 #[cfg(feature = "vector")]
-#[path = "../../../hew-runtime/src/bytes_value.rs"]
+#[path = "../../../runtime/hew-runtime/src/bytes_value.rs"]
 mod bytes_value;
 #[cfg(feature = "cancellation")]
-#[path = "../../../hew-runtime/src/cancel_state.rs"]
+#[path = "../../../runtime/hew-runtime/src/cancel_state.rs"]
 mod cancel_state;
 #[cfg(feature = "cancellation_delivery")]
-#[path = "../../../hew-runtime/src/cancel_token.rs"]
+#[path = "../../../runtime/hew-runtime/src/cancel_token.rs"]
 mod cancel_token;
 #[cfg(feature = "sleep_teardown")]
-#[path = "../../../hew-runtime/src/coro_sleep.rs"]
+#[path = "../../../runtime/hew-runtime/src/coro_sleep.rs"]
 mod coro_sleep;
-#[path = "../../../hew-runtime/src/coro_state/status.rs"]
+#[path = "../../../runtime/hew-runtime/src/coro_state/status.rs"]
 mod coro_status;
 #[cfg(all(test, feature = "failure_properties"))]
 #[path = "timer_deadline_properties.rs"]
 mod deadline_failure_properties;
 mod environment;
 #[cfg(any(feature = "semaphore", feature = "vector", feature = "managed_budget"))]
-#[path = "../../../hew-runtime/src/failure_kinds.rs"]
+#[path = "../../../runtime/hew-runtime/src/failure_kinds.rs"]
 mod failure_kinds;
-#[path = "../../../hew-runtime/src/fault/codes.rs"]
+#[path = "../../../runtime/hew-runtime/src/fault/codes.rs"]
 mod fault_codes;
 #[cfg(all(kani, feature = "deadline"))]
 #[path = "timer_deadline.rs"]
 mod formal_deadline;
 #[cfg(feature = "managed_budget")]
-#[path = "../../../hew-runtime/src/owned_value_budget/account.rs"]
+#[path = "../../../runtime/hew-runtime/src/owned_value_budget/account.rs"]
 mod managed_budget;
 #[cfg(any(feature = "heap", feature = "vector"))]
-#[path = "../../../hew-runtime/src/mem.rs"]
+#[path = "../../../runtime/hew-runtime/src/mem.rs"]
 mod mem;
 #[cfg(any(
     feature = "loom",
@@ -65,7 +65,7 @@ mod mem;
 ))]
 mod models;
 #[cfg(feature = "supervisor")]
-#[path = "../../../hew-runtime/src/lifetime/pin_state.rs"]
+#[path = "../../../runtime/hew-runtime/src/lifetime/pin_state.rs"]
 mod pin_state;
 #[cfg(any(feature = "semaphore", feature = "sleep_teardown"))]
 mod program_end {
@@ -75,10 +75,10 @@ mod program_end {
     }
 }
 #[cfg(feature = "cancellation_delivery")]
-#[path = "../../../hew-runtime/src/recycle.rs"]
+#[path = "../../../runtime/hew-runtime/src/recycle.rs"]
 mod recycle;
 #[cfg(feature = "semaphore")]
-#[path = "../../../hew-runtime/src/semaphore.rs"]
+#[path = "../../../runtime/hew-runtime/src/semaphore.rs"]
 mod semaphore;
 #[cfg(any(
     feature = "deadline",
@@ -88,16 +88,16 @@ mod semaphore;
     feature = "reactor",
     feature = "periodic_loom"
 ))]
-#[path = "../../../hew-runtime/src/timer_deadline.rs"]
+#[path = "../../../runtime/hew-runtime/src/timer_deadline.rs"]
 mod timer_deadline;
 #[cfg(feature = "timer")]
 type HewTimerCb = unsafe extern "C" fn(*mut std::ffi::c_void);
-#[path = "../../../hew-runtime/src/request_deadline.rs"]
+#[path = "../../../runtime/hew-runtime/src/request_deadline.rs"]
 mod request_deadline;
 #[path = "sync.rs"]
 mod runtime_sync;
 #[cfg(feature = "timer")]
-#[path = "../../../hew-runtime/src/timer_entry.rs"]
+#[path = "../../../runtime/hew-runtime/src/timer_entry.rs"]
 mod timer_kernel;
 #[cfg(any(
     feature = "timer",
@@ -106,7 +106,7 @@ mod timer_kernel;
     feature = "reactor_loom",
     feature = "periodic_loom"
 ))]
-#[path = "../../../hew-runtime/src/timer_wheel.rs"]
+#[path = "../../../runtime/hew-runtime/src/timer_wheel.rs"]
 mod timer_wheel;
 #[path = "wake.rs"]
 mod wake;
@@ -135,10 +135,10 @@ use environment::{clock, coro_state, execution_context, fault, lifetime, platfor
 #[cfg(feature = "executor")]
 use executor::{actor, cont, internal};
 #[cfg(feature = "executor")]
-#[path = "../../../hew-runtime/src/internal/cont_tag.rs"]
+#[path = "../../../runtime/hew-runtime/src/internal/cont_tag.rs"]
 mod cont_tag;
 #[cfg(feature = "executor")]
-#[path = "../../../hew-runtime/src/coro_exec.rs"]
+#[path = "../../../runtime/hew-runtime/src/coro_exec.rs"]
 mod coro_exec;
 #[cfg(feature = "executor")]
 mod executor;
@@ -185,7 +185,7 @@ mod runtime_handle_loom;
 #[cfg(feature = "runtime_loom")]
 pub use runtime_handle_loom::runtime_handle_revive_release;
 #[cfg(feature = "root_driver")]
-#[path = "../../../hew-runtime/src/coro_root/poll.rs"]
+#[path = "../../../runtime/hew-runtime/src/coro_root/poll.rs"]
 mod root_poll;
 #[cfg(feature = "loom")]
 pub fn verify_concurrent_compositions(selection: Option<&str>) {
@@ -194,7 +194,7 @@ pub fn verify_concurrent_compositions(selection: Option<&str>) {
 }
 
 #[cfg(feature = "vector")]
-#[path = "../../../hew-runtime/src/direct_drop.rs"]
+#[path = "../../../runtime/hew-runtime/src/direct_drop.rs"]
 pub(crate) mod direct_drop;
 #[cfg(feature = "vector")]
 pub mod vector_host;
@@ -204,7 +204,7 @@ use vector_host::{
     string, trait_object,
 };
 #[cfg(feature = "vector")]
-#[path = "../../../hew-runtime/src/vec.rs"]
+#[path = "../../../runtime/hew-runtime/src/vec.rs"]
 pub mod vec;
 
 #[cfg(feature = "channel")]
@@ -212,10 +212,10 @@ mod channel_host;
 #[cfg(feature = "channel")]
 use channel_host::{channel_common, code_owner, driver, release_walker};
 #[cfg(feature = "channel")]
-#[path = "../../../hew-runtime/src/channel_core.rs"]
+#[path = "../../../runtime/hew-runtime/src/channel_core.rs"]
 mod channel_core;
 #[cfg(feature = "channel")]
-#[path = "../../../hew-runtime/src/channel_envelope.rs"]
+#[path = "../../../runtime/hew-runtime/src/channel_envelope.rs"]
 mod channel_envelope;
 #[cfg(feature = "channel")]
 mod channels;
@@ -227,7 +227,7 @@ pub use channels::verify;
 #[cfg(feature = "reactor_loom")]
 mod reactor;
 #[cfg(feature = "reactor")]
-#[path = "../../../hew-runtime/src/reactor_wait.rs"]
+#[path = "../../../runtime/hew-runtime/src/reactor_wait.rs"]
 mod reactor_wait;
 #[cfg(feature = "reactor_loom")]
 pub use reactor::verify as verify_reactor;
@@ -236,7 +236,7 @@ pub use reactor::verify as verify_reactor;
 mod reactor_ordering;
 
 #[cfg(feature = "worker_wake_loom")]
-#[path = "../../../hew-runtime/src/scheduler_wake.rs"]
+#[path = "../../../runtime/hew-runtime/src/scheduler_wake.rs"]
 mod scheduler_wake;
 #[cfg(feature = "worker_wake_loom")]
 mod worker_wake;
@@ -246,7 +246,7 @@ pub use worker_wake::verify as verify_worker_wake;
 #[cfg(feature = "turn_wake_loom")]
 mod turn_wake;
 #[cfg(feature = "turn_wake_loom")]
-#[path = "../../../hew-runtime/src/turn_wake_handshake.rs"]
+#[path = "../../../runtime/hew-runtime/src/turn_wake_handshake.rs"]
 mod turn_wake_handshake;
 #[cfg(feature = "turn_wake_loom")]
 pub use turn_wake::verify as verify_turn_wake;
@@ -255,7 +255,7 @@ pub use turn_wake::verify as verify_turn_wake;
 #[cfg(all(test, feature = "wait_slot_loom"))]
 mod wait_slot;
 #[cfg(all(test, feature = "wait_slot_loom"))]
-#[path = "../../../hew-runtime/src/actor_native_wait_graph_loom.rs"]
+#[path = "../../../runtime/hew-runtime/src/actor_native_wait_graph_loom.rs"]
 mod wait_slot_models;
 
 #[cfg(feature = "periodic_loom")]
@@ -272,5 +272,5 @@ pub use periodic::verify as verify_periodic;
 pub mod pipeline_ledger;
 
 #[cfg(feature = "one_shot")]
-#[path = "../../../hew-runtime/src/timer_actor/protocol.rs"]
+#[path = "../../../runtime/hew-runtime/src/timer_actor/protocol.rs"]
 mod one_shot_protocol;

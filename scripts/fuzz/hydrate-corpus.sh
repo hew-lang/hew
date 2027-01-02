@@ -12,8 +12,8 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=scripts/lib/corpus-nonempty.sh
 # shellcheck disable=SC1091
 source "$repo_root/scripts/lib/corpus-nonempty.sh"
-corpus_root="$repo_root/hew-parser/fuzz/corpus"
-cli_corpus_root="$repo_root/hew-cli/fuzz/corpus"
+corpus_root="$repo_root/compiler/hew-parser/fuzz/corpus"
+cli_corpus_root="$repo_root/tools/hew-cli/fuzz/corpus"
 
 source_targets=(fuzz_parse fuzz_lex fuzz_check fuzz_mir fuzz_fmt fuzz_check_determinism)
 all_targets=("${source_targets[@]}" fuzz_machine fuzz_structured fuzz_project)
@@ -168,7 +168,7 @@ printf 'fn main() {\r\n    let s = "\xc3\xa9l\xc3\xa8ve \xf0\x9f\xa6\xab";\r\n  
 # corpus directories; put those back. An export without a checkout has none.
 if git -C "$repo_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     for target in "${all_targets[@]}"; do
-        git -C "$repo_root" ls-files -z -- "hew-parser/fuzz/corpus/$target" |
+        git -C "$repo_root" ls-files -z -- "compiler/hew-parser/fuzz/corpus/$target" |
             xargs -0 -r git -C "$repo_root" checkout --
     done
 fi

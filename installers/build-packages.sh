@@ -219,7 +219,7 @@ build_tarball() {
         [[ -f "${helper}" ]] || continue
         cp "${helper}" "${staging}/share/hew/"
     done
-    cp "${REPO_DIR}/hew-cabi/include/hew.h" "${REPO_DIR}/hew-cabi/include/hew_host.h" "${staging}/include/"
+    cp "${REPO_DIR}/runtime/hew-cabi/include/hew.h" "${REPO_DIR}/runtime/hew-cabi/include/hew_host.h" "${staging}/include/"
 
     # Generate shell completions from built binaries
     for shell in bash zsh fish; do
@@ -468,9 +468,9 @@ build_alpine() {
     else
         info "alpine" "Building musl-native binaries..."
 
-        # Verify LLVM is available for llvm-sys / hew-codegen-rs.
+        # Verify LLVM is available for llvm-sys / hew-codegen.
         if [[ -z "${LLVM_PREFIX:-}" ]]; then
-            die "LLVM_PREFIX is not set — hew-codegen-rs requires the LLVM series in llvm-version.env. Set LLVM_PREFIX to your LLVM installation."
+            die "LLVM_PREFIX is not set — hew-codegen requires the LLVM series in llvm-version.env. Set LLVM_PREFIX to your LLVM installation."
         fi
 
         # Build Rust binaries with musl target
@@ -483,9 +483,9 @@ build_alpine() {
         (cd "${REPO_DIR}" &&
             cargo build --release --target "${musl_target}" \
                 -p hew-cli)
-        info "cargo" "Building hew-lib (release-lib) for ${musl_target}..."
+        info "cargo" "Building hew-native (release-lib) for ${musl_target}..."
         (cd "${REPO_DIR}" &&
-            cargo build --profile release-lib --target "${musl_target}" -p hew-lib)
+            cargo build --profile release-lib --target "${musl_target}" -p hew-native)
 
         make -C "${REPO_DIR}" stage-portable-release-libs
 
@@ -520,7 +520,7 @@ build_alpine() {
 
         # Standard library sources (all .hew files, including subdirectories)
         cp -r "${REPO_DIR}/std/." "${staging}/std/"
-        cp "${REPO_DIR}/hew-cabi/include/hew.h" "${REPO_DIR}/hew-cabi/include/hew_host.h" "${staging}/include/"
+        cp "${REPO_DIR}/runtime/hew-cabi/include/hew.h" "${REPO_DIR}/runtime/hew-cabi/include/hew_host.h" "${staging}/include/"
 
         # Generate shell completions from built binaries
         for shell in bash zsh fish; do

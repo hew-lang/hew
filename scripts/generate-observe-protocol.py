@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SPEC_PATH = ROOT / "protocol/observe/v1/openapi.json"
 OUTPUTS = {
-    "rust": ROOT / "hew-observe-protocol/src/generated.rs",
+    "rust": ROOT / "runtime/hew-observe-protocol/src/generated.rs",
     "swift": ROOT / "protocol/observe/v1/generated/ObserveProtocolV1.swift",
     "typescript": ROOT / "protocol/observe/v1/generated/observe-protocol-v1.ts",
 }

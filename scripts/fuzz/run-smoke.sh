@@ -13,7 +13,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-PARSER_DIR="${ROOT}/hew-parser"
+PARSER_DIR="${ROOT}/compiler/hew-parser"
 RUST_NIGHTLY="$(sed -n 's/^RUST_NIGHTLY=//p' "${ROOT}/tools/toolchain.env")"
 
 TARGETS=(fuzz_structured fuzz_mir fuzz_check)

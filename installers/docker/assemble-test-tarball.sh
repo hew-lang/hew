@@ -30,7 +30,7 @@ install -m755 "${REPO_DIR}/build/bin/hew-live-host" "${STAGING}/bin/hew-live-hos
 cp -LR "${REPO_DIR}/build/lib/." "${STAGING}/lib/"
 echo "    libhew.a: $(du -h "${STAGING}/lib/libhew.a" | cut -f1)"
 
-cp "${REPO_DIR}/hew-cabi/include/hew.h" "${REPO_DIR}/hew-cabi/include/hew_host.h" "${STAGING}/include/"
+cp "${REPO_DIR}/runtime/hew-cabi/include/hew.h" "${REPO_DIR}/runtime/hew-cabi/include/hew_host.h" "${STAGING}/include/"
 
 # Standard library sources (all .hew files, including subdirectories)
 cp -r "${REPO_DIR}/std/." "${STAGING}/std/"

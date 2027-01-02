@@ -405,7 +405,7 @@ fn stdio_mode(stdio: Stdio) -> i32 {
     }
 }
 
-// Canonical error-kind tags mirrored from `hew-runtime/src/stream_error.rs`.
+// Canonical error-kind tags mirrored from `runtime/hew-runtime/src/stream_error.rs`.
 const IO_ERROR_KIND_NOT_FOUND: i64 = 1;
 
 const IO_ERROR_KIND_PERMISSION_DENIED: i64 = 2;

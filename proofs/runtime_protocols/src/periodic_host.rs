@@ -5,7 +5,7 @@ use crate::timer_wheel::HewTimerWheel;
 use loom::sync::Mutex;
 use std::sync::{Arc, Weak};
 
-#[path = "../../../hew-runtime/src/timer_periodic/entry.rs"]
+#[path = "../../../runtime/hew-runtime/src/timer_periodic/entry.rs"]
 mod entry;
 
 loom::lazy_static! {

@@ -9,10 +9,10 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BROWSER_COMPILER_PACKAGE = ROOT / "hew-browser-compiler" / "package.json"
-WASM_HOST_PACKAGE = ROOT / "hew-wasm-host" / "package.json"
-BROWSER_COMPILER_LOCK = ROOT / "hew-browser-compiler" / "package-lock.json"
-WASM_HOST_LOCK = ROOT / "hew-wasm-host" / "package-lock.json"
+BROWSER_COMPILER_PACKAGE = ROOT / "web/hew-browser-compiler" / "package.json"
+WASM_HOST_PACKAGE = ROOT / "web/hew-wasm-host" / "package.json"
+BROWSER_COMPILER_LOCK = ROOT / "web/hew-browser-compiler" / "package-lock.json"
+WASM_HOST_LOCK = ROOT / "web/hew-wasm-host" / "package-lock.json"
 
 
 def load(path: Path) -> dict:
@@ -68,20 +68,20 @@ def main() -> None:
             [
                 "git",
                 "ls-files",
-                "hew-browser-compiler/package.json",
-                "hew-wasm-host/package.json",
-                "hew-browser-compiler/package-lock.json",
-                "hew-wasm-host/package-lock.json",
+                "web/hew-browser-compiler/package.json",
+                "web/hew-wasm-host/package.json",
+                "web/hew-browser-compiler/package-lock.json",
+                "web/hew-wasm-host/package-lock.json",
             ],
             cwd=ROOT,
             text=True,
         ).splitlines()
     )
     for rel, path, check_root_package in (
-        ("hew-browser-compiler/package.json", BROWSER_COMPILER_PACKAGE, False),
-        ("hew-wasm-host/package.json", WASM_HOST_PACKAGE, False),
-        ("hew-browser-compiler/package-lock.json", BROWSER_COMPILER_LOCK, True),
-        ("hew-wasm-host/package-lock.json", WASM_HOST_LOCK, True),
+        ("web/hew-browser-compiler/package.json", BROWSER_COMPILER_PACKAGE, False),
+        ("web/hew-wasm-host/package.json", WASM_HOST_PACKAGE, False),
+        ("web/hew-browser-compiler/package-lock.json", BROWSER_COMPILER_LOCK, True),
+        ("web/hew-wasm-host/package-lock.json", WASM_HOST_LOCK, True),
     ):
         if rel not in tracked_npm:
             continue

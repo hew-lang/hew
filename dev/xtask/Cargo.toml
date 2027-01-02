@@ -1,0 +1,40 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Workspace automation tasks for Hew"
+repository = "https://github.com/hew-lang/hew"
+readme = "../../README.md"
+keywords = ["hew", "xtask"]
+categories = ["development-tools"]
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+hew-cabi = { path = "../../runtime/hew-cabi" }
+hew-compile = { path = "../../compiler/hew-compile" }
+hew-hir = { path = "../../compiler/hew-hir" }
+hew-lexer = { path = "../../compiler/hew-lexer" }
+hew-live = { path = "../../extras/hew-live", features = ["source-bindings"] }
+hew-parser = { path = "../../compiler/hew-parser" }
+hew-sir = { path = "../../compiler/hew-sir" }
+hew-testutil = { path = "../hew-testutil" }
+hew-types = { path = "../../compiler/hew-types" }
+proc-macro2 = { version = "1", default-features = false }
+quick-xml = "0.43.0"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+syn = { version = "2", default-features = false, features = [
+  "full",
+  "parsing",
+  "visit",
+] }
+tempfile.workspace = true
+toml.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

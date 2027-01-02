@@ -911,7 +911,7 @@ missing. It never derives presence from an `Option<T>` value descriptor.
 CBOR is the shipped binary encoding for Hew wire types and actor transport.
 `#[wire]` record bodies are maps keyed by unsigned field tags; enum bodies are
 bare tags or map-of-one payloads. The exact schema is
-`hew-runtime/schemas/wire-body.cddl`.
+`runtime/hew-runtime/schemas/wire-body.cddl`.
 
 #### Types
 

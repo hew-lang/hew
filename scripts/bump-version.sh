@@ -35,11 +35,11 @@ if [[ "$old" == "$new" ]]; then
     echo "already at $new; refreshing generated metadata"
 else
     python3 - "$old" "$new" Cargo.toml \
-        hew-browser-compiler/package.json \
-        hew-wasm-host/package.json \
+        web/hew-browser-compiler/package.json \
+        web/hew-wasm-host/package.json \
         --optional \
-        hew-browser-compiler/package-lock.json \
-        hew-wasm-host/package-lock.json <<'PY'
+        web/hew-browser-compiler/package-lock.json \
+        web/hew-wasm-host/package-lock.json <<'PY'
 from pathlib import Path
 import sys
 

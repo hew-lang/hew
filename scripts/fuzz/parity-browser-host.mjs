@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { runInWorker } from "../../hew-wasm-host/src/index.js";
+import { runInWorker } from "../../web/hew-wasm-host/src/index.js";
 
 const target = process.env.CARGO_TARGET_DIR ?? "target";
 const directory = resolve(target, "browser-compiler");
@@ -61,7 +61,7 @@ async function handle({
   // Match hew-wasm-run's native stack so recursive guests reach Hew's own
   // stack check before V8's. Each run instantiates fresh guest and runtime state.
   worker ??= new Worker(
-    new URL("../../hew-wasm-host/src/worker.js", import.meta.url),
+    new URL("../../web/hew-wasm-host/src/worker.js", import.meta.url),
     { resourceLimits: { stackSizeMb: 256 } },
   );
   let result, limit;

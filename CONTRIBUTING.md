@@ -62,8 +62,8 @@ All code should pass the project's formatters (`rustfmt`, `clang-format`,
 linked worktrees share that configuration. Do not install replacement hooks or
 set a repository-local `core.hooksPath`. Project formatting behaviour belongs
 in the existing formatting scripts. The pre-commit hook uses only the prettier
-version that `hew-wasm-host/package.json` pins
-(`npm --prefix hew-wasm-host ci --ignore-scripts` installs it) and the
+version that `web/hew-wasm-host/package.json` pins
+(`npm --prefix web/hew-wasm-host ci --ignore-scripts` installs it) and the
 clang-format of the LLVM release in `llvm-version.env`. Without them it says so
 and leaves the files as they are.
 
@@ -80,7 +80,7 @@ rule out in a minute or two:
 
 It then names the other hew-lang repositories that use what the change
 touches. Run `make preflight` in each before you push the change. The crate
-and repository rules are in `hew-testutil/src/push_plan.rs`.
+and repository rules are in `dev/hew-testutil/src/push_plan.rs`.
 
 `scripts/dev-setup.sh` installs the hooks; elsewhere run `make install-hooks`
 once per clone. It works beside a global `core.hooksPath` dispatcher and
@@ -142,7 +142,7 @@ workflow or documented developer workflow calls it.
 Use `test-runtime-unit` for no-network runtime iteration and `test-compiler-pipeline` for compiler iteration. Run `make test-affected` before opening a PR.
 
 `make test-affected` and pull-request CI choose tests from the changed files
-with the rules in `hew-testutil/src/test_plan.rs`. A path without a rule runs
+with the rules in `dev/hew-testutil/src/test_plan.rs`. A path without a rule runs
 everything. Main runs the whole suite on its newest commit, and reports a
 failure in the issue "CI is failing on main". A pull request doesn't need the
 whole suite to merge. To run it on a branch anyway, start the CI workflow by
@@ -183,7 +183,7 @@ test groups as Linux CI. Use it for changes across the compiler and runtime.
 Real-browser side-module execution (`make wasm-host-browser-test`, which CI
 runs on Chromium and WebKit in its `wasm-host` job) is opt-in locally because
 Playwright browsers are not installed by `scripts/dev-setup.sh` — install them
-with `npx --prefix hew-wasm-host playwright install --with-deps chromium webkit`
+with `npx --prefix web/hew-wasm-host playwright install --with-deps chromium webkit`
 before running that target.
 
 ### E2E test workflow
@@ -193,7 +193,7 @@ When adding new language features, add an end-to-end test:
 1. Create a `.hew` source file under `tests/hew/`.
 2. Run it via `make test-hew-ratchet` (`hew test tests/hew/`, compared against the tracked expected-failure set).
 3. **WASM parity** (see the parity principle in [`docs/internal/engineering-invariants.md`](docs/internal/engineering-invariants.md)): run the same `.hew` behaviour through native and `wasi_run_e2e` coverage wherever the target supports it. If a capability is intentionally unavailable on WASM, classify it in `wasm-capability-manifest.toml` and add a focused test proving the compiler rejects or diagnoses it before link/runtime failure.
-4. Add focused type-checker tests under `hew-types/src/check/tests/` for new type rules.
+4. Add focused type-checker tests under `compiler/hew-types/src/check/tests/` for new type rules.
 
 For the native core, put focused executable contracts in
 `tests/core-acceptance/cases/` and run them through `make core-acceptance`.

@@ -1,11 +1,11 @@
 //! Production callback ownership and admission gates without hosting APIs.
-#[path = "../../../hew-runtime/src/waker_target.rs"]
+#[path = "../../../runtime/hew-runtime/src/waker_target.rs"]
 mod target;
 #[cfg(feature = "channel")]
 pub(crate) use target::WakeTarget;
 pub use target::{HewWaker, OwnedWaker};
 
-#[path = "../../../hew-runtime/src/ready_state.rs"]
+#[path = "../../../runtime/hew-runtime/src/ready_state.rs"]
 mod state;
 pub(crate) mod scheduled {
     pub(crate) use super::state::ReadyState;

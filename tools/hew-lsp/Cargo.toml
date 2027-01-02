@@ -1,0 +1,34 @@
+[package]
+name = "hew-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Language Server Protocol implementation for Hew"
+repository = "https://github.com/hew-lang/hew"
+readme = "README.md"
+keywords = ["hew", "programming-language", "lsp", "language-server"]
+categories = ["compilers", "development-tools"]
+
+[lints]
+workspace = true
+
+[dependencies]
+rustc-hash = { workspace = true }
+clap.workspace = true
+tracing.workspace = true
+hew-analysis = { path = "../hew-analysis" }
+hew-compile = { path = "../../compiler/hew-compile" }
+hew-hir = { path = "../../compiler/hew-hir" }
+hew-lexer = { path = "../../compiler/hew-lexer" }
+hew-parser = { path = "../../compiler/hew-parser" }
+hew-pkg = { path = "../hew-pkg" }
+hew-types = { path = "../../compiler/hew-types" }
+tower-lsp-server = "0.23.0"
+tokio = { version = "1", features = ["full"] }
+serde_json.workspace = true
+serde.workspace = true
+dashmap = "6.2.1"
+url = "2"
+
+[dev-dependencies]
+tracing-subscriber.workspace = true

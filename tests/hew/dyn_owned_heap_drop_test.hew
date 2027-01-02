@@ -2,7 +2,7 @@
 //! run, and drop the owned-heap storage at scope exit — no leak, no abort,
 //! no double-free.
 //!
-//! Before the fix, `emit_dyn_trait_drop_in_place_fns` (hew-codegen-rs)
+//! Before the fix, `emit_dyn_trait_drop_in_place_fns` (hew-codegen)
 //! fail-closed at codegen-front (E_CODEGEN_FRONT) for:
 //!   - Mode A: any record with an owned-heap field (String / Vec / …) —
 //!     `record_concrete_is_trivially_droppable == false`.
@@ -18,7 +18,7 @@
 //! releases the owned-heap fields. The `FrameOwned` drop site dispatches
 //! slot-0 with NO heap-box free (the value lives in a frame alloca); the
 //! `HeapBoxed` site dispatches slot-0 THEN `hew_dyn_box_free`. The slot-0
-//! contract is the runtime ABI in `hew-runtime/src/trait_object.rs`
+//! contract is the runtime ABI in `runtime/hew-runtime/src/trait_object.rs`
 //! (`HewVtable::drop_in_place` — "run drop code WITHOUT freeing storage").
 //!
 //! Each test builds an owned-heap value, coerces it to an owned `dyn`

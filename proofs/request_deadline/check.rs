@@ -1,7 +1,7 @@
 //! Full-width deadline contracts checked against the production Rust file.
 #![allow(dead_code, unexpected_cfgs)]
 
-#[path = "../../hew-runtime/src/request_deadline.rs"]
+#[path = "../../runtime/hew-runtime/src/request_deadline.rs"]
 mod request_deadline;
 use request_deadline::RequestDeadline;
 

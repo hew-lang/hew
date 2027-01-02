@@ -50,7 +50,7 @@ allocations.
 
 The wheel finds a live timer by its entry's address in `RadixIndex`, the
 compressed binary radix tree in
-[`timer_index.rs`](../../hew-runtime/src/timer_index.rs). In the Kani builds of
+[`timer_index.rs`](../../runtime/hew-runtime/src/timer_index.rs). In the Kani builds of
 this host, the wheel and entry proofs use a second type instead: `Index`, a flat
 table of four slots, whose tree-free lookups keep those proofs solvable. It
 follows the tree's contract but visits entries in slot order, not key order, and
@@ -80,7 +80,7 @@ and under Miri and AddressSanitizer.
 
 The shared root driver is the code that decides when a process root or
 asynchronous host may resume and retire its coroutine. Kani compiles the
-production [`poll_root`](../../hew-runtime/src/coro_root/poll.rs), moved intact
+production [`poll_root`](../../runtime/hew-runtime/src/coro_root/poll.rs), moved intact
 into a module used by both callers.
 
 | Boundary state                                                                                           | Required behavior                                                             |
@@ -244,7 +244,7 @@ channel's list changes no outcome either.
 ## Actor wait slot
 
 The host runs two sets of Loom models against the production slot: the slot's
-own, [`actor_native_wait_graph_loom.rs`](../../hew-runtime/src/actor_native_wait_graph_loom.rs),
+own, [`actor_native_wait_graph_loom.rs`](../../runtime/hew-runtime/src/actor_native_wait_graph_loom.rs),
 which the runtime's test suite also runs, and what a walk reads,
 [`wait_slot.rs`](src/wait_slot.rs). The host supplies only the actor identity,
 an id and the token that locates it, which the slot records. The continuation

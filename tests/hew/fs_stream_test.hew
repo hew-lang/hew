@@ -8,7 +8,7 @@ import std.stream;
 
 // hew_stream_last_error / hew_stream_last_errno are the single shared
 // thread-local error channel declared once in hew-runtime (see
-// hew-runtime/src/stream_error.rs); std/fs.hew declares this exact same
+// runtime/hew-runtime/src/stream_error.rs); std/fs.hew declares this exact same
 // extern block internally to read them. Declaring it here too lets this
 // test observe the channel directly, the same way an unrelated caller
 // elsewhere in the program would.

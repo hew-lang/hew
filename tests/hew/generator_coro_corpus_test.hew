@@ -2,7 +2,7 @@
 //! substrate unification MUST preserve byte-for-byte.
 //!
 //! These behaviours are captured against the CURRENT thread-based generator
-//! runtime (`hew-runtime/src/generator.rs`, the `hew_gen_*` symbols). When the
+//! runtime (`runtime/hew-runtime/src/generator.rs`, the `hew_gen_*` symbols). When the
 //! `gen`/`yield` lowering is rerouted onto the `llvm.coro.*` + `hew_cont_*`
 //! continuation substrate, every assertion here MUST still hold — the reroute
 //! is representation-only and the observable behaviour is frozen.

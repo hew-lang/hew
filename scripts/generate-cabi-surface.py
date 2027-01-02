@@ -26,9 +26,9 @@ from codegen_cabi import codegen_abi_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "scripts" / "cabi-surface.json"
-HEADER = ROOT / "hew-cabi" / "include" / "hew_cabi_surface.h"
-C_RECORDS = ROOT / "hew-mir" / "src" / "generated_c_records.rs"
-CODEGEN_ABI = ROOT / "hew-codegen-rs" / "src" / "physical" / "generated_c_abi.rs"
+HEADER = ROOT / "runtime/hew-cabi" / "include" / "hew_cabi_surface.h"
+C_RECORDS = ROOT / "compiler/hew-mir" / "src" / "generated_c_records.rs"
+CODEGEN_ABI = ROOT / "compiler/hew-codegen" / "src" / "physical" / "generated_c_abi.rs"
 RUNTIME_EXPORT_CLASSIFICATION = ROOT / "scripts" / "runtime-export-classification.toml"
 GENERATED_RUNTIME_DECLARATIONS = (
     ROOT / "scripts" / "generated-runtime-declarations.toml"
@@ -225,7 +225,7 @@ def _mod_declarations(
 
 @functools.lru_cache(maxsize=None)
 def module_cfg_expressions(path: Path) -> tuple[str, ...]:
-    for root_name in ("hew-runtime", "hew-std"):
+    for root_name in ("runtime/hew-runtime", "runtime/hew-std"):
         source_root = ROOT / root_name / "src"
         try:
             relative = path.relative_to(source_root)
@@ -286,7 +286,7 @@ def declaration_targets(path: Path, text: str, declaration_offset: int) -> list[
 @functools.lru_cache(maxsize=1)
 def source_files() -> tuple[tuple[Path, str], ...]:
     files: list[tuple[Path, str]] = []
-    for source_root in (ROOT / "hew-runtime" / "src", ROOT / "hew-std" / "src"):
+    for source_root in (ROOT / "runtime/hew-runtime" / "src", ROOT / "runtime/hew-std" / "src"):
         for path in sorted(source_root.rglob("*.rs")):
             files.append((path, path.read_text(encoding=SOURCE_ENCODING)))
     return tuple(files)
@@ -542,7 +542,7 @@ def function_source() -> dict[str, dict[str, dict[str, Any]]]:
 def static_source() -> dict[str, dict[str, dict[str, str]]]:
     statics = {target: {} for target in TARGETS}
     sources = source_files()
-    map_path = ROOT / "hew-cabi" / "src" / "map.rs"
+    map_path = ROOT / "runtime/hew-cabi" / "src" / "map.rs"
     map_text = map_path.read_text(encoding=SOURCE_ENCODING)
     declared_layouts = {
         match.group(1): match.group(2)

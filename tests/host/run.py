@@ -214,7 +214,7 @@ def trees_between_components(args, root, directory, opt, env):
     """Pass a tree between components that copy its items differently."""
     if not sys.platform.startswith("linux") or args.sanitize:
         return
-    include = args.include_dir or root / "hew-cabi/include"
+    include = args.include_dir or root / "runtime/hew-cabi/include"
     libraries = []
     for stem, selection in (
         ("tree_maker", "make=tree_make"),
@@ -238,7 +238,7 @@ def trees_between_components(args, root, directory, opt, env):
 
 
 def asynchronous_clients(args, root, directory, opt, env):
-    include = args.include_dir or root / "hew-cabi/include"
+    include = args.include_dir or root / "runtime/hew-cabi/include"
     fixture = directory / "async_component.o"
     run(
         [
@@ -493,7 +493,7 @@ def main():
                     compiler,
                     *flags,
                     "-I",
-                    args.include_dir or root / "hew-cabi/include",
+                    args.include_dir or root / "runtime/hew-cabi/include",
                     "-I",
                     directory,
                     "-x",

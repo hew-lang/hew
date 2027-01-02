@@ -1,0 +1,3 @@
+tools/hew-cli/tests/fixtures/newcomer_diagnostics/reject/replaced_var_parameter.hew:5:14: error[E_OWN_CONSUME_BORROWED]: `source` is borrowed when a loop starts and replaced inside it; add `consume` to the parameter, or assign its owning replacement before the loop
+ 5 | fn drain(var source: Generator<i64, ()>) {
+   |              ^^^^^^

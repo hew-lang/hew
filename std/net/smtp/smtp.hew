@@ -97,7 +97,7 @@ impl Display for SmtpError {
     }
 }
 
-// Structured error-kind tags mirrored from `hew-std/src/smtp.rs` (0 = none).
+// Structured error-kind tags mirrored from `runtime/hew-std/src/smtp.rs` (0 = none).
 const SMTP_ERR_INVALID_INPUT: i32 = 1;
 
 const SMTP_ERR_CONNECT: i32 = 2;

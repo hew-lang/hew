@@ -168,8 +168,8 @@ a default time limit.
 ## Generators on WASM — note
 
 `gen fn` uses LLVM's switched-resume coroutine lowering, emitted by
-`hew-codegen-rs/src/physical_coro.rs`, with checked polling and cleanup through
-`hew-runtime/src/generator_checked.rs` and `cont.rs`. LLVM constructs and
+`compiler/hew-codegen/src/physical_coro.rs`, with checked polling and cleanup through
+`runtime/hew-runtime/src/generator_checked.rs` and `cont.rs`. LLVM constructs and
 optimizes frames using the target data layout, and these runtime modules
 are compiled for wasm32. WASI execution at O0 and O2 verifies scalar parameters
 and a named function supplied to a `fn[clone]` parameter through full consumption

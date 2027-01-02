@@ -1520,7 +1520,7 @@ MUTATIONS = [
     (
         "vector_sized_header_offset",
         "vector",
-        "hew-cabi/src/mem.rs",
+        "runtime/hew-cabi/src/mem.rs",
         "unsafe { base.add(HEADER).cast::<c_void>() }",
         "unsafe { base.add(1).cast::<c_void>() }",
         "vector_sized_headers_are_distinct_and_independently_releasable",
@@ -2003,9 +2003,9 @@ def check(proof, name, feature, harness):
 
 
 def source_path(root, filename):
-    if filename.startswith("hew-cabi/"):
+    if filename.startswith("runtime/hew-cabi/"):
         return root / filename
-    return root / "hew-runtime/src" / filename
+    return root / "runtime/hew-runtime/src" / filename
 
 
 class Tree:
@@ -2014,18 +2014,18 @@ class Tree:
     def __init__(self, folder):
         self.folder = folder
         # The whole runtime source tree, so every file a host includes is present.
-        self.runtime = folder / "hew-runtime/src"
-        shutil.copytree(ROOT / "hew-runtime/src", self.runtime)
+        self.runtime = folder / "runtime/hew-runtime/src"
+        shutil.copytree(ROOT / "runtime/hew-runtime/src", self.runtime)
         shutil.copytree(
-            ROOT / "hew-cabi",
-            folder / "hew-cabi",
+            ROOT / "runtime/hew-cabi",
+            folder / "runtime/hew-cabi",
             ignore=shutil.ignore_patterns("target"),
         )
         root_manifest = (ROOT / "Cargo.toml").read_text()
         workspace_manifest = root_manifest.split("\n[profile.", 1)[0]
         workspace_manifest = re.sub(
             r"(?ms)^members\s*=\s*\[.*?\]",
-            'members = ["hew-cabi"]',
+            'members = ["runtime/hew-cabi"]',
             workspace_manifest,
             count=1,
         )

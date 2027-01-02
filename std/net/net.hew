@@ -120,7 +120,7 @@ pub fn net_error_from_errno(errno: i64) -> NetError {
         }
     };
     // Tag values mirror the `IO_ERROR_KIND_*` constants in
-    // `hew-runtime/src/stream_error.rs`.
+    // `runtime/hew-runtime/src/stream_error.rs`.
     if tag == IO_ERROR_KIND_CONNECTION_REFUSED {
         NetError.ConnectionRefused(errno)
     } else if tag == IO_ERROR_KIND_ADDRESS_IN_USE {
@@ -218,7 +218,7 @@ impl From<OffloadError> for NetError {
     }
 }
 
-// Canonical error-kind tags mirrored from `hew-runtime/src/stream_error.rs`.
+// Canonical error-kind tags mirrored from `runtime/hew-runtime/src/stream_error.rs`.
 const IO_ERROR_KIND_TIMED_OUT: i32 = 4;
 
 const IO_ERROR_KIND_CONNECTION_CLOSED: i32 = 5;

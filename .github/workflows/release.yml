@@ -254,7 +254,7 @@ jobs:
         run: >-
           python3 scripts/release-lib.py build
           --archive target/${{ matrix.rust_target }}/release-lib/${{ matrix.cargo_archive }} --
-          cargo zigbuild -p hew-lib --profile release-lib --target ${{ matrix.rust_target }}
+          cargo zigbuild -p hew-native --profile release-lib --target ${{ matrix.rust_target }}
 
       - name: Build FreeBSD release library with standard library
         if: matrix.build_std
@@ -263,7 +263,7 @@ jobs:
         run: >-
           python3 scripts/release-lib.py build
           --archive target/${{ matrix.rust_target }}/release-lib/${{ matrix.cargo_archive }} --
-          cargo zigbuild -Zbuild-std=std,panic_abort -p hew-lib --profile release-lib --target ${{ matrix.rust_target }}
+          cargo zigbuild -Zbuild-std=std,panic_abort -p hew-native --profile release-lib --target ${{ matrix.rust_target }}
 
       - name: Build aarch64 FreeBSD release consumer
         if: matrix.build_std
@@ -282,7 +282,7 @@ jobs:
         run: >-
           python3 scripts/release-lib.py build
           --archive target/${{ matrix.rust_target }}/release-lib/${{ matrix.cargo_archive }} --
-          cargo xwin build -p hew-lib --profile release-lib --target ${{ matrix.rust_target }}
+          cargo xwin build -p hew-native --profile release-lib --target ${{ matrix.rust_target }}
 
       - name: Record FreeBSD ABI baseline
         if: matrix.build_std
@@ -306,7 +306,7 @@ jobs:
           mkdir -p "${destination}"
           cp "${archive}" "${destination}/${{ matrix.archive }}"
           # The shared runtime for --link=dynamic, under its versioned name
-          # (hew-lib's build links it to Cargo's libhew_native.so); staging ships it
+          # (hew-native's build links it to Cargo's libhew_native.so); staging ships it
           # from beside the archive.
           for runtime in "$(dirname "${archive}")"/libhew.so.*; do
             [ -e "${runtime}" ] || continue
@@ -568,7 +568,7 @@ jobs:
         run: >-
           python3 scripts/release-lib.py build
           --archive target/${{ matrix.rust_target }}/release-lib/libhew_native.a --
-          cargo build -p hew-lib --profile release-lib --target ${{ matrix.rust_target }}
+          cargo build -p hew-native --profile release-lib --target ${{ matrix.rust_target }}
 
       - name: Prove release library consumer linking (Unix)
         if: "!startsWith(matrix.target, 'windows')"

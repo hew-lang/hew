@@ -1,7 +1,7 @@
 //! Tests for the `impl duration` receiver methods declared in
 //! `std/builtins.hew` (`nanos`/`micros`/`millis`/`secs`/`mins`/`hours`/`abs`/
 //! `is_zero`). Each `#[extern_symbol(hew_duration_*)]` method lowers through a
-//! catalog row in `hew-hir/src/stdlib_catalog.rs`; these tests assert the exact
+//! catalog row in `compiler/hew-hir/src/stdlib_catalog.rs`; these tests assert the exact
 //! converted value the runtime returns, not a `> 0` smell.
 //!
 //! Duration literals carry nanoseconds: `5s` == 5_000_000_000, `2h` ==

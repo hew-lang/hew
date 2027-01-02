@@ -1,0 +1,800 @@
+//! Internal type definitions shared across runtime modules.
+
+use crate::execution_context::HewExecutionContext;
+
+/// Actor dispatch function signature (context-leading canonical).
+///
+/// `void (*dispatch)(HewExecutionContext *ctx, void *state, int msg_type, void *data, size_t data_size, int32_t borrow_mode)`
+///
+/// # `borrow_mode`
+///
+/// Copy-mode receipt (`borrow_mode == 0`): `data`/`data_size` carry the
+/// payload buffer the message node owns.
+///
+/// Borrow-mode receipt (`borrow_mode == 1`): reserved for the envelope-mode
+/// (aliased) receive path. In that mode `data` carries the
+/// [`crate::mailbox::HewMsgEnvelope`] pointer and the trampoline resolves the
+/// borrowed payload via `hew_msg_envelope_payload_ptr` rather than treating
+/// `data` as the buffer directly. The single drop stays owned by
+/// `hew_msg_envelope_release`.
+///
+/// The borrow arm is dormant: the scheduler passes `0` and the envelope-mode
+/// dispatch guard fails closed before any envelope node reaches dispatch.
+///
+/// # Return value
+///
+/// The dispatch's suspend outcome, as a nullable continuation handle:
+/// - `null` — the handler ran to completion.
+/// - non-null — the handler suspended at a non-final `coro.suspend`; the
+///   returned pointer is the `coro.begin` frame handle (`HewCont`). The
+///   scheduler parks it against the executor (release the per-actor lock, CAS
+///   `Running → Suspended`) and resumes it later via `hew_cont_resume`.
+///
+/// The suspend edge stores the handle into `suspended_cont` via
+/// `coro_exec::finish_park`.
+pub type HewDispatchFn = unsafe extern "C-unwind" fn(
+    ctx: *mut HewExecutionContext,
+    state: *mut std::ffi::c_void,
+    msg_type: i32,
+    data: *mut std::ffi::c_void,
+    data_size: usize,
+    borrow_mode: i32,
+) -> *mut std::ffi::c_void;
+
+/// Dispatch entry point for runtime lifecycle signals.
+///
+/// The SECOND entry point, distinct from [`HewDispatchFn`]. The scheduler
+/// selects between them by the dequeued node's
+/// [`crate::mailbox_header::Origin`], so a system message is unrepresentable on
+/// the user path and an application message is unrepresentable on the system
+/// path — the two `msg_type` namespaces do not overlap because they are not the
+/// same namespace.
+///
+/// `sys_msg` is always a [`crate::mailbox_header::HewSysMsg`] discriminant
+/// produced by `HewSysMsg::as_i32` and already validated by
+/// `HewSysMsg::from_raw` at the mailbox boundary.
+///
+/// `data` / `data_size` describe the variant's payload. The callee MUST check
+/// `data_size` against the payload type it is about to read: the runtime
+/// guarantees the pair is self-consistent, but a hand-built or embedder-issued
+/// system send can under-size it.
+///
+/// Like [`HewDispatchFn`], it returns null once the signal is handled, or the
+/// continuation of a lifecycle hook that suspended, which the scheduler parks
+/// and resumes exactly as it does a suspended handler.
+pub type HewSysDispatchFn = unsafe extern "C-unwind" fn(
+    ctx: *mut HewExecutionContext,
+    state: *mut std::ffi::c_void,
+    sys_msg: i32,
+    data: *mut std::ffi::c_void,
+    data_size: usize,
+) -> *mut std::ffi::c_void;
+
+/// Lifecycle wrapper function signature for supervised actors.
+///
+/// Codegen emits one `__hew_lifecycle_<Actor>(*mut HewActor)` per child actor
+/// type that declares an `init` or a `#[on(start)]` hook. The supervisor calls
+/// it on every newly constructed child, first or replacement, so a supervised actor runs its `init()` /
+/// `#[on(start)]` exactly once per incarnation, identically to a directly
+/// spawned actor.
+///
+/// The wrapper takes only the actor pointer: it builds its own execution
+/// context from the actor (mirroring the direct-spawn lifecycle path), acquires
+/// the actor state lock, runs `__init` then `__on_start`, releases the lock, and
+/// registers the terminate trampoline. It is zero-arg — supervised init
+/// *parameters* are seeded into the spec's `init_state` template, not threaded
+/// through this wrapper.
+///
+/// `void (*lifecycle)(HewActor *actor)`
+pub type HewLifecycleFn = unsafe extern "C" fn(actor: *mut crate::actor::HewActor);
+
+/// Overflow policy for bounded mailboxes.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HewOverflowPolicy {
+    Block = 0,
+    DropNew = 1,
+    DropOld = 2,
+    Fail = 3,
+    Coalesce = 4,
+}
+
+/// Actor state CAS machine.
+///
+/// Discriminant `3` is the `Suspended` state: an actor whose current dispatch
+/// suspended at a non-final `coro.suspend` and is parked against a readiness
+/// source with a live continuation frame in [`crate::actor::HewActor`]'s
+/// resume slot. It is driven by the poll/resume executor.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HewActorState {
+    Idle = 0,
+    Runnable = 1,
+    Running = 2,
+    /// Actor dispatch suspended at a non-final `coro.suspend` and is parked
+    /// against a readiness source.  The actor owns a live continuation frame
+    /// (the [`crate::actor::HewActor::suspended_cont`] slot is non-null) and a
+    /// per-continuation state tag that serializes resume/destroy.
+    ///
+    /// `Suspended` is deliberately **not** quiescent
+    /// (`actor_free_state_is_quiescent` excludes it): a suspended actor holds a
+    /// live frame and possibly a held resource, so a `hew_actor_free` caller
+    /// must block through the `Suspended` window (destroying the parked
+    /// continuation exactly once before freeing) rather than treating the
+    /// actor as terminal. Only the poll/resume executor sets/clears it.
+    Suspended = 3,
+    Stopping = 4,
+    Crashed = 5,
+    Stopped = 6,
+    /// Actor is parked in the WASM sleep queue (cooperative `sleep_ms` path).
+    /// Distinguished from `Idle` so that message sends do not wake the actor
+    /// early; messages queue in the mailbox and are processed when the timer
+    /// fires.  Only the cooperative WASM scheduler sets/clears this state.
+    Sleeping = 7,
+    /// Intermediate state during native crash recovery.  Mirrors the
+    /// `Stopping → Stopped` two-step: the worker that owns the activation
+    /// transitions `Running → Crashing` (or `Stopping → Crashing` when the
+    /// handler self-stopped before panicking — crash dominates the pending
+    /// stop) immediately after the crash signal is caught, finalizes
+    /// per-activation cleanup (msg-node free, late crash-reply), and only
+    /// then publishes the terminal `Crashed` state
+    /// via `hew_actor_trap`.
+    ///
+    /// `actor_free_state_is_quiescent` deliberately does **not** include
+    /// `Crashing`, so any thread waiting on the actor (e.g. a
+    /// `hew_actor_free` caller spinning on the actor state) blocks through
+    /// the `Crashing` window and cannot free `a.mailbox` out from under the
+    /// worker.  See the lifecycle symmetry principle in
+    /// `docs/internal/engineering-invariants.md`
+    /// and `raii-null-after-move`.
+    Crashing = 8,
+    /// Init and start own the state; admission queues without dispatch.
+    Constructing = 9,
+}
+
+/// Semantic terminal cause, independent of the scheduler's physical state.
+/// These discriminants follow `DownReason` declaration order for local ends;
+/// remote observation reasons follow them in the source enum.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActorEndReason {
+    Stopped = 0,
+    Terminated = 1,
+    Crashed = 2,
+}
+
+impl ActorEndReason {
+    pub(crate) fn from_terminal(state: i32, terminated: bool) -> Self {
+        if state == HewActorState::Crashed as i32 {
+            Self::Crashed
+        } else if terminated {
+            Self::Terminated
+        } else {
+            Self::Stopped
+        }
+    }
+}
+
+impl TryFrom<u8> for ActorEndReason {
+    type Error = u8;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        const STOPPED: u8 = ActorEndReason::Stopped as u8;
+        const TERMINATED: u8 = ActorEndReason::Terminated as u8;
+        const CRASHED: u8 = ActorEndReason::Crashed as u8;
+        match value {
+            STOPPED => Ok(Self::Stopped),
+            TERMINATED => Ok(Self::Terminated),
+            CRASHED => Ok(Self::Crashed),
+            other => Err(other),
+        }
+    }
+}
+
+#[path = "cont_tag.rs"]
+mod cont_tag;
+pub use cont_tag::ContTag;
+
+/// Error codes returned by runtime functions.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HewError {
+    Ok = 0,
+    ErrMailboxFull = -1,
+    ErrActorStopped = -2,
+    ErrTimeout = -3,
+    ErrClosed = -4,
+    ErrOom = -5,
+    /// A send/ask/by-id targeted an actor owned by a different runtime than the
+    /// caller's. The boundary fails closed (refuse + diagnose) rather than
+    /// routing a foreign pointer. Never returned in a single-runtime program,
+    /// where every actor carries the same `RuntimeId`. Additive: existing codes
+    /// are unchanged.
+    ErrForeignRuntime = -6,
+}
+
+/// Typed failure reason for an ask (local or remote).
+///
+/// Written to a thread-local slot whenever `hew_actor_ask` /
+/// `hew_actor_ask_timeout` returns `NULL`, and retrieved via
+/// `hew_actor_ask_take_last_error`. A remote call returns it from
+/// `hew_remote_call_take`.
+///
+/// Values are stable across releases; do not reorder or reuse.
+///
+/// Defined here (rather than in `hew_node`) so that both native and WASM
+/// targets can reference it without importing the native-only `hew_node` module.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AskError {
+    /// No failure — used to reset the slot after a successful ask.
+    None = 0,
+    /// No active node is installed in this process.
+    NodeNotRunning = 1,
+    /// The target PID could not be mapped to a connection.
+    RoutingFailed = 2,
+    /// Wire-encoding the request envelope failed.
+    EncodeFailed = 3,
+    /// Sending the encoded envelope over the connection failed.
+    SendFailed = 4,
+    /// The reply did not arrive before the deadline elapsed.
+    Timeout = 5,
+    /// The underlying connection was dropped before the reply arrived.
+    ConnectionDropped = 6,
+    /// The reply payload size did not match the expected reply type size.
+    PayloadSizeMismatch = 7,
+    /// A worker that carries the request is at capacity: the remote
+    /// destination's pending inbound asks, or the local sender pool, which
+    /// has no running thread and could not start one.
+    ///
+    /// The actor was never dispatched. The ask may be retried after a
+    /// brief back-off. This is distinct from [`ConnectionDropped`]: the
+    /// connection is healthy, but a worker on its path shed load.
+    WorkerAtCapacity = 8,
+    /// The target actor was stopped, or the mailbox rejected the send
+    /// (e.g. actor not found, mailbox closed, or `ErrClosed` in WASM).
+    ActorStopped = 9,
+    /// The full mailbox refused admission. A waiting completion call
+    /// exhausted the waiter limit before any delivery code ran.
+    MailboxFull = 10,
+    /// The ask was orphaned: the actor's mailbox was torn down before the
+    /// handler called `hew_reply`.
+    ///
+    /// This happens when an actor stops mid-dispatch without replying.  The
+    /// reply channel's sender-side reference is retired by the mailbox teardown
+    /// path, which signals the waiter with an empty null payload.
+    ///
+    /// DROP-SAFETY: the orphaned flag is set on the reply channel before the
+    /// null sentinel is published, so the waiter always observes it correctly.
+    OrphanedAsk = 11,
+    /// WASM cooperative ask only: no runnable work remains in the scheduler,
+    /// so the ask loop cannot make further progress before returning control
+    /// to the host.
+    ///
+    /// This is distinct from [`Timeout`]: the deadline has not necessarily
+    /// expired, but the scheduler is idle and cannot advance the ask.
+    NoRunnableWork = 12,
+    /// The inbound request payload could not be deserialized into a value in
+    /// the receiving node's address space (no codec registered for the
+    /// `msg_type`, or a malformed / truncated wire payload). The handler was
+    /// never dispatched — fail-closed rather than delivering garbage.
+    DecodeFailure = 13,
+    /// The target actor's partition is unreachable or the network is
+    /// partitioned. Distinct from `ConnectionDropped`: the node is reachable
+    /// but the routing topology has isolated the target partition.
+    Partition = 14,
+    /// The target actor reference is stale: the actor existed at bind time
+    /// but has since stopped or been replaced by a newer generation.
+    StaleRef = 15,
+    /// The ask was cancelled by the caller before a reply was received.
+    Cancelled = 16,
+    /// The local node is shutting down; no further asks can be dispatched.
+    LocalShutdown = 17,
+    /// The remote node's wire protocol version is incompatible with the
+    /// caller's version. The ask was refused before dispatch.
+    VersionMismatch = 18,
+    /// The caller is not authorized to ask the target actor. The remote
+    /// capability check refused the request before dispatch.
+    Unauthorized = 19,
+    /// The remote node's inbound ask pipeline is applying backpressure:
+    /// the caller should back off and retry. Distinct from `WorkerAtCapacity`
+    /// (destination capacity) — this is a deliberate flow-control signal.
+    Backpressure = 20,
+    /// The monitor subscription for the ask's reply was lost before the
+    /// reply arrived (e.g. the monitor actor was stopped or evicted).
+    MonitorLost = 21,
+    /// The receiving handler failed. Its actor owns the fault; the caller
+    /// receives an ordinary error and may continue independently.
+    HandlerTrapped = 22,
+    /// A receiving interceptor refused the delivery without entering its handler.
+    Refused = 23,
+    /// The complete encoded request or reply exceeds the selected route capacity.
+    /// A request is refused before writes; a reply may follow handler execution.
+    MessageTooLarge = 24,
+    /// The supervised destination role is restarting (including a backoff
+    /// delay). Nothing was admitted; callers may await
+    /// `restarted(role)` and retry.
+    ActorRestarting = 25,
+}
+
+/// The public `ActorError` variant a runtime ask failure folds to.
+///
+/// Codegen selects the variant's tag by this role from the std
+/// declaration, so reordering `ActorError` cannot change which variant a
+/// failure reports. `Rejected` and `Failed` carry payloads and are built at the
+/// call site, never from a runtime status.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActorErrorRole {
+    Refused,
+    Trapped,
+    Dead,
+    Restarting,
+    Full,
+    TimedOut,
+    NodeNotRunning,
+    RoutingFailed,
+    EncodeFailed,
+    MessageTooLarge,
+    ConnectionDropped,
+    Partition,
+}
+
+impl AskError {
+    /// Every runtime ask status, indexed by its discriminant.
+    pub const ALL: [Self; 26] = [
+        Self::None,
+        Self::NodeNotRunning,
+        Self::RoutingFailed,
+        Self::EncodeFailed,
+        Self::SendFailed,
+        Self::Timeout,
+        Self::ConnectionDropped,
+        Self::PayloadSizeMismatch,
+        Self::WorkerAtCapacity,
+        Self::ActorStopped,
+        Self::MailboxFull,
+        Self::OrphanedAsk,
+        Self::NoRunnableWork,
+        Self::DecodeFailure,
+        Self::Partition,
+        Self::StaleRef,
+        Self::Cancelled,
+        Self::LocalShutdown,
+        Self::VersionMismatch,
+        Self::Unauthorized,
+        Self::Backpressure,
+        Self::MonitorLost,
+        Self::HandlerTrapped,
+        Self::Refused,
+        Self::MessageTooLarge,
+        Self::ActorRestarting,
+    ];
+
+    /// The public role this status reports; `None` is the success sentinel.
+    ///
+    /// The runtime's statuses are finer-grained than the public envelope, so
+    /// each folds to the variant with the same consequence for the caller.
+    /// Refusals that return the original request are handled at the call
+    /// site before consulting this mapping.
+    #[must_use]
+    pub const fn public_role(self) -> Option<ActorErrorRole> {
+        Some(match self {
+            Self::None => return None,
+            Self::HandlerTrapped => ActorErrorRole::Trapped,
+            Self::Refused => ActorErrorRole::Refused,
+            Self::ActorRestarting => ActorErrorRole::Restarting,
+            Self::MailboxFull => ActorErrorRole::Full,
+            // The target is gone, or its fate is settled against ever running
+            // this request: the caller must not resubmit.
+            Self::SendFailed
+            | Self::ActorStopped
+            | Self::OrphanedAsk
+            | Self::StaleRef
+            | Self::Cancelled
+            | Self::MonitorLost => ActorErrorRole::Dead,
+            // A deadline elapsed, or the scheduler cannot advance this ask.
+            Self::Timeout | Self::NoRunnableWork => ActorErrorRole::TimedOut,
+            Self::NodeNotRunning | Self::LocalShutdown => ActorErrorRole::NodeNotRunning,
+            // The request could not be placed with the peer that owns the actor.
+            Self::RoutingFailed
+            | Self::PayloadSizeMismatch
+            | Self::WorkerAtCapacity
+            | Self::VersionMismatch
+            | Self::Unauthorized
+            | Self::Backpressure => ActorErrorRole::RoutingFailed,
+            // A payload could not be coded on either side of the wire.
+            Self::EncodeFailed | Self::DecodeFailure => ActorErrorRole::EncodeFailed,
+            Self::MessageTooLarge => ActorErrorRole::MessageTooLarge,
+            Self::ConnectionDropped => ActorErrorRole::ConnectionDropped,
+            Self::Partition => ActorErrorRole::Partition,
+        })
+    }
+}
+
+#[cfg(test)]
+mod ask_error_role_tests {
+    use super::AskError;
+
+    #[test]
+    fn every_status_is_listed_at_its_discriminant() {
+        for (index, status) in AskError::ALL.iter().enumerate() {
+            assert_eq!(*status as usize, index, "{status:?} is out of place");
+        }
+    }
+}
+
+// ── Trap error codes ─────────────────────────────────────────────────────
+//
+// Codes stored in `actor.error_code` to distinguish named exit kinds from
+// raw OS signal numbers (< 32 on every supported platform). The codes, their
+// names and the metrics derived from them are generated from one table by
+// `scripts/gen-failure-kinds.py`; both native and WASM paths stamp them, and
+// `hew-codegen` imports them so a renumber fails its build closed.
+pub use crate::failure_kinds::{
+    HEW_TRAP_ACTOR_SEND_FAILED, HEW_TRAP_ACTOR_TIMER_OVERDUE, HEW_TRAP_ACTOR_UNHANDLED_FAILURE,
+    HEW_TRAP_ACTOR_WAIT_CYCLE, HEW_TRAP_DIVIDE_BY_ZERO, HEW_TRAP_EXHAUSTIVENESS_FALLTHROUGH,
+    HEW_TRAP_FAILED, HEW_TRAP_HEAP_EXCEEDED, HEW_TRAP_INDEX_OUT_OF_BOUNDS,
+    HEW_TRAP_INTEGER_OVERFLOW, HEW_TRAP_JOIN_BRANCH_FAILED, HEW_TRAP_MACHINE_DISPATCH_UNREACHABLE,
+    HEW_TRAP_METADATA_LIMIT, HEW_TRAP_MODULE_INIT_REGEX_FAILED, HEW_TRAP_SHIFT_OUT_OF_RANGE,
+    HEW_TRAP_SIGNED_MIN_DIV_NEG_ONE, HEW_TRAP_STACK_OVERFLOW, HEW_TRAP_USER_PANIC,
+    HEW_TRAP_WIRE_DECODE_FAILED,
+};
+
+// ── Reply-failure classification ─────────────────────────────────────────
+//
+// Discriminants recorded on a reply channel (`HewReplyChannel.fail_reason`,
+// first-write-wins) so a null reply is status-bearing: the waiter can name
+// WHY no value arrived instead of collapsing every failure into "null".
+// Consumed by `hew_reply_channel_failure_kind` / `hew_join_branch_failed`.
+
+/// No failure recorded: a null reply with this kind is a legitimate null.
+pub const HEW_REPLY_FAIL_NONE: i32 = 0;
+/// The target actor stopped (mailbox teardown retired the queued ask before
+/// dispatch — the orphaned-ask class).
+pub const HEW_REPLY_FAIL_ACTOR_STOPPED: i32 = 1;
+/// The waiting side cancelled the ask before a reply arrived.
+pub const HEW_REPLY_FAIL_CANCELLED: i32 = 2;
+/// The handler trapped mid-dispatch; the scheduler's crash fallback resolved
+/// the waiter with an empty reply.
+pub const HEW_REPLY_FAIL_HANDLER_TRAPPED: i32 = 3;
+/// The reply payload could not be materialized (allocation failure on the
+/// deposit or submission path).
+pub const HEW_REPLY_FAIL_PAYLOAD_ALLOC_FAILED: i32 = 4;
+/// The receiving interceptor declined the delivery.
+pub const HEW_REPLY_FAIL_REFUSED: i32 = 5;
+/// The completion budget expired before reply publication.
+pub const HEW_REPLY_FAIL_TIMEOUT: i32 = 6;
+/// The authenticated service grant refused dispatch.
+pub const HEW_REPLY_FAIL_UNAUTHORIZED: i32 = 7;
+/// The service's exact actor incarnation retired before dispatch.
+pub const HEW_REPLY_FAIL_STALE_REF: i32 = 8;
+/// The authenticated request publication retired before dispatch.
+pub const HEW_REPLY_FAIL_CONNECTION_DROPPED: i32 = 9;
+/// The owning node closed service admission before dispatch.
+pub const HEW_REPLY_FAIL_LOCAL_SHUTDOWN: i32 = 10;
+
+/// Name a reply-failure discriminant for diagnostics. Fail-closed: an
+/// unrecognized discriminant names itself rather than borrowing a real
+/// kind's name.
+#[must_use]
+pub const fn reply_fail_kind_name(kind: i32) -> &'static str {
+    match kind {
+        HEW_REPLY_FAIL_NONE => "no failure recorded",
+        HEW_REPLY_FAIL_ACTOR_STOPPED => "actor stopped before replying",
+        HEW_REPLY_FAIL_CANCELLED => "ask cancelled before a reply arrived",
+        HEW_REPLY_FAIL_HANDLER_TRAPPED => "handler trapped during dispatch",
+        HEW_REPLY_FAIL_PAYLOAD_ALLOC_FAILED => "reply payload allocation failed",
+        HEW_REPLY_FAIL_REFUSED => "delivery refused by interceptor",
+        HEW_REPLY_FAIL_TIMEOUT => "completion deadline elapsed",
+        HEW_REPLY_FAIL_UNAUTHORIZED => "service grant refused dispatch",
+        HEW_REPLY_FAIL_STALE_REF => "service actor incarnation retired",
+        HEW_REPLY_FAIL_CONNECTION_DROPPED => "request publication retired",
+        HEW_REPLY_FAIL_LOCAL_SHUTDOWN => "node closed service admission",
+        _ => "(unrecognized reply-failure discriminant)",
+    }
+}
+
+// BEGIN GENERATED EXIT REASON
+/// Named exit reason for a crashed actor.
+///
+/// Interprets the i32 `error_code` stored on a `HewActor` after a crash.
+/// Callers can use `ExitReason::from_error_code(hew_actor_get_error(actor))`
+/// to get a named reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitReason {
+    /// An actor exceeded its `#[max_heap]` owned-value budget. (error code 200).
+    HeapExceeded,
+    /// Checked integer arithmetic overflowed. (error code 201).
+    IntegerOverflow,
+    /// `/` or `%` with a zero divisor. (error code 202).
+    DivideByZero,
+    /// Signed `MIN / -1`, which is not representable. (error code 203).
+    SignedMinDivNegOne,
+    /// A shift count outside `[0, width)`. (error code 204).
+    ShiftOutOfRange,
+    /// An index or range outside its sequence. (error code 205).
+    IndexOutOfBounds,
+    /// A send to an actor that cannot accept it. (error code 206).
+    ActorSendFailed,
+    /// A machine step reached a state and event pair with no transition. (error code 207).
+    MachineDispatchUnreachable,
+    /// A `match` dispatch fell through every arm. (error code 208).
+    ExhaustivenessFallthrough,
+    /// A synthesized helper hit a compiler-invariant violation. (error code 209).
+    ModuleInitRegexFailed,
+    /// Bytes that are not a valid wire encoding of the type. (error code 210).
+    WireDecodeFailed,
+    /// A `join` branch resolved without a value. (error code 211).
+    JoinBranchFailed,
+    /// An explicit `panic`, `assert` or `expect`. (error code 212).
+    UserPanic,
+    /// A `fails` handler's error had no caller to receive it. (error code 213).
+    ActorUnhandledFailure,
+    /// An actor-owned request missed its handler-start deadline. (error code 214).
+    ActorTimerOverdue,
+    /// A call exhausted its stack, or a thread hit its stack guard. (error code 215).
+    StackOverflow,
+    /// A `fails` error escaped the program entry. (error code 216).
+    Failed,
+    /// A turn's wait closed a cycle of actor waits that can never finish. (error code 217).
+    ActorWaitCycle,
+    /// A `with` binding exceeded the metadata entry or encoded value limit. (error code 218).
+    MetadataLimit,
+    /// Actor crashed with a hardware signal or via `hew_panic`. The raw
+    /// signal number is preserved.
+    Signal(i32),
+    /// Actor stopped normally (`error_code` == 0).
+    Normal,
+}
+
+impl ExitReason {
+    /// Return the canonical slug name for this exit reason.
+    ///
+    /// Stable string identifiers consumed by the profiler/observe event
+    /// surface (`/api/crashes` JSON `trap_kind` field). The "Signal" variant
+    /// collapses every OS-signal exit into a single bucket; downstream
+    /// consumers can still inspect the raw `signal` field for the signal
+    /// number. "Normal" appears when an actor stops cleanly (no trap).
+    #[must_use]
+    pub const fn trap_kind_name(self) -> &'static str {
+        match self {
+            ExitReason::HeapExceeded => "HeapExceeded",
+            ExitReason::IntegerOverflow => "IntegerOverflow",
+            ExitReason::DivideByZero => "DivideByZero",
+            ExitReason::SignedMinDivNegOne => "SignedMinDivNegOne",
+            ExitReason::ShiftOutOfRange => "ShiftOutOfRange",
+            ExitReason::IndexOutOfBounds => "IndexOutOfBounds",
+            ExitReason::ActorSendFailed => "ActorSendFailed",
+            ExitReason::MachineDispatchUnreachable => "MachineDispatchUnreachable",
+            ExitReason::ExhaustivenessFallthrough => "ExhaustivenessFallthrough",
+            ExitReason::ModuleInitRegexFailed => "ModuleInitRegexFailed",
+            ExitReason::WireDecodeFailed => "WireDecodeFailed",
+            ExitReason::JoinBranchFailed => "JoinBranchFailed",
+            ExitReason::UserPanic => "UserPanic",
+            ExitReason::ActorUnhandledFailure => "ActorUnhandledFailure",
+            ExitReason::ActorTimerOverdue => "ActorTimerOverdue",
+            ExitReason::StackOverflow => "StackOverflow",
+            ExitReason::Failed => "Failed",
+            ExitReason::ActorWaitCycle => "ActorWaitCycle",
+            ExitReason::MetadataLimit => "MetadataLimit",
+            ExitReason::Signal(_) => "Signal",
+            ExitReason::Normal => "Normal",
+        }
+    }
+
+    /// Convert a raw `error_code` from `hew_actor_get_error` into a named
+    /// `ExitReason`.
+    #[must_use]
+    pub const fn from_error_code(code: i32) -> Self {
+        match code {
+            0 => ExitReason::Normal,
+            HEW_TRAP_HEAP_EXCEEDED => ExitReason::HeapExceeded,
+            HEW_TRAP_INTEGER_OVERFLOW => ExitReason::IntegerOverflow,
+            HEW_TRAP_DIVIDE_BY_ZERO => ExitReason::DivideByZero,
+            HEW_TRAP_SIGNED_MIN_DIV_NEG_ONE => ExitReason::SignedMinDivNegOne,
+            HEW_TRAP_SHIFT_OUT_OF_RANGE => ExitReason::ShiftOutOfRange,
+            HEW_TRAP_INDEX_OUT_OF_BOUNDS => ExitReason::IndexOutOfBounds,
+            HEW_TRAP_ACTOR_SEND_FAILED => ExitReason::ActorSendFailed,
+            HEW_TRAP_MACHINE_DISPATCH_UNREACHABLE => ExitReason::MachineDispatchUnreachable,
+            HEW_TRAP_EXHAUSTIVENESS_FALLTHROUGH => ExitReason::ExhaustivenessFallthrough,
+            HEW_TRAP_MODULE_INIT_REGEX_FAILED => ExitReason::ModuleInitRegexFailed,
+            HEW_TRAP_WIRE_DECODE_FAILED => ExitReason::WireDecodeFailed,
+            HEW_TRAP_JOIN_BRANCH_FAILED => ExitReason::JoinBranchFailed,
+            HEW_TRAP_USER_PANIC => ExitReason::UserPanic,
+            HEW_TRAP_ACTOR_UNHANDLED_FAILURE => ExitReason::ActorUnhandledFailure,
+            HEW_TRAP_ACTOR_TIMER_OVERDUE => ExitReason::ActorTimerOverdue,
+            HEW_TRAP_STACK_OVERFLOW => ExitReason::StackOverflow,
+            HEW_TRAP_FAILED => ExitReason::Failed,
+            HEW_TRAP_ACTOR_WAIT_CYCLE => ExitReason::ActorWaitCycle,
+            HEW_TRAP_METADATA_LIMIT => ExitReason::MetadataLimit,
+            sig => ExitReason::Signal(sig),
+        }
+    }
+
+    /// Project this runtime `ExitReason` into the link-cascade `CrashKind`
+    /// surfaced to a linked actor.
+    ///
+    /// This match is intentionally exhaustive without a wildcard so adding an
+    /// `ExitReason` variant forces a deliberate `CrashKind` classification.
+    /// Remote observation loss carries `CrashKind::PartitionDetected` directly;
+    /// it has no actor-local `ExitReason` projection.
+    #[must_use]
+    pub const fn to_crash_kind(self) -> CrashKind {
+        match self {
+            ExitReason::HeapExceeded => CrashKind::HeapExceeded,
+            ExitReason::ActorUnhandledFailure => CrashKind::HandlerFailed,
+            ExitReason::ActorTimerOverdue => CrashKind::TimerOverdue,
+            ExitReason::StackOverflow => CrashKind::StackOverflow,
+            ExitReason::ActorWaitCycle => CrashKind::WaitCycle,
+            ExitReason::IntegerOverflow
+            | ExitReason::DivideByZero
+            | ExitReason::SignedMinDivNegOne
+            | ExitReason::ShiftOutOfRange
+            | ExitReason::IndexOutOfBounds
+            | ExitReason::ActorSendFailed
+            | ExitReason::MachineDispatchUnreachable
+            | ExitReason::ExhaustivenessFallthrough
+            | ExitReason::ModuleInitRegexFailed
+            | ExitReason::WireDecodeFailed
+            | ExitReason::JoinBranchFailed
+            | ExitReason::UserPanic
+            | ExitReason::Failed
+            | ExitReason::MetadataLimit
+            | ExitReason::Signal(_)
+            | ExitReason::Normal => CrashKind::Crashed,
+        }
+    }
+}
+// END GENERATED EXIT REASON
+
+// BEGIN GENERATED CRASH KIND
+/// Class of a crash propagated to a linked actor — the runtime mirror of
+/// `std/failure.hew::CrashKind`.
+///
+/// The discriminants match the std enum's DECLARATION ORDER (the tagged-union
+/// tag a Hew `CrashKind` value carries): `Fault = 0`, `HeapExceeded = 1`, `PartitionDetected = 2`, `HandlerFailed = 3`, `TimerOverdue = 4`, `StackOverflow = 5`, `WaitCycle = 6`.
+/// M-7 delivers this tag in a typed `CrashNotification { target, kind }` to a
+/// linked actor's exit hook; the `as i32` tag is the wire value.
+///
+/// Generated by `scripts/gen-failure-kinds.py`; edit `CRASH_KINDS` there.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrashKind {
+    /// Generic crash from `panic(...)`, `hew_panic()`, or an unclassified trap.
+    Crashed = 0,
+    /// Per-actor `#[max_heap]` owned-value budget exceeded.
+    HeapExceeded = 1,
+    /// A remote link's peer was ruled unreachable (dead, left, or restarted).
+    PartitionDetected = 2,
+    /// A mailbox handler returned a declared error without a waiting caller.
+    HandlerFailed = 3,
+    /// An actor-owned timer missed its handler-start deadline.
+    TimerOverdue = 4,
+    /// A call exhausted the actor's stack.
+    StackOverflow = 5,
+    /// A turn's wait closed a cycle of actor waits.
+    WaitCycle = 6,
+}
+// END GENERATED CRASH KIND
+
+impl CrashKind {
+    /// The `i32` tag a Hew `CrashKind` value carries (its tagged-union tag).
+    #[must_use]
+    pub const fn tag(self) -> i32 {
+        self as i32
+    }
+
+    /// Project a raw actor `error_code` straight to the `CrashKind` tag — the
+    /// integer the link-cascade delivery boundary (`propagate_exit_to_links`'s
+    /// `reason: i32`) carries. Composes `ExitReason::from_error_code` with
+    /// `to_crash_kind` so callers at the delivery boundary do not re-derive the
+    /// projection.
+    #[must_use]
+    pub fn tag_from_error_code(code: i32) -> i32 {
+        ExitReason::from_error_code(code).to_crash_kind().tag()
+    }
+}
+
+#[cfg(test)]
+mod crash_kind_projection_tests {
+    use super::*;
+
+    #[test]
+    fn public_failure_classes_retain_their_kinds() {
+        assert_eq!(
+            ExitReason::HeapExceeded.to_crash_kind(),
+            CrashKind::HeapExceeded
+        );
+        assert_eq!(
+            CrashKind::tag_from_error_code(HEW_TRAP_HEAP_EXCEEDED),
+            CrashKind::HeapExceeded.tag()
+        );
+        assert_eq!(
+            CrashKind::tag_from_error_code(HEW_TRAP_ACTOR_UNHANDLED_FAILURE),
+            CrashKind::HandlerFailed.tag()
+        );
+        assert_eq!(
+            CrashKind::tag_from_error_code(HEW_TRAP_ACTOR_TIMER_OVERDUE),
+            CrashKind::TimerOverdue.tag()
+        );
+        assert_eq!(
+            CrashKind::tag_from_error_code(HEW_TRAP_STACK_OVERFLOW),
+            CrashKind::StackOverflow.tag()
+        );
+        assert_eq!(
+            CrashKind::tag_from_error_code(HEW_TRAP_ACTOR_WAIT_CYCLE),
+            CrashKind::WaitCycle.tag()
+        );
+    }
+
+    /// Ordinary traps and hardware signals project to `Crashed`. The distinct
+    /// resource and lifecycle failures have their own projection test above.
+    #[test]
+    fn every_non_heap_fault_projects_to_crashed() {
+        for code in [
+            HEW_TRAP_INTEGER_OVERFLOW,
+            HEW_TRAP_DIVIDE_BY_ZERO,
+            HEW_TRAP_SIGNED_MIN_DIV_NEG_ONE,
+            HEW_TRAP_SHIFT_OUT_OF_RANGE,
+            HEW_TRAP_INDEX_OUT_OF_BOUNDS,
+            HEW_TRAP_ACTOR_SEND_FAILED,
+            HEW_TRAP_MACHINE_DISPATCH_UNREACHABLE,
+            HEW_TRAP_EXHAUSTIVENESS_FALLTHROUGH,
+            HEW_TRAP_MODULE_INIT_REGEX_FAILED,
+            HEW_TRAP_WIRE_DECODE_FAILED,
+            HEW_TRAP_JOIN_BRANCH_FAILED,
+            HEW_TRAP_USER_PANIC,
+            HEW_TRAP_FAILED,
+            HEW_TRAP_METADATA_LIMIT,
+        ] {
+            assert_eq!(
+                CrashKind::tag_from_error_code(code),
+                CrashKind::Crashed.tag(),
+                "trap code {code} must project to Crashed"
+            );
+        }
+        // A raw signal number (not a known trap code) is a hardware-signal exit
+        // → Crashed.
+        assert_eq!(
+            ExitReason::Signal(11).to_crash_kind(),
+            CrashKind::Crashed,
+            "a hardware signal exit projects to Crashed"
+        );
+        // Normal is not a crash; it projects defensively to Crashed (it never
+        // reaches the crash-propagation path).
+        assert_eq!(ExitReason::Normal.to_crash_kind(), CrashKind::Crashed);
+    }
+
+    /// No `ExitReason` projects to `PartitionDetected` today — the variant is
+    /// reserved (the std doc's additive-widening note). This pins the current
+    /// contract: if a partition exit reason is added later, this test changes
+    /// deliberately rather than the projection silently gaining a mapping.
+    #[test]
+    fn no_exit_reason_projects_to_partition_yet() {
+        let all = [
+            ExitReason::HeapExceeded,
+            ExitReason::IntegerOverflow,
+            ExitReason::DivideByZero,
+            ExitReason::SignedMinDivNegOne,
+            ExitReason::ShiftOutOfRange,
+            ExitReason::IndexOutOfBounds,
+            ExitReason::ActorSendFailed,
+            ExitReason::MachineDispatchUnreachable,
+            ExitReason::ExhaustivenessFallthrough,
+            ExitReason::ModuleInitRegexFailed,
+            ExitReason::WireDecodeFailed,
+            ExitReason::JoinBranchFailed,
+            ExitReason::UserPanic,
+            ExitReason::StackOverflow,
+            ExitReason::ActorWaitCycle,
+            ExitReason::MetadataLimit,
+            ExitReason::Signal(-1),
+            ExitReason::Normal,
+        ];
+        assert!(
+            all.iter()
+                .all(|r| r.to_crash_kind() != CrashKind::PartitionDetected),
+            "no current ExitReason should project to PartitionDetected"
+        );
+    }
+}

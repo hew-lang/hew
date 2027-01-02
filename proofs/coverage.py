@@ -24,10 +24,10 @@ def fingerprint(suite):
         HERE / "coverage.json",
         HERE / "check_evidence.py",
         ROOT / ".cargo/config.toml",
-        ROOT / "hew-runtime/build.rs",
+        ROOT / "runtime/hew-runtime/build.rs",
     }
-    paths.update(ROOT.glob("hew-*/Cargo.toml"))
-    folders = [ROOT / "hew-runtime/src", ROOT / "hew-cabi/src"]
+    paths.update(ROOT.glob("*/hew-*/Cargo.toml"))
+    folders = [ROOT / "runtime/hew-runtime/src", ROOT / "runtime/hew-cabi/src"]
     if suite == "tla":
         folders += [HERE / "role_calls", HERE / "distributed_reconnect"]
         paths.add(HERE / "tla_check.py")
@@ -44,17 +44,17 @@ def fingerprint(suite):
         paths.add(HERE / "anchors.py")
     else:
         folders += (
-            list(ROOT.glob("hew-*/src"))
-            + list(ROOT.glob("hew-*/build_support"))
+            list(ROOT.glob("*/hew-*/src"))
+            + list(ROOT.glob("*/hew-*/build_support"))
             + [ROOT / "std", ROOT / "scripts", HERE / "llvm_frames"]
         )
-        paths.update(ROOT.glob("hew-*/build.rs"))
+        paths.update(ROOT.glob("*/hew-*/build.rs"))
         paths.add(HERE / "llvm_frames/corpus.json")
         paths.update(
             ROOT / c["source"]
             for c in json.loads((HERE / "llvm_frames/corpus.json").read_text())
         )
-        paths.update(ROOT.glob("hew-*/Cargo.toml"))
+        paths.update(ROOT.glob("*/hew-*/Cargo.toml"))
         paths.add(ROOT / ".github/actions/setup-llvm/action.yml")
     for folder in folders:
         for path in folder.rglob("*"):

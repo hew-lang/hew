@@ -9,9 +9,9 @@ note: >-
   must consume RuntimeCallFamily, BuiltinType, DefId, or another typed key so
   dotted and namespaced source spellings cannot diverge.
 files:
-  - 'hew-types/src/**'
-  - 'hew-hir/src/**'
-  - 'hew-mir/src/**'
+  - 'compiler/hew-types/src/**'
+  - 'compiler/hew-hir/src/**'
+  - 'compiler/hew-mir/src/**'
 ignores:
   - '**/tests/**'
   - '**/test/**'

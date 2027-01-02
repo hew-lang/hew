@@ -53,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          for dir in hew-wasm-host hew-live/typescript; do
+          for dir in web/hew-wasm-host extras/hew-live/typescript; do
             echo "::group::${dir}"
             (cd "${dir}" && npm audit --omit=dev --audit-level=moderate) || status=1
             echo "::endgroup::"

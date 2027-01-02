@@ -33,7 +33,7 @@ env:
 jobs:
   # ─────────────────────────────────────────────────────────────────────────
   # Test plan. A pull request runs the jobs and tests its changes can affect,
-  # chosen by hew-testutil/src/test_plan.rs. Pushes to main and release
+  # chosen by dev/hew-testutil/src/test_plan.rs. Pushes to main and release
   # branches, manual runs and pull requests with the `full-ci` label run
   # everything.
   # ─────────────────────────────────────────────────────────────────────────
@@ -113,7 +113,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: hew-wasm-host/package-lock.json
+          cache-dependency-path: web/hew-wasm-host/package-lock.json
 
       - name: Install mold and MinGW
         timeout-minutes: 5
@@ -343,7 +343,7 @@ jobs:
           cache-shared-key: shared-runtime-arm64
 
       - name: Build the shared runtime
-        run: cargo build -p hew-lib
+        run: cargo build -p hew-native
 
       - name: The shared runtime exports the stack limit
         run: nm -D --defined-only target/debug/libhew_native.so | grep -w hew_stack_limit
@@ -1143,20 +1143,20 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: hew-wasm-host/package-lock.json
+          cache-dependency-path: web/hew-wasm-host/package-lock.json
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: browser-compiler-${{ github.sha }}
           path: target
       - name: Install Chromium from the host's Playwright lock
         run: |
-          npm --prefix hew-wasm-host ci --ignore-scripts
-          hew-wasm-host/node_modules/.bin/playwright install --with-deps chromium
+          npm --prefix web/hew-wasm-host ci --ignore-scripts
+          web/hew-wasm-host/node_modules/.bin/playwright install --with-deps chromium
       - name: Compile, validate and execute in the browser
         run: |
           if [[ "${{ strategy.job-index }}" == 0 ]]; then
-            timeout -k 10 120 node hew-browser-compiler/test/runner.mjs
-            timeout -k 10 120 node hew-browser-compiler/test/browser.mjs target/wasm32-wasip1/debug/hew_runtime.wasm
+            timeout -k 10 120 node web/hew-browser-compiler/test/runner.mjs
+            timeout -k 10 120 node web/hew-browser-compiler/test/browser.mjs target/wasm32-wasip1/debug/hew_runtime.wasm
           fi
           make -o browser-compiler -o wasm-runtime-debug browser-compiler-cases BROWSER_COMPILER_CASES_ARGS="--partition ${{ strategy.job-index }}/${{ strategy.job-total }}"
 
@@ -1216,7 +1216,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: hew-wasm-host/package-lock.json
+          cache-dependency-path: web/hew-wasm-host/package-lock.json
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: compiled-hew-linux-${{ github.sha }}
@@ -1233,7 +1233,7 @@ jobs:
       - name: Select the browser image from the npm lock
         id: playwright
         run: |
-          version="$(node -p "require('./hew-wasm-host/package-lock.json').packages['node_modules/playwright'].version")"
+          version="$(node -p "require('./web/hew-wasm-host/package-lock.json').packages['node_modules/playwright'].version")"
           tag="v${version}-noble"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "BROWSER_IMAGE=mcr.microsoft.com/playwright:$tag" >> "$GITHUB_ENV"
@@ -1259,7 +1259,7 @@ jobs:
         run: |
           jq '[.[] | select(.id | contains("http"))]' build/wasm-host-cases/cases.json > build/wasm-host-cases/http.json
           docker run --rm --init --shm-size=1g -e HOME=/root -v "${PWD}:${PWD}:ro" -w "$PWD" "$BROWSER_IMAGE" \
-            node hew-wasm-host/test/browser.mjs --runtime target/wasm32-wasip1/debug/hew_runtime.wasm \
+            node web/hew-wasm-host/test/browser.mjs --runtime target/wasm32-wasip1/debug/hew_runtime.wasm \
             --cases build/wasm-host-cases/http.json --browser firefox
 
   wasm-host-node:

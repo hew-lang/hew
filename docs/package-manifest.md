@@ -267,7 +267,7 @@ C and C++ objects are cached under `target/native/` in the package. An object
 is rebuilt when its source, a header it includes or any compile flag changes,
 and a copy of
 the package tree at another path builds its own objects. When the package
-directory is read-only, objects are cached under `hew-native/` in the system
+directory is read-only, objects are cached under `runtime/hew-native/` in the system
 temporary directory instead. A compile error stops the build with
 `E_NATIVE_COMPILE` and the compiler's own output.
 

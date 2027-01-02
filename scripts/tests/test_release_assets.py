@@ -242,8 +242,8 @@ class NativePackage(unittest.TestCase):
             root = Path(tmp)
             for name in [
                 "std/example.hew",
-                "hew-cabi/include/hew.h",
-                "hew-cabi/include/hew_host.h",
+                "runtime/hew-cabi/include/hew.h",
+                "runtime/hew-cabi/include/hew_host.h",
                 "scripts/debug/hew-gdb.py",
                 "scripts/debug/hew_lldb.py",
                 "LICENSE-MIT",

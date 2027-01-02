@@ -9,12 +9,12 @@ MIR path and the generated ABI inventory.
 
 | Boundary | Authority | Contract consumed downstream |
 | --- | --- | --- |
-| Source values | [`TypeFacts`](../../hew-types/src/type_facts.rs) and [`ValueClass`](../../hew-types/src/value_class.rs) | The exact concrete type determines copy, clone, destruction and resource behaviour. |
-| Ordinary callable parameters | [`SemParamPassing`](../../hew-sir/src/model.rs) | Read, borrow, mutable borrow and consuming parameters are explicit. |
-| Aggregate fields | [`AggregateFieldRecipe`](../../hew-sir/src/ownership.rs) | Ordered fields and their ownership come from checked type facts and exact shape descriptors. |
-| Runtime operations | [`RuntimeCallFamily`](../../hew-types/src/runtime_call.rs) and SIR lowering | A selected operation carries its typed arguments, result and transfer contract. |
-| Foreign resource boundaries | [`ExternOwnershipContract`](../../hew-types/src/ffi_contracts.rs) | Parameter ownership, nominal resource identity, result retention and release obligations must agree. |
-| Physical storage and calls | [`PhysicalModule`](../../hew-mir/src/physical.rs) | Checked operations acquire concrete layouts, carriers and cleanup actions before LLVM emission. |
+| Source values | [`TypeFacts`](../../compiler/hew-types/src/type_facts.rs) and [`ValueClass`](../../compiler/hew-types/src/value_class.rs) | The exact concrete type determines copy, clone, destruction and resource behaviour. |
+| Ordinary callable parameters | [`SemParamPassing`](../../compiler/hew-sir/src/model.rs) | Read, borrow, mutable borrow and consuming parameters are explicit. |
+| Aggregate fields | [`AggregateFieldRecipe`](../../compiler/hew-sir/src/ownership.rs) | Ordered fields and their ownership come from checked type facts and exact shape descriptors. |
+| Runtime operations | [`RuntimeCallFamily`](../../compiler/hew-types/src/runtime_call.rs) and SIR lowering | A selected operation carries its typed arguments, result and transfer contract. |
+| Foreign resource boundaries | [`ExternOwnershipContract`](../../compiler/hew-types/src/ffi_contracts.rs) | Parameter ownership, nominal resource identity, result retention and release obligations must agree. |
+| Physical storage and calls | [`PhysicalModule`](../../compiler/hew-mir/src/physical.rs) | Checked operations acquire concrete layouts, carriers and cleanup actions before LLVM emission. |
 | Published C ABI | [`cabi-surface.json`](../../scripts/cabi-surface.json) | Generated symbol signatures and classifications describe the exported surface. They do not establish source-language support. |
 
 Missing ownership facts are not evidence of borrowing. An ABI word shared by
@@ -26,8 +26,8 @@ it must not recover ownership from display names or pointer shapes.
 
 The maintained symbol rows are in
 [`runtime-export-classification.toml`](../../scripts/runtime-export-classification.toml).
-[`hew-types/build.rs`](../../hew-types/build.rs) projects their ownership data
-into the shared [`ffi_contracts`](../../hew-types/src/ffi_contracts.rs) table.
+[`compiler/hew-types/build.rs`](../../compiler/hew-types/build.rs) projects their ownership data
+into the shared [`ffi_contracts`](../../compiler/hew-types/src/ffi_contracts.rs) table.
 
 | Parameter disposition | Meaning |
 | --- | --- |
@@ -54,12 +54,12 @@ admission rules.
 
 | Operation | Ownership boundary |
 | --- | --- |
-| Actor construction | [`hew_actor_construct_native`](../../hew-runtime/src/actor/spawn.rs) consumes provisional state and its cleanup callbacks before init and start. Publication enables dispatch after both succeed; rollback joins terminal cleanup before returning the failure. |
-| Message admission | [`mailbox_native`](../../hew-runtime/src/mailbox_native.rs) retains the unaccepted request until admission transfers it. Cancellation and refusal release the owners still held by the operation. |
-| Reply observation | [`reply_channel_native`](../../hew-runtime/src/reply_channel_native.rs) separates completion readiness from taking the reply. An abandoned observer does not transfer cleanup to its former caller. |
-| Terminal observation | [`actor_native_close`](../../hew-runtime/src/actor_native_close.rs) publishes completion after terminal state cleanup. `closed` observes; `close` also requests termination. |
-| Supervisor teardown | [`supervisor`](../../hew-runtime/src/supervisor/mod.rs) owns child teardown and retained config destruction. Completion must follow that cleanup. |
-| Parked I/O | [`async_io` contracts](../../hew-types/src/runtime_call/async_io.rs) describe buffer loans and resume operations. Cancellation must make borrowed buffers quiescent before their owners are released. |
+| Actor construction | [`hew_actor_construct_native`](../../runtime/hew-runtime/src/actor/spawn.rs) consumes provisional state and its cleanup callbacks before init and start. Publication enables dispatch after both succeed; rollback joins terminal cleanup before returning the failure. |
+| Message admission | [`mailbox_native`](../../runtime/hew-runtime/src/mailbox_native.rs) retains the unaccepted request until admission transfers it. Cancellation and refusal release the owners still held by the operation. |
+| Reply observation | [`reply_channel_native`](../../runtime/hew-runtime/src/reply_channel_native.rs) separates completion readiness from taking the reply. An abandoned observer does not transfer cleanup to its former caller. |
+| Terminal observation | [`actor_native_close`](../../runtime/hew-runtime/src/actor_native_close.rs) publishes completion after terminal state cleanup. `closed` observes; `close` also requests termination. |
+| Supervisor teardown | [`supervisor`](../../runtime/hew-runtime/src/supervisor/mod.rs) owns child teardown and retained config destruction. Completion must follow that cleanup. |
+| Parked I/O | [`async_io` contracts](../../compiler/hew-types/src/runtime_call/async_io.rs) describe buffer loans and resume operations. Cancellation must make borrowed buffers quiescent before their owners are released. |
 
 A runtime export, a checker declaration or an inventory row is not an
 execution test. Native support requires the source program to pass through the

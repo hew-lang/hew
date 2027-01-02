@@ -60,7 +60,7 @@ rust_out
 .env.pre-release
 
 # LSP integration test artifacts (machine-local, not source)
-hew-lsp/.test-artifacts/
+tools/hew-lsp/.test-artifacts/
 
 # Scratchpad output directory (local tooling, not committed)
 out/

@@ -2,8 +2,8 @@
 
 > **Status note:** The runtime-handle owner and the `hew_runtime_new` /
 > `hew_runtime_retain` / `hew_runtime_release` / `hew_runtime_shutdown` C ABI
-> are implemented in `hew-runtime/src/runtime.rs` and
-> `hew-runtime/src/runtime_handle.rs`. No `*_with_runtime` variants are
+> are implemented in `runtime/hew-runtime/src/runtime.rs` and
+> `runtime/hew-runtime/src/runtime_handle.rs`. No `*_with_runtime` variants are
 > exported, and the scheduler-shutdown, runtime-cleanup, registry and
 > actor-send functions named below are runtime-internal: a compiled program
 > shuts the runtime down from its own close path, and an embedder that owns a
@@ -23,37 +23,37 @@ The runtime is process-scoped today. The new handle API must first make these
 surfaces owned by a `Runtime`, then keep the existing exported symbols as
 compatibility shims over one default runtime:
 
-- Native scheduler: `hew-runtime/src/scheduler.rs:125-148` defines
+- Native scheduler: `runtime/hew-runtime/src/scheduler.rs:125-148` defines
   `SCHEDULER: AtomicPtr<Scheduler>` and `get_scheduler()`. The current comment
   explicitly chooses `AtomicPtr` because shutdown can drop and later re-create
   the scheduler.
-- Native scheduler cleanup: `hew-runtime/src/scheduler.rs:459-492` stops the
+- Native scheduler cleanup: `runtime/hew-runtime/src/scheduler.rs:459-492` stops the
   periodic ticker, reaps workers, frees supervisors, cleans live actors, clears
   the registry, and drops the scheduler.
-- Native scheduler shutdown: `hew-runtime/src/scheduler.rs:427-447` joins
+- Native scheduler shutdown: `runtime/hew-runtime/src/scheduler.rs:427-447` joins
   workers, writes exit profiler data, then fires `session_reset()`. This is
   separate from `hew_runtime_cleanup()` today, but `Runtime::drop` must preserve
   the combined lifecycle invariant.
 - Live actors:
-  `hew-runtime/src/lifetime/live_actors.rs:43`,
-  `hew-runtime/src/lifetime/live_actors.rs:179-184`, and
-  `hew-runtime/src/lifetime/live_actors.rs:188-214` own the live-actor map and
-  deferred actor-free thread joins. `hew-runtime/src/actor.rs:553-565` drains
+  `runtime/hew-runtime/src/lifetime/live_actors.rs:43`,
+  `runtime/hew-runtime/src/lifetime/live_actors.rs:179-184`, and
+  `runtime/hew-runtime/src/lifetime/live_actors.rs:188-214` own the live-actor map and
+  deferred actor-free thread joins. `runtime/hew-runtime/src/actor.rs:553-565` drains
   both during cleanup.
-- Actor id allocation: `hew-runtime/src/actor.rs:371` owns
+- Actor id allocation: `runtime/hew-runtime/src/actor.rs:371` owns
   `NEXT_ACTOR_SERIAL`, which must move with the live-actor registry so
   explicit-handle APIs can treat actor ids as runtime-local.
 - Shutdown globals:
-  `hew-runtime/src/shutdown.rs:40-62` owns `SHUTDOWN_PHASE` and
+  `runtime/hew-runtime/src/shutdown.rs:40-62` owns `SHUTDOWN_PHASE` and
   `TOP_LEVEL_SUPERVISORS`.
 - Timer globals:
-  `hew-runtime/src/timer_periodic.rs:34-37` owns `GLOBAL_WHEEL`,
+  `runtime/hew-runtime/src/timer_periodic.rs:34-37` owns `GLOBAL_WHEEL`,
   `TICKER_RUNNING`, `TICKER_STOP`, and `TICKER_HANDLE`;
-  `hew-runtime/src/timer_wheel.rs:63-67` defines the heap-owned wheel.
-- Session reset hooks: `hew-runtime/src/session.rs:36-61` owns `RESET_HOOKS`
+  `runtime/hew-runtime/src/timer_wheel.rs:63-67` defines the heap-owned wheel.
+- Session reset hooks: `runtime/hew-runtime/src/session.rs:36-61` owns `RESET_HOOKS`
   and fires hooks in registration order.
 - wasm32 process driver:
-  `hew-runtime/src/driver.rs` owns the single-threaded timer wheel and
+  `runtime/hew-runtime/src/driver.rs` owns the single-threaded timer wheel and
   readiness step the parked root runs inline.
 
 ## Pinned `Runtime` field set
@@ -93,12 +93,12 @@ pub struct Runtime {
 Field meanings:
 
 - `SchedulerState` is the state currently hidden behind
-  `hew-runtime/src/scheduler.rs::Scheduler`: worker handles, global queue,
+  `runtime/hew-runtime/src/scheduler.rs::Scheduler`: worker handles, global queue,
   local queues, stealers, parkers, worker-count metadata, and the native
   shutdown flag. wasm32 has no worker threads: the process itself is the
-  driver (`hew-runtime/src/driver.rs`).
+  driver (`runtime/hew-runtime/src/driver.rs`).
 - `LiveActorsState` owns the `HashMap<ActorId, ActorPtr>` currently held in
-  `hew-runtime/src/lifetime/live_actors.rs`. `DeferredActorFreeThreads` is
+  `runtime/hew-runtime/src/lifetime/live_actors.rs`. `DeferredActorFreeThreads` is
   native-only but must still be owned by the runtime on native targets because
   cleanup waits for those joins before draining the map.
 - `next_actor_serial` moves with the actor registry. For explicit-handle APIs an
@@ -134,27 +134,27 @@ Required order:
 1. Atomically move `drop_state` out of `running`. A second destroy returns
    without touching fields.
 2. Stop the periodic ticker and free the timer wheel, matching the first cleanup
-   step in `hew_runtime_cleanup()` (`hew-runtime/src/scheduler.rs:461-463`)
+   step in `hew_runtime_cleanup()` (`runtime/hew-runtime/src/scheduler.rs:461-463`)
    and the ticker shutdown contract in
-   `hew-runtime/src/timer_periodic.rs:358-405`.
+   `runtime/hew-runtime/src/timer_periodic.rs:358-405`.
 3. Tear down workers with the reaper-promotion path, matching
    `teardown_workers(get_scheduler(), None, true)` in
-   `hew-runtime/src/scheduler.rs:465-468`. This must join or detach every
+   `runtime/hew-runtime/src/scheduler.rs:465-468`. This must join or detach every
    worker before actor, timer, registry, or supervisor memory can be reclaimed.
 4. Write exit profiler data before reset hooks if the profiler feature is
    active, preserving `hew_sched_shutdown()`'s ordering at
-   `hew-runtime/src/scheduler.rs:435-446`.
+   `runtime/hew-runtime/src/scheduler.rs:435-446`.
 5. Fire this runtime's `reset_hooks` in registration order, preserving the
-   `hew-runtime/src/session.rs:48-61` hook contract. Hooks must not come after
+   `runtime/hew-runtime/src/session.rs:48-61` hook contract. Hooks must not come after
    registry or dispatch-type cleanup if those hooks need the side tables to be
    present.
 6. Free registered top-level supervisors, matching
-   `hew-runtime/src/scheduler.rs:469-474`.
-7. Drain live actors and finalize actor cleanup, matching `hew-runtime/src/actor.rs:553-565`.
+   `runtime/hew-runtime/src/scheduler.rs:469-474`.
+7. Drain live actors and finalize actor cleanup, matching `runtime/hew-runtime/src/actor.rs:553-565`.
 8. Clear the per-runtime name registry, matching
-   `hew-runtime/src/scheduler.rs:479-480`.
+   `runtime/hew-runtime/src/scheduler.rs:479-480`.
 9. Drop scheduler queues, deques, stealers, parkers, and worker metadata last,
-   matching `hew-runtime/src/scheduler.rs:490-491`.
+   matching `runtime/hew-runtime/src/scheduler.rs:490-491`.
 10. Mark `drop_state` complete.
 
 The current public API splits this lifecycle between `hew_sched_shutdown()` and
@@ -185,11 +185,11 @@ Rationale:
 
 - The current scheduler intentionally uses `AtomicPtr` rather than `OnceLock`
   because shutdown drops the allocation and tests may reinitialize it
-  (`hew-runtime/src/scheduler.rs:125-129`).
+  (`runtime/hew-runtime/src/scheduler.rs:125-129`).
 - `OnceLock<&'static Runtime>` would either leak the default runtime forever or
   require an additional indirection that can be cleared. Leaking would conflict
   with `hew_runtime_cleanup()`'s documented purpose of freeing runtime
-  resources (`hew-runtime/src/scheduler.rs:449-458`).
+  resources (`runtime/hew-runtime/src/scheduler.rs:449-458`).
 - `AtomicPtr` keeps the legacy no-op second init behaviour expressible:
   `hew_sched_init()` installs the default once; concurrent calls that lose the
   compare-exchange drop their candidate and return success.
@@ -241,7 +241,7 @@ hooks without hidden process globals.
 
 Decision criteria before claiming multi-runtime WASM support:
 
-1. `hew-runtime/src/driver.rs` owns all run-queue, actor, and reset
+1. `runtime/hew-runtime/src/driver.rs` owns all run-queue, actor, and reset
    state through `Runtime`, not module statics.
 2. No WASM exported `*_with_runtime` symbol ignores a non-null runtime handle.
 3. Timer and bridge metadata are per-runtime or explicitly proven immutable.

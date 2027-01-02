@@ -1,6 +1,6 @@
 [[case]]
 id = "task_entry_composite_cancel_happy_path"
-intent = "#2437 Validation candidate #2: happy-path non-regression for the TaskEntry adapter's composite-return cancel-exit fix (emit_cancel_trap_or_return, hew-codegen-rs/src/llvm.rs)."
+intent = "#2437 Validation candidate #2: happy-path non-regression for the TaskEntry adapter's composite-return cancel-exit fix (emit_cancel_trap_or_return, compiler/hew-codegen/src/llvm.rs)."
 source = "../vertical-slice/accept/task_entry_composite_cancel_happy_path.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

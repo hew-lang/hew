@@ -8,11 +8,11 @@ note: >-
   protects that boundary. Source scopes, diagnostic rendering and external ABI
   spelling tables may retain their lexical keys.
 files:
-  - "hew-types/src/**"
-  - "hew-hir/src/**"
-  - "hew-analysis/src/**"
-  - "hew-mir/src/**"
-  - "hew-codegen-rs/src/**"
+  - "compiler/hew-types/src/**"
+  - "compiler/hew-hir/src/**"
+  - "tools/hew-analysis/src/**"
+  - "compiler/hew-mir/src/**"
+  - "compiler/hew-codegen/src/**"
 ignores:
   - "**/tests/**"
   - "**/test/**"

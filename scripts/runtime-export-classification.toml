@@ -1,6 +1,6 @@
 # Stable JIT host ABI classification for hew-runtime exports.
 #
-# The verifier treats every #[no_mangle] extern "C" fn in hew-runtime/src/
+# The verifier treats every #[no_mangle] extern "C" fn in runtime/hew-runtime/src/
 # as part of the candidate host ABI and requires it to appear exactly once
 # in one of the three lists below. Keep entries sorted for stable diffs.
 #
@@ -10,9 +10,9 @@
 # A row exists for a symbol only when a real consumer reads it: the
 # checker consults contracts for source-declarable `extern "rt"` symbols
 # (absence is the fail-closed "no mint" default), and a handful of
-# runtime-call families look up rows by C symbol (see hew-sir/src/resource.rs,
-# hew-types/src/runtime_call.rs, hew-types/src/runtime_call/file_resources.rs,
-# hew-types/src/check/registration/). Do not add a row just to lower a count.
+# runtime-call families look up rows by C symbol (see compiler/hew-sir/src/resource.rs,
+# compiler/hew-types/src/runtime_call.rs, compiler/hew-types/src/runtime_call/file_resources.rs,
+# compiler/hew-types/src/check/registration/). Do not add a row just to lower a count.
 #
 #   result = "fresh" | "owned" | "retained" | "borrowed" | "none"
 #   params = ["borrow" | "consume" | "retain", ...]
@@ -68,11 +68,11 @@
 # release; it may preserve a consumed input address. A
 # shared-refcount oracle requires the same live address, an exact refcount bump,
 # and validity in both release orders. Those oracles are
-# hew-runtime/tests/{last_error_result_retention,string_result_retention,
+# runtime/hew-runtime/tests/{last_error_result_retention,string_result_retention,
 # identity_format_result_retention,os_io_string_result_retention}.rs,
-# hew-std/src/{last_error_retention,string_result_retention,
+# runtime/hew-std/src/{last_error_retention,string_result_retention,
 # os_io_string_retention,websocket_string_result_retention}.rs, and
-# hew-std/src/http/string_result_retention.rs (hew-lang/hew#2828).
+# runtime/hew-std/src/http/string_result_retention.rs (hew-lang/hew#2828).
 #
 # Those criteria do not catch one shape: a callee that allocates fresh, hands
 # the caller a genuinely sole-owned buffer, and separately stashes a raw
@@ -1493,7 +1493,7 @@ discharge-depth = "none"
 # storage in its carrier and uses hew_callable_drop.
 
 # string accessors reached as `#[extern_symbol]` methods on `string` --
-# hew-runtime/src/string.rs. Every one borrows its handles through
+# runtime/hew-runtime/src/string.rs. Every one borrows its handles through
 # string_as_str / string_as_bytes and returns a scalar, so no owner crosses the
 # boundary in either direction and the caller keeps every handle it passed.
 [[ownership.contracts]]
@@ -1618,7 +1618,7 @@ discharge-depth = "none"
 
 
 # bytes accessors reached as `#[extern_symbol]` methods on `bytes` --
-# hew-runtime/src/bytes.rs. These read or mutate the caller's BytesTriple in
+# runtime/hew-runtime/src/bytes.rs. These read or mutate the caller's BytesTriple in
 # place (copy-on-write where the backing is shared) and never take the triple
 # away; hew_bytes_clear releases the backing and leaves the caller's slot
 # empty, which is still the caller's own value. hew_bytes_append takes the
@@ -1665,7 +1665,7 @@ params = ["borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# Vec accessors in hew-runtime/src/vec.rs and hew-runtime/src/string.rs.
+# Vec accessors in runtime/hew-runtime/src/vec.rs and runtime/hew-runtime/src/string.rs.
 # hew_vec_clear releases the elements and keeps the vector. join borrows both
 # arguments and builds a new string, whose retention axis stays unanswered so
 # no caller-side release is minted for it.
@@ -1728,7 +1728,7 @@ params = []
 release-symbol = ""
 discharge-depth = "none"
 
-# Scalar i32 exit-status query (hew-runtime/src/exit_status.rs); no parameters,
+# Scalar i32 exit-status query (runtime/hew-runtime/src/exit_status.rs); no parameters,
 # nothing owned crosses the boundary.
 [[ownership.contracts]]
 symbol = "hew_bench_record"
@@ -1816,7 +1816,7 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "shared-refcount"
 
-# hew-runtime/src/vec.rs:2771-2793 returns an alias invalidated by vec mutation.
+# runtime/hew-runtime/src/vec.rs:2771-2793 returns an alias invalidated by vec mutation.
 [[ownership.contracts]]
 symbol = "hew_vec_get_owned"
 result = "borrowed"
@@ -1824,7 +1824,7 @@ params = ["borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# hew-runtime/src/trait_object.rs:426-447 consumes the trait object stored in
+# runtime/hew-runtime/src/trait_object.rs:426-447 consumes the trait object stored in
 # the pointed-to two-word slot: vtable slot 0 (`drop_in_place`) runs on the
 # concrete value, `hew_dyn_box_free` releases the box with the vtable's exact
 # (size, align), and both slot words are nulled. Null slot / null data word
@@ -1837,7 +1837,7 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# hew-std/src/markdown.rs:38-56 allocates rendered HTML.
+# runtime/hew-std/src/markdown.rs:38-56 allocates rendered HTML.
 [[ownership.contracts]]
 symbol = "hew_markdown_to_html"
 result = "fresh"
@@ -1846,7 +1846,7 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# hew-std/src/markdown.rs:59-79 allocates sanitized rendered HTML.
+# runtime/hew-std/src/markdown.rs:59-79 allocates sanitized rendered HTML.
 [[ownership.contracts]]
 symbol = "hew_markdown_to_html_safe"
 result = "fresh"
@@ -1855,7 +1855,7 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# hew-runtime/src/vec.rs:323-348 allocates an empty plain vector.
+# runtime/hew-runtime/src/vec.rs:323-348 allocates an empty plain vector.
 [[ownership.contracts]]
 symbol = "hew_vec_new_with_elem_size"
 result = "fresh"
@@ -1863,7 +1863,7 @@ params = ["borrow"]
 release-symbol = "hew_vec_free"
 discharge-depth = "shallow"
 
-# hew-runtime/src/vec.rs:352-366 allocates an i32 vector.
+# runtime/hew-runtime/src/vec.rs:352-366 allocates an i32 vector.
 [[ownership.contracts]]
 symbol = "hew_vec_new"
 result = "fresh"
@@ -1871,7 +1871,7 @@ params = []
 release-symbol = "hew_vec_free"
 discharge-depth = "shallow"
 
-# hew-runtime/src/vec.rs:430-445 allocates a string-owning vector.
+# runtime/hew-runtime/src/vec.rs:430-445 allocates a string-owning vector.
 [[ownership.contracts]]
 symbol = "hew_vec_new_str"
 result = "fresh"
@@ -1879,7 +1879,7 @@ params = []
 release-symbol = "hew_vec_free"
 discharge-depth = "deep"
 
-# hew-runtime/src/vec.rs:448-462 allocates an i64 vector.
+# runtime/hew-runtime/src/vec.rs:448-462 allocates an i64 vector.
 [[ownership.contracts]]
 symbol = "hew_vec_new_i64"
 result = "fresh"
@@ -1887,7 +1887,7 @@ params = []
 release-symbol = "hew_vec_free"
 discharge-depth = "shallow"
 
-# hew-runtime/src/vec.rs:465-479 allocates an f64 vector.
+# runtime/hew-runtime/src/vec.rs:465-479 allocates an f64 vector.
 [[ownership.contracts]]
 symbol = "hew_vec_new_f64"
 result = "fresh"
@@ -1895,7 +1895,7 @@ params = []
 release-symbol = "hew_vec_free"
 discharge-depth = "shallow"
 
-# hew-runtime/src/vec.rs:510-537 allocates an i32 vector from borrowed bytes.
+# runtime/hew-runtime/src/vec.rs:510-537 allocates an i32 vector from borrowed bytes.
 [[ownership.contracts]]
 symbol = "hew_vec_new_with_layout"
 result = "fresh"
@@ -1960,7 +1960,7 @@ params = ["borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# hew-runtime/src/vec.rs:2636-2650 allocates an owned-element vector.
+# runtime/hew-runtime/src/vec.rs:2636-2650 allocates an owned-element vector.
 [[ownership.contracts]]
 symbol = "hew_vec_new_with_elem_layout"
 result = "fresh"
@@ -1968,7 +1968,7 @@ params = ["borrow"]
 release-symbol = "hew_vec_free_owned"
 discharge-depth = "deep"
 
-# hew-runtime/src/vec.rs:1183-1224 allocates a deep-cloned owned slice.
+# runtime/hew-runtime/src/vec.rs:1183-1224 allocates a deep-cloned owned slice.
 [[ownership.contracts]]
 symbol = "hew_vec_slice_range_owned"
 result = "fresh"
@@ -1976,7 +1976,7 @@ params = ["borrow", "borrow", "borrow"]
 release-symbol = "hew_vec_free_owned"
 discharge-depth = "deep"
 
-# hew-runtime/src/vec.rs retains the existing vector backing via its atomic owner count.
+# runtime/hew-runtime/src/vec.rs retains the existing vector backing via its atomic owner count.
 [[ownership.contracts]]
 symbol = "hew_vec_clone"
 result = "retained"
@@ -1994,7 +1994,7 @@ release-symbol = "hew_vec_free_owned"
 discharge-depth = "deep"
 result-retention = "shared-refcount"
 
-# hew-runtime/src/vec.rs:2641-2658 byte-moves the element into a fresh slot with no
+# runtime/hew-runtime/src/vec.rs:2641-2658 byte-moves the element into a fresh slot with no
 # clone; the source temp is dead after the call. params: Vec receiver (borrow),
 # element data ptr (consume — its heap transfers to the Vec slot). The Vec then
 # owns the element; the slot is released by hew_vec_free_owned, so no per-call
@@ -2006,7 +2006,7 @@ params = ["borrow", "consume"]
 release-symbol = ""
 discharge-depth = "none"
 
-# hew-runtime/src/vec.rs:2820-2843 drops the replaced element, then byte-moves the
+# runtime/hew-runtime/src/vec.rs:2820-2843 drops the replaced element, then byte-moves the
 # new element into the slot with no clone; the source temp is dead after the call.
 # params: Vec receiver (borrow), index i64 (borrow — a by-value scalar), element
 # data ptr (consume — its heap transfers to the Vec slot).
@@ -2029,10 +2029,10 @@ discharge-depth = "shallow"
 # ── std-used extern surface (derived by reading each runtime implementation;
 # per-family provenance in the comments below) ──
 
-# process environment / identity — hew-runtime/src/env.rs. String results are
+# process environment / identity — runtime/hew-runtime/src/env.rs. String results are
 # string_to_malloc/str_to_malloc header-aware allocations (fresh); key/value
 # params are read via CStr::from_ptr (borrow). Their transfer retention is
-# measured by hew-runtime/tests/os_io_string_result_retention.rs (R1/R2/R3).
+# measured by runtime/hew-runtime/tests/os_io_string_result_retention.rs (R1/R2/R3).
 [[ownership.contracts]]
 symbol = "hew_args_count"
 result = "none"
@@ -2116,7 +2116,7 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# runtime error/control singles — hew-runtime/src/lib.rs (hew_clear_error).
+# runtime error/control singles — runtime/hew-runtime/src/lib.rs (hew_clear_error).
 [[ownership.contracts]]
 symbol = "hew_clear_error"
 result = "none"
@@ -2124,7 +2124,7 @@ params = []
 release-symbol = ""
 discharge-depth = "none"
 
-# stdio — hew-runtime/src/stdio.rs. write/write_err read their C-string operand
+# stdio — runtime/hew-runtime/src/stdio.rs. write/write_err read their C-string operand
 # only. Standard input is the waiting hew_async_stdin_read_line operation.
 [[ownership.contracts]]
 symbol = "hew_stdin_unread"
@@ -2174,7 +2174,7 @@ params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# logging — hew-runtime/src/log_core.rs. hew_log_emit/_ex read msg via
+# logging — runtime/hew-runtime/src/log_core.rs. hew_log_emit/_ex read msg via
 # cstr_to_str (borrow); hew_log_encode_field_value returns a malloc_cstring
 # copy (fresh).
 [[ownership.contracts]]
@@ -2227,7 +2227,7 @@ params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# string singles — hew-runtime/src/string.rs. hew_string_drop is THE universal
+# string singles — runtime/hew-runtime/src/string.rs. hew_string_drop is THE universal
 # String release (free_cstring; consume). hew_char_to_string allocates a fresh
 # string; the string transformation rows below return one independently
 # releasable share; hew_string_to_bytes forwards to bytes.rs hew_bytes_from_str
@@ -2545,7 +2545,7 @@ params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# bytes construction — hew-runtime/src/bytes.rs hew_bytes_from_str copies the
+# bytes construction — runtime/hew-runtime/src/bytes.rs hew_bytes_from_str copies the
 # borrowed C string into a fresh rc=1 bytes buffer.
 [[ownership.contracts]]
 symbol = "hew_bytes_from_str"
@@ -2554,7 +2554,7 @@ params = ["borrow"]
 release-symbol = "hew_bytes_drop"
 discharge-depth = "shallow"
 
-# stream error channel — hew-runtime/src/stream_error.rs. hew_stream_last_error
+# stream error channel — runtime/hew-runtime/src/stream_error.rs. hew_stream_last_error
 # returns an alloc_cstring_from_str header-aware string (fresh); the errno/kind
 # probes are scalar.
 # Non-consuming presence probe: extern C bool, no arguments or owned result.
@@ -2616,7 +2616,7 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# streams and sinks — hew-runtime/src/stream.rs. hew_stream_channel and
+# streams and sinks — runtime/hew-runtime/src/stream.rs. hew_stream_channel and
 # hew_tcp_stream_from_conn hand back a Box'd HewStreamPair whose free also
 # drops unextracted handles (deep). hew_stream_pair_sink/_stream (and _bytes
 # aliases) null-out the pair slot and MOVE the handle to the caller (fresh;
@@ -2914,7 +2914,7 @@ params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# random — hew-runtime/src/random.rs. Scalar RNG surface; the vec-taking
+# random — runtime/hew-runtime/src/random.rs. Scalar RNG surface; the vec-taking
 # entries (choices_vec, shuffle_i64) mutate the borrowed HewVec in place.
 [[ownership.contracts]]
 symbol = "hew_random_choices_vec"
@@ -3080,7 +3080,7 @@ params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# file I/O — hew-runtime/src/file_io.rs. Path/content params are borrowed C
+# file I/O — runtime/hew-runtime/src/file_io.rs. Path/content params are borrowed C
 # strings; hew_file_read returns a fresh string, hew_file_read_bytes a fresh
 # bytes buffer, hew_fs_list_dir a fresh Vec<string> (hew_vec_free discharges
 # the element strings: deep). The string transfer is measured by the OS/I/O
@@ -3266,10 +3266,10 @@ params = ["borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# path / glob — hew-runtime/src/path.rs. hew_glob returns a Box'd
+# path / glob — runtime/hew-runtime/src/path.rs. hew_glob returns a Box'd
 # HewGlobResult (freed by hew_glob_free); hew_glob_get and hew_path_absolute
 # return str_to_malloc strings (fresh). The getter/error/path copies are
-# measured by hew-runtime/tests/os_io_string_result_retention.rs.
+# measured by runtime/hew-runtime/tests/os_io_string_result_retention.rs.
 [[ownership.contracts]]
 symbol = "hew_glob"
 result = "fresh"
@@ -3344,7 +3344,7 @@ params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# TCP transport — hew-runtime/src/transport.rs. `Listener` and `Connection`
+# TCP transport — runtime/hew-runtime/src/transport.rs. `Listener` and `Connection`
 # are affine table-entry owners even though their C ABI is a scalar c_int. The
 # read/write/accept/timeout/validity operations borrow the handle; close and
 # the stream bridge consume it and remove the table entry. The latter facts are
@@ -3482,10 +3482,10 @@ resource-param-types = ["std.net.Connection"]
 release-symbol = ""
 discharge-depth = "none"
 
-# DNS — hew-std/src/dns.rs. lookup_host(_timed) return owned managed strings;
+# DNS — runtime/hew-std/src/dns.rs. lookup_host(_timed) return owned managed strings;
 # resolve(_timed) return a fresh Vec<string> built with hew_vec_new_str /
 # hew_vec_push_str (hew_vec_free discharges element strings: deep). The numeric
-# loopback R1/R2/R3 witness lives in hew-std/src/os_io_string_retention.rs.
+# loopback R1/R2/R3 witness lives in runtime/hew-std/src/os_io_string_retention.rs.
 [[ownership.contracts]]
 symbol = "hew_dns_lookup_host"
 result = "fresh"
@@ -3501,7 +3501,7 @@ params = ["borrow"]
 release-symbol = "hew_vec_free"
 discharge-depth = "deep"
 
-# crypto digests — hew-std/src/crypto.rs. BytesTriple params are read via
+# crypto digests — runtime/hew-std/src/crypto.rs. BytesTriple params are read via
 # bytes_slice_from_triple (borrow); results are fresh bytes via
 # hew_bytes_from_static copies.
 [[ownership.contracts]]
@@ -3533,7 +3533,7 @@ release-symbol = "hew_bytes_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# compression — hew-std/src/compress.rs. Borrowed BytesTriple in, fresh
+# compression — runtime/hew-std/src/compress.rs. Borrowed BytesTriple in, fresh
 # BytesTriple out (bytes_triple_from_slice → hew_bytes_from_static).
 [[ownership.contracts]]
 symbol = "hew_compress_decode"
@@ -3559,7 +3559,7 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# msgpack — hew-std/src/msgpack.rs. from_json returns fresh bytes; to_json returns a fresh
+# msgpack — runtime/hew-std/src/msgpack.rs. from_json returns fresh bytes; to_json returns a fresh
 # string.
 [[ownership.contracts]]
 symbol = "hew_msgpack_from_json_hew"
@@ -3585,7 +3585,7 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# signing — hew-std/src/sign.rs. Keys are runtime-owned handles released by
+# signing — runtime/hew-std/src/sign.rs. Keys are runtime-owned handles released by
 # hew_sign_key_free; bytes params are borrowed and bytes results are fresh.
 [[ownership.contracts]]
 symbol = "hew_sign_key_generate"
@@ -3674,7 +3674,7 @@ params = ["borrow", "borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# authenticated encryption — hew-std/src/encrypt.rs. Key/ciphertext are
+# authenticated encryption — runtime/hew-std/src/encrypt.rs. Key/ciphertext are
 # borrowed; seal/open results are fresh strings.
 [[ownership.contracts]]
 symbol = "hew_encrypt_last_open_error_code"
@@ -3756,7 +3756,7 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# JWT — hew-std/src/jwt.rs. Token/secret/payload strings are borrowed;
+# JWT — runtime/hew-std/src/jwt.rs. Token/secret/payload strings are borrowed;
 # encode/decode return fresh JSON/token strings.
 [[ownership.contracts]]
 symbol = "hew_jwt_decode_hew"
@@ -3797,7 +3797,7 @@ params = []
 release-symbol = ""
 discharge-depth = "none"
 
-# password hashing — hew-std/src/password.rs. Borrowed inputs; Argon2id hash
+# password hashing — runtime/hew-std/src/password.rs. Borrowed inputs; Argon2id hash
 # results are fresh strings.
 [[ownership.contracts]]
 symbol = "hew_password_hash"
@@ -3814,7 +3814,7 @@ params = ["borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# UUID — hew-std/src/uuid.rs. v4/v7 return fresh formatted strings.
+# UUID — runtime/hew-std/src/uuid.rs. v4/v7 return fresh formatted strings.
 [[ownership.contracts]]
 symbol = "hew_uuid_v4"
 result = "fresh"
@@ -3831,7 +3831,7 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# URL — hew-std/src/url.rs. parse/join return Box'd HewUrl handles (freed by
+# URL — runtime/hew-std/src/url.rs. parse/join return Box'd HewUrl handles (freed by
 # hew_url_free); component getters return owned managed strings.
 [[ownership.contracts]]
 symbol = "hew_url_fragment"
@@ -3916,7 +3916,7 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# HTTP server — hew-std/src/http/server.rs. server_new and an accept return
+# HTTP server — runtime/hew-std/src/http/server.rs. server_new and an accept return
 # Box'd handles; respond_* take the responder out of the borrowed request but
 # the handle itself stays caller-owned (freed by hew_http_request_free).
 # respond_stream hands back an owned HewSink; request_headers builds a fresh
@@ -4077,7 +4077,7 @@ resource-param-types = ["std.net.http.server.Server", ""]
 release-symbol = ""
 discharge-depth = "none"
 
-# HTTP client — hew-std/src/http/client.rs. request_hew borrows its
+# HTTP client — runtime/hew-std/src/http/client.rs. request_hew borrows its
 # Vec<(String,String)> headers and returns a Box'd HewHttpResponse whose free
 # releases the owned body (deep). Body/header getters copy managed strings;
 # response_headers builds a fresh owned-element Vec (hew_vec_free_owned deep).
@@ -4211,7 +4211,7 @@ resource-param-types = ["std.net.http.client.Upload", ""]
 release-symbol = ""
 discharge-depth = "none"
 
-# WebSocket — hew-std/src/websocket.rs. connect/server_accept return Box'd
+# WebSocket — runtime/hew-std/src/websocket.rs. connect/server_accept return Box'd
 # HewWsConn handles (Box::from_raw in hew_ws_close). recv_next holds the
 # received payload inside the connection; take_text/take_binary hand it out as
 # a fresh managed string or bytes. Active-mode registration is
@@ -4333,7 +4333,7 @@ resource-param-types = ["std.net.websocket.Server"]
 release-symbol = ""
 discharge-depth = "none"
 
-# TLS — hew-std/src/tls.rs. connect returns a Box'd HewTlsStream consumed by
+# TLS — runtime/hew-std/src/tls.rs. connect returns a Box'd HewTlsStream consumed by
 # hew_tls_close. hew_tls_read_result returns a repr(C) struct whose .data
 # field is a fresh owned BytesTriple (released via hew_bytes_drop); the write
 # bridge only reads its borrowed BytesTriple. Active-mode registration is
@@ -4389,7 +4389,7 @@ result-retention = "transferred"
 # The `data` field is a fresh refcount-1 bytes allocation copied out of the
 # decrypted read buffer (`read_tls_vec` -> `hew_bytes_from_static`); the stream
 # keeps no pointer into it, which
-# hew-std/src/tls.rs::read_result_transfers_the_decrypted_buffer measures over a
+# runtime/hew-std/src/tls.rs::read_result_transfers_the_decrypted_buffer measures over a
 # real loopback handshake.
 [[ownership.contracts]]
 symbol = "hew_tls_read_result"
@@ -4408,7 +4408,7 @@ resource-param-types = ["std.net.tls.TlsStream", ""]
 release-symbol = ""
 discharge-depth = "none"
 
-# SMTP — hew-std/src/smtp.rs. connect returns a Box'd HewSmtpConn handle
+# SMTP — runtime/hew-std/src/smtp.rs. connect returns a Box'd HewSmtpConn handle
 # consumed by hew_smtp_close; send borrows its string params.
 [[ownership.contracts]]
 symbol = "hew_smtp_close"
@@ -4451,7 +4451,7 @@ resource-param-types = ["std.net.smtp.Conn", "", "", "", "", ""]
 release-symbol = ""
 discharge-depth = "none"
 
-# QUIC — hew-std/src/quic.rs. Endpoint/conn/stream/event handles are Box'd;
+# QUIC — runtime/hew-std/src/quic.rs. Endpoint/conn/stream/event handles are Box'd;
 # the close entries (endpoint_close, conn_disconnect, stream_close,
 # event_free) Box::from_raw (consume). Producers hand back the matching owned
 # handle; *_last_error / *_addr return owned managed strings; stream_recv(_
@@ -4815,7 +4815,7 @@ resource-param-types = ["std.net.quic.QUICStream", ""]
 release-symbol = ""
 discharge-depth = "none"
 
-# Data values — hew-std/src/data_value.rs. Every value producer, the getters
+# Data values — runtime/hew-std/src/data_value.rs. Every value producer, the getters
 # that copy a child out included, returns a boxed HewDataValue whose whole tree
 # hew_data_free releases (deep). An edit borrows its target and consumes the
 # child; the text producers return fresh managed strings.
@@ -5024,7 +5024,7 @@ params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# XML — hew-std/src/xml.rs. parse and get_child (clone-out) return Box'd
+# XML — runtime/hew-std/src/xml.rs. parse and get_child (clone-out) return Box'd
 # HewXmlNode trees released by hew_xml_free (deep); tag/text/attribute/error/
 # to_string return owned managed strings released with hew_string_drop.
 [[ownership.contracts]]
@@ -5102,7 +5102,7 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# regex — hew-std/src/regex.rs. new/clone return Box'd HewRegex handles
+# regex — runtime/hew-std/src/regex.rs. new/clone return Box'd HewRegex handles
 # (hew_regex_free). Match/capture entries borrow the regex and text; the
 # Vec<string> producers build fresh vecs via hew_vec_new_str/hew_vec_push_str
 # (hew_vec_free deep); find/replace return owned managed strings.
@@ -5192,7 +5192,7 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# protobuf — hew-std/src/protobuf.rs. msg_new returns a Box'd HewProtoMsg
+# protobuf — runtime/hew-std/src/protobuf.rs. msg_new returns a Box'd HewProtoMsg
 # (hew_proto_msg_free drops owned field storage: deep); setters borrow the
 # message and copy their operands; getters are scalar reads.
 [[ownership.contracts]]

@@ -144,9 +144,9 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: hew-wasm-host/package-lock.json
+          cache-dependency-path: web/hew-wasm-host/package-lock.json
       - name: Install Chromium from the host's Playwright lock
         run: |
-          npm --prefix hew-wasm-host ci --ignore-scripts
-          hew-wasm-host/node_modules/.bin/playwright install --with-deps chromium
+          npm --prefix web/hew-wasm-host ci --ignore-scripts
+          web/hew-wasm-host/node_modules/.bin/playwright install --with-deps chromium
       - run: make browser-parity BROWSER_PARITY_ARGS="--jobs 4 --partition ${{ strategy.job-index }}/${{ strategy.job-total }}"

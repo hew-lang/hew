@@ -136,7 +136,7 @@ def main() -> None:
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     outputs = {
-        "hew-cabi/src/hash_policy.rs": rust(),
+        "runtime/hew-cabi/src/hash_policy.rs": rust(),
     }
     for name, contents in outputs.items():
         path = ROOT / name

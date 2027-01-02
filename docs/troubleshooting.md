@@ -69,7 +69,7 @@ What to check:
   alone, but `hew run` and `hew build` also need the combined runtime +
   stdlib staticlib (`libhew_native.a` on Unix, `hew_native.lib` on Windows) in
   the Cargo output. Run
-  `make stdlib` (equivalent to `cargo build -p hew-lib`) once, or use
+  `make stdlib` (equivalent to `cargo build -p hew-native`) once, or use
   `make hew-native` to build the driver and the staticlib together in one
   step. This does not affect an installed release binary — the release
   artifacts already bundle `libhew.a`, so a downloaded or packaged `hew` works
@@ -391,7 +391,7 @@ What to check:
 
 ## Related docs
 
-- [`../hew-cli/README.md`](../hew-cli/README.md) — CLI command reference
+- [`../tools/hew-cli/README.md`](../tools/hew-cli/README.md) — CLI command reference
 - [`../examples/README.md`](../examples/README.md) — runnable example entry
   points
 - [`../examples/directory_module_demo/README.md`](../examples/directory_module_demo/README.md)

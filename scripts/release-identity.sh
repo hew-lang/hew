@@ -10,7 +10,7 @@
 #
 # The checked identities are the workspace version in Cargo.toml, the
 # tracked npm package versions, docs/syntax-data.json and
-# the curated notes at docs/releases/<tag>.md. hew-pkg/src/trust.rs must list
+# the curated notes at docs/releases/<tag>.md. tools/hew-pkg/src/trust.rs must list
 # the official registry's key and its spare, and changes/ must be empty, because
 # its entries belong in CHANGELOG.md and BREAKING.md by then. Release
 # validation runs this before building and the release gate runs it on the
@@ -42,10 +42,10 @@ if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
 fi
 [[ "${tag}" == "v${version}" ]] || fail "release tag ${tag} does not match Cargo.toml version ${version}"
 
-browser_version="$(json_version hew-browser-compiler/package.json)"
-wasm_host_version="$(json_version hew-wasm-host/package.json)"
-[[ "${browser_version}" == "${version}" ]] || fail "hew-browser-compiler/package.json version ${browser_version} does not match ${version}"
-[[ "${wasm_host_version}" == "${version}" ]] || fail "hew-wasm-host/package.json version ${wasm_host_version} does not match ${version}"
+browser_version="$(json_version web/hew-browser-compiler/package.json)"
+wasm_host_version="$(json_version web/hew-wasm-host/package.json)"
+[[ "${browser_version}" == "${version}" ]] || fail "web/hew-browser-compiler/package.json version ${browser_version} does not match ${version}"
+[[ "${wasm_host_version}" == "${version}" ]] || fail "web/hew-wasm-host/package.json version ${wasm_host_version} does not match ${version}"
 
 syntax_version="$(json_version docs/syntax-data.json)"
 [[ "${syntax_version}" == "${version}" ]] || fail "docs/syntax-data.json version ${syntax_version} does not match ${version}"
@@ -89,9 +89,9 @@ fi
 
 # hew refuses official packages that no listed key vouches for, so a release
 # carries the registry's key and its spare.
-registry_keys="$(grep -Eo '^    "SHA256:[A-Za-z0-9+/]{43}"' hew-pkg/src/trust.rs | sort -u | wc -l || true)"
+registry_keys="$(grep -Eo '^    "SHA256:[A-Za-z0-9+/]{43}"' tools/hew-pkg/src/trust.rs | sort -u | wc -l || true)"
 if [[ $((registry_keys)) -lt 2 ]]; then
-    keys_problem="hew-pkg/src/trust.rs lists $((registry_keys)) different official registry keys, not the key in use and its spare"
+    keys_problem="tools/hew-pkg/src/trust.rs lists $((registry_keys)) different official registry keys, not the key in use and its spare"
     if [[ "${RELEASE_NOTES_OPTIONAL:-}" == 1 ]]; then
         echo "::warning::${keys_problem}" >&2
     else

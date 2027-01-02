@@ -9,13 +9,13 @@ note: >-
   source spellings, member selectors inside an already selected declaration,
   diagnostic labels and external ABI symbols are separate input namespaces.
 files:
-  - "hew-types/src/**"
-  - "hew-hir/src/**"
-  - "hew-sir/src/**"
-  - "hew-mir/src/**"
-  - "hew-analysis/src/**"
-  - "hew-lsp/src/**"
-  - "hew-compile/src/**"
+  - "compiler/hew-types/src/**"
+  - "compiler/hew-hir/src/**"
+  - "compiler/hew-sir/src/**"
+  - "compiler/hew-mir/src/**"
+  - "tools/hew-analysis/src/**"
+  - "tools/hew-lsp/src/**"
+  - "compiler/hew-compile/src/**"
 ignores:
   - "**/tests/**"
   - "**/test/**"
@@ -23,11 +23,11 @@ ignores:
   - "**/*_tests.rs"
   - "**/tests.rs"
   - "**/dump.rs"
-  - "hew-types/src/check/diagnostics.rs"
-  - "hew-types/src/runtime_call.rs"
-  - "hew-types/src/extern_table.rs"
-  - "hew-types/src/extern_symbol.rs"
-  - "hew-types/src/vec_authority.rs"
+  - "compiler/hew-types/src/check/diagnostics.rs"
+  - "compiler/hew-types/src/runtime_call.rs"
+  - "compiler/hew-types/src/extern_table.rs"
+  - "compiler/hew-types/src/extern_symbol.rs"
+  - "compiler/hew-types/src/vec_authority.rs"
 rule:
   kind: field_declaration
   all:

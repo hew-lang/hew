@@ -112,8 +112,8 @@ esac
 [ -f "$native_lib" ] || die "missing native release library: $native_lib"
 [ -d "$source_dir/std" ] || die "missing standard library directory: $source_dir/std"
 for header in hew.h hew_host.h; do
-    [ -f "$source_dir/hew-cabi/include/$header" ] ||
-        die "missing public C header: $source_dir/hew-cabi/include/$header"
+    [ -f "$source_dir/runtime/hew-cabi/include/$header" ] ||
+        die "missing public C header: $source_dir/runtime/hew-cabi/include/$header"
 done
 wasi_files=$(cat "$(dirname "$0")/wasi-sdk-files.txt")
 include_wasi=true
@@ -136,7 +136,7 @@ if [ -n "$live_runtime" ]; then
     for companion in hew-live-host hew-live-node; do
         [ -f "$bin_dir/$companion$bin_suffix" ] || die "missing live companion: $companion$bin_suffix"
     done
-    [ -f "$source_dir/hew-live/README.md" ] || die "missing live SDK documentation"
+    [ -f "$source_dir/extras/hew-live/README.md" ] || die "missing live SDK documentation"
 fi
 
 case "$shared_runtime" in
@@ -242,7 +242,7 @@ for helper in "$source_dir"/scripts/debug/*; do
     [ -f "$helper" ] || continue
     cp "$helper" "$package_root/share/hew/"
 done
-cp "$source_dir/hew-cabi/include/hew.h" "$source_dir/hew-cabi/include/hew_host.h" \
+cp "$source_dir/runtime/hew-cabi/include/hew.h" "$source_dir/runtime/hew-cabi/include/hew_host.h" \
     "$package_root/include/"
 
 completion_count=0
@@ -283,8 +283,8 @@ if [ -n "$live_runtime" ]; then
     if [ -n "$shared_runtime" ]; then
         ln -s "$runtime_name" "$package_root/lib/hew/$(basename "$shared_runtime")"
     fi
-    cp "$source_dir/hew-live/README.md" "$package_root/share/hew/live/README.md"
-    cp "$source_dir/hew-live/tests/fixtures/router.hew" "$package_root/share/hew/live/router.hew"
+    cp "$source_dir/extras/hew-live/README.md" "$package_root/share/hew/live/README.md"
+    cp "$source_dir/extras/hew-live/tests/fixtures/router.hew" "$package_root/share/hew/live/router.hew"
     "$package_root/bin/hew-live-node$bin_suffix" prepare-transport \
         --compiler "$package_root/bin/hew$bin_suffix" \
         --runtime "$package_root/lib/hew/$runtime_name" \
@@ -294,9 +294,9 @@ if [ -n "$live_runtime" ]; then
     processor_dir="$examples_dir/processor"
     mkdir -p "$processor_dir/contracts" "$examples_dir/labels"
     for name in main.hew pool.hew portable.hew run.py; do
-        cp "$source_dir/hew-live/examples/processor/$name" "$processor_dir/"
+        cp "$source_dir/extras/hew-live/examples/processor/$name" "$processor_dir/"
     done
-    cp "$source_dir"/hew-live/examples/labels/*.hew "$examples_dir/labels/"
+    cp "$source_dir"/extras/hew-live/examples/labels/*.hew "$examples_dir/labels/"
     for role in Control Processor; do
         contract=$(printf '%s' "$role" | tr '[:upper:]' '[:lower:]')
         "$package_root/bin/hew$bin_suffix" wire emit --actor "$role" \

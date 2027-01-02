@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use loom::{cell::UnsafeCell, thread};
 
-#[path = "../../../hew-runtime/src/mpsc.rs"]
+#[path = "../../../runtime/hew-runtime/src/mpsc.rs"]
 mod mpsc;
 
 use crate::runtime_sync::AtomicPtr;

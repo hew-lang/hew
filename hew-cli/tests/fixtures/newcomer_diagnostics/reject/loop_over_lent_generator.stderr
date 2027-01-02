@@ -1,4 +1,0 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/reject/loop_over_lent_generator.hew:3:14: error[E_OWN_CONSUME_BORROWED]: `g` is borrowed here; a value with no copy operation transfers only from an owning binding
- 3 |     for s in g {
-   |              ^
-  = help: declare the parameter `consume g: Generator<string, ()>` so this function owns it

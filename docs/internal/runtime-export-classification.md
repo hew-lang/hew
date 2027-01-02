@@ -108,7 +108,7 @@ terminal, installation has no later death to wait for, so it synthesizes the
 signal the contract owes immediately — and the destination is the runtime
 ABI's first argument. The raw 2-arg `hew_actor_link` / `hew_actor_monitor` are
 therefore `non-declarable`, not `stable`: the user surface is 1-arg, and the
-compiler's runtime-call lowering (`hew-types/src/runtime_call/family_row.rs`,
+compiler's runtime-call lowering (`compiler/hew-types/src/runtime_call/family_row.rs`,
 `ActorLink` / `ActorMonitor`) synthesizes the calling actor handle as arg0 so
 a program can only cause its own actor to receive a signal it requested.
 
@@ -124,7 +124,7 @@ mailbox release that destroys the lane. A symbol is therefore disqualified from 
 **anything it can reach**, produces, installs, mutates, observes, or destroys
 system-lane state. `make architecture-contracts`
 (`scripts/check-architecture-contracts.py --only system-lane-provenance`)
-enforces this transitive boundary across `hew-runtime/src/` on every lint run.
+enforces this transitive boundary across `runtime/hew-runtime/src/` on every lint run.
 
 ## Host requirements
 

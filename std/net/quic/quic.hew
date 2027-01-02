@@ -562,7 +562,7 @@ const QUIC_ABSENT_HANDLE: i64 = 0 - 3;
 // A shutdown request closed admission.
 const QUIC_CANCELLED: i64 = 0 - 4;
 
-// Structured QUIC error-kind tags mirrored from `hew-std/src/quic.rs`.
+// Structured QUIC error-kind tags mirrored from `runtime/hew-std/src/quic.rs`.
 const QUIC_ERR_KIND_INVALID_ARGUMENT: i32 = 1;
 
 const QUIC_ERR_KIND_TIMED_OUT: i32 = 2;

@@ -5,7 +5,7 @@
 //! port that was bound to claim an ephemeral number and then released, so the
 //! connection is refused immediately rather than waiting on a timeout.
 //! Socket operations still use the host scheduler.
-//! Message-build validation is covered by hew-std/src/smtp.rs's
+//! Message-build validation is covered by runtime/hew-std/src/smtp.rs's
 //! `#[cfg(test)]` unit tests, which reach it without a transport.
 
 import std.net.smtp;

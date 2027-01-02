@@ -15,8 +15,8 @@ test = false
 doctest = false
 
 [dependencies]
-hew-browser-compiler = { path = "../../../hew-browser-compiler" }
-hew-cabi = { path = "../../../hew-cabi" }
+hew-browser-compiler = { path = "../../../web/hew-browser-compiler" }
+hew-cabi = { path = "../../../runtime/hew-cabi" }
 serde = { workspace = true }
 serde_json.workspace = true
 libc.workspace = true

@@ -11,7 +11,7 @@ matched native execution in Chromium, 17 exhausted the engine stack and
 Programs could not use HTTP in a page then. The nightly comparison now runs
 them too.
 We repeated the 17 cases with the new check. Ten matched in every browser
-we tested. The [other seven](../hew-wasm-host/test/browser-stack-limited.txt)
+we tested. The [other seven](../web/hew-wasm-host/test/browser-stack-limited.txt)
 make finite calls that can still exceed the space a worker provides.
 
 ## What we measured
@@ -91,7 +91,7 @@ the next call alternates between `nest` and its closure. Native O0 ran
 out of space entering the closure at 5:29, native O2 entering `nest` at
 3:1. The comparison requires one of those two complete reports.
 
-The [host](../hew-wasm-host/README.md#stack-exhaustion) tests the available
+The [host](../web/hew-wasm-host/README.md#stack-exhaustion) tests the available
 engine stack in a small chain of JavaScript calls. If these run out of room,
 the check returns a failure to the guest while its frames are still live.
 Both compilers retain the linear stack check. The browser compiler also
@@ -116,7 +116,7 @@ bytes on a Node worker with a 256 MiB stack.
 
 ## Reproduce
 
-With the [test prerequisites](../hew-browser-compiler/README.md#tests),
+With the [test prerequisites](../web/hew-browser-compiler/README.md#tests),
 run `make browser-parity BROWSER_PARITY_PROOF=quick` for 147 fixed probes
 and 32 seeds. Use `make browser-compiler-cases` for the WASI corpus in
 Chromium. The nightly comparison, `make browser-parity`, includes the

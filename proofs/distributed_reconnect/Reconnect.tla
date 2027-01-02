@@ -1,8 +1,8 @@
 ----------------------------- MODULE Reconnect -----------------------------
 (***************************************************************************)
 (* Remote calls from node A to node B across connection loss, reconnection *)
-(* and restarts of B, as hew-runtime/src/connection and hew_node implement *)
-(* them.  Paths are relative to hew-runtime/src.                           *)
+(* and restarts of B, as runtime/hew-runtime/src/connection and hew_node implement *)
+(* them.  Paths are relative to runtime/hew-runtime/src.                           *)
 (*                                                                         *)
 (* A connection is one admission: a transport id, which the transport      *)
 (* recycles, and a publication token, which is never reissued              *)

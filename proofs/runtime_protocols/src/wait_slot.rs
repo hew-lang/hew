@@ -18,7 +18,7 @@ mod sync {
 #[derive(Clone, Debug)]
 struct OwnedWaker;
 
-#[path = "../../../hew-runtime/src/actor_native_wait_graph_slot.rs"]
+#[path = "../../../runtime/hew-runtime/src/actor_native_wait_graph_slot.rs"]
 #[allow(dead_code, reason = "the models drive a subset of the slot")]
 mod slot;
 

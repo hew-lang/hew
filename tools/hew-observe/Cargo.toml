@@ -1,0 +1,42 @@
+[package]
+name = "hew-observe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "TUI actor observer for debugging Hew actor systems"
+
+readme = "README.md"
+repository = "https://github.com/hew-lang/hew"
+keywords = ["hew", "debugging"]
+categories = ["development-tools::debugging"]
+
+[features]
+default = ["terminal"]
+# Reading running programs and recordings. Without it, the engine joins
+# answers that its user has read.
+client = ["dep:libc", "dep:reqwest", "dep:serde", "dep:serde_json"]
+# The display of `hew observe`.
+terminal = ["client", "dep:clap", "dep:crossterm", "dep:ratatui"]
+
+[dependencies]
+clap = { workspace = true, optional = true }
+crossterm = { version = "0.29", optional = true }
+libc = { workspace = true, optional = true }
+ratatui = { version = "0.30.1", optional = true, default-features = false, features = [
+  "crossterm",
+  "layout-cache",
+] }
+reqwest = { workspace = true, optional = true, features = ["http2"] }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+hew-observe-protocol = { path = "../../runtime/hew-observe-protocol" }
+
+[dev-dependencies]
+hew-runtime = { path = "../../runtime/hew-runtime", default-features = false, features = [
+  "profiler",
+] }
+hew-testutil = { path = "../../dev/hew-testutil" }
+tempfile.workspace = true
+
+[lints]
+workspace = true

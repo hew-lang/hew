@@ -4,7 +4,7 @@
 llvm-version.env is the one place the LLVM version is written down. Two other
 places necessarily restate it in a form their tools require:
 
-- hew-codegen-rs/Cargo.toml, as the llvm-sys version (series without the dot)
+- compiler/hew-codegen/Cargo.toml, as the llvm-sys version (series without the dot)
   and the inkwell `llvm<major>-<minor>` feature;
 - the `LLVM_SYS_<ver>_PREFIX` variable name llvm-sys reads, wherever a script
   or build script sets or reads it.
@@ -28,7 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PIN = ROOT / "llvm-version.env"
-CODEGEN = ROOT / "hew-codegen-rs" / "Cargo.toml"
+CODEGEN = ROOT / "compiler/hew-codegen" / "Cargo.toml"
 # Historical records, the changelog and the migration guide describe the
 # toolchain of their time.
 HISTORICAL = ("BREAKING.md", "CHANGELOG.md", "docs/releases/")
@@ -75,14 +75,14 @@ def check(values: dict[str, str]) -> list[str]:
     found = requirement.split(".")[0]
     if found != llvm_sys:
         errors.append(
-            f"hew-codegen-rs/Cargo.toml: llvm-sys = {requirement!r}, "
+            f"compiler/hew-codegen/Cargo.toml: llvm-sys = {requirement!r}, "
             f"expected {llvm_sys!r} for LLVM {series}"
         )
     feature = f"llvm{series.replace('.', '-')}"
     features = manifest["inkwell"].get("features", [])
     if feature not in features:
         errors.append(
-            f"hew-codegen-rs/Cargo.toml: inkwell features {features} lack {feature!r}"
+            f"compiler/hew-codegen/Cargo.toml: inkwell features {features} lack {feature!r}"
         )
 
     expected = prefix_var(values)

@@ -36,7 +36,7 @@ natively, under `[case.env]` as written.
 - `module` runs a case as a side module under `hew-wasm-host` only, in Node and
   in browsers. It is for programs whose host supplies what plain WASI lacks,
   such as HTTP; `wasi` already includes this run.
-- `wasi` cases run in `hew-cli/tests/wasi_run_e2e.rs`, under `wasmtime`, which
+- `wasi` cases run in `tools/hew-cli/tests/wasi_run_e2e.rs`, under `wasmtime`, which
   compares the manifest's stdout, exit and `reports`.
   Each WASI run gets a fresh working directory. Only a case declaring
   `fixtures` receives a preopen for that directory, populated with private
@@ -125,7 +125,7 @@ every existing case is unaffected.
   - `code` — the JSON diagnostic's `code` field, verbatim: the code the
     terminal header prints, as in `error[E_OWN_USE_AFTER_MOVE]`. A diagnostic
     without an `E_*` code reports the checker's `kind` discriminant instead,
-    such as `Mismatch` (see `hew-cli/src/diagnostic_json.rs`).
+    such as `Mismatch` (see `tools/hew-cli/src/diagnostic_json.rs`).
   - `line`, `column` — the diagnostic's 1-based `span.start_line` and
     `span.start_col` from the JSON output, not a text-rendered position.
   - `file` (optional) — the source path suffix, using `/` separators. Use it

@@ -488,8 +488,8 @@ jobs:
             ~/.cargo/registry/
             ~/.cargo/git/
             ~/.cargo/bin/cargo-fuzz
-            hew-parser/fuzz/target/
-          key: parser-fuzz-smoke-${{ runner.os }}-${{ hashFiles('hew-parser/fuzz/Cargo.lock') }}
+            compiler/hew-parser/fuzz/target/
+          key: parser-fuzz-smoke-${{ runner.os }}-${{ hashFiles('compiler/hew-parser/fuzz/Cargo.lock') }}
           restore-keys: parser-fuzz-smoke-${{ runner.os }}-
 
       - name: Run bounded parser fuzz smoke

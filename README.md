@@ -313,7 +313,7 @@ and the [services a page does not have](docs/wasm-capability-matrix.md).
 ## Architecture
 
 The compiler is a Rust pipeline: **frontend** → **HIR → SIR → MIR** →
-**codegen-rs LLVM emission**. `hew-codegen-rs` is the sole backend and is
+**codegen-rs LLVM emission**. `hew-codegen` is the sole backend and is
 linked into the `hew` binary as a normal Cargo dependency.
 
 ```
@@ -321,7 +321,7 @@ source.hew → Lexer → Parser → Macro expansion → Type Checker → HIR →
             (hew-lexer) (hew-parser) (hew-expand) (hew-types) (hew-hir/hew-sir/hew-mir)
                                                                       │
                                                                       ▼
-                                          hew-codegen-rs (Rust/Inkwell) → LLVM IR/object
+                                          hew-codegen (Rust/Inkwell) → LLVM IR/object
                                                                       │
                                                                       ▼
                                           hew links object + libhew.a → executable
@@ -342,7 +342,7 @@ source.hew → Lexer → Parser → Macro expansion → Type Checker → HIR →
 - **hew-sir/** — Value-oriented semantic SSA with ownership and resource-effect verification
 - **hew-mir/** — Verified physical MIR
 - **hew-compile/** — Runs the frontend pipeline
-- **hew-codegen-rs/** — LLVM-backed code generation via inkwell (the compiler backend, embedded in the `hew` binary)
+- **hew-codegen/** — LLVM-backed code generation via inkwell (the compiler backend, embedded in the `hew` binary)
 - **hew-runtime/** — Pure Rust actor runtime (`libhew_runtime.a`) with node mesh networking, QUIC transport, SWIM cluster membership, and cross-node actor registry; also compiles for WASM targets
 - **hew-supervision/** — Decides what supervisors do after a crash, a stop or a program end; `hew-runtime` carries it out
 - **hew-cabi/** — C ABI bridge for stdlib FFI bindings
@@ -499,7 +499,7 @@ These are needed for the indicated workflows; they are outside
 | wasm-pack                     | `cargo install wasm-pack --locked --version 0.13.1`                                  | Browser bindings                                                        |
 | Node.js and npm               | Node.js 24                                                                           | Browser and grammar checks                                              |
 | Mosquitto clients             | Platform package manager (`mosquitto-clients` on Ubuntu)                             | MQTT broker end-to-end checks                                           |
-| cargo-fuzz                    | `cargo install cargo-fuzz`                                                           | Parser fuzzing (`hew-parser/fuzz/`)                                     |
+| cargo-fuzz                    | `cargo install cargo-fuzz`                                                           | Parser fuzzing (`compiler/hew-parser/fuzz/`)                                     |
 
 ## License
 

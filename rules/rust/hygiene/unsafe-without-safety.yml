@@ -10,7 +10,7 @@ note: |
   To clear a hit, add a `// SAFETY:` comment stating the invariant the caller/site
   upholds. Severity is `warning`: these are debt to backfill, not a build gate.
 files:
-  - "hew-*/src/**"
+  - "*/hew-*/src/**"
 ignores:
   - "**/tests/**"
   - "**/test/**"

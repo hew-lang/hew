@@ -1,6 +1,6 @@
 # Cross-Platform Build Guide
 
-The Hew compiler links against LLVM via the `hew-codegen-rs` crate
+The Hew compiler links against LLVM via the `hew-codegen` crate
 (inkwell → llvm-sys). The previous C++/MLIR codegen subtree was retired;
 the Rust IR ladder is the sole compiler backend. The platform-specific
 complexity captured below is now about provisioning the LLVM development
@@ -17,7 +17,7 @@ that file when it changes.
 The release build produces two binary artifacts per platform:
 
 - `hew` — compiler driver and package manager (Rust), linking LLVM
-  statically through `hew-codegen-rs` (inkwell)
+  statically through `hew-codegen` (inkwell)
 
 The Rust binaries build once the LLVM development libraries and headers are
 available. `llvm-sys` finds `llvm-config-<major>` or `llvm-config` on `PATH`;
@@ -25,7 +25,7 @@ set `LLVM_SYS_231_PREFIX` to point at any other install root.
 
 Use the Makefile from the repository root rather than invoking `cargo build
 -p hew-cli` directly. The compiler driver is not enough for `hew build`: the
-native `hew-lib` staticlib must be built alongside it. `make hew-native` pairs
+native `hew-native` staticlib must be built alongside it. `make hew-native` pairs
 the debug driver and host archive for compiler development. `make` and
 `make release` additionally build the consumer-linkable `release-lib` archive
 for each native architecture supported by the host (when the matching Linux
@@ -58,7 +58,7 @@ digests are pinned in `llvm-version.env`.
 ### Build
 
 Use `make` from the repository root. It builds the Rust workspace and links
-`hew-codegen-rs` into the `hew` binary through Cargo:
+`hew-codegen` into the `hew` binary through Cargo:
 
 ```bash
 make           # developer toolchain: release-lib compiler + debug support + target libraries
@@ -238,7 +238,7 @@ Set `LLVM_PREFIX` and `LLVM_SYS_231_PREFIX` to the extracted LLVM root and make
 sure `where clang` and `where lld-link` both resolve before building. Run the
 build from a Visual Studio Developer PowerShell/Command Prompt, or initialise
 the environment with `VsDevCmd.bat` first, so `WindowsSdkDir`, `INCLUDE`, and
-`LIB` are populated. Manual source builds of `hew-lib` also require NASM:
+`LIB` are populated. Manual source builds of `hew-native` also require NASM:
 
 ```powershell
 winget install --id NASM.NASM
@@ -317,15 +317,15 @@ make release-host  # release compiler + target\release-lib\hew_native.lib
 ```
 
 `cargo build -p hew-cli` by itself is intentionally not the build recipe for a
-working source checkout: it does not build `hew-lib`, and `hew build` needs the
+working source checkout: it does not build `hew-native`, and `hew build` needs the
 fresh `hew_native.lib` in the Cargo output. The installed archive is `hew.lib`.
 If `make` is unavailable, use the equivalent
 Cargo commands:
 
 ```powershell
-cargo build -p hew-cli -p hew-lib
+cargo build -p hew-cli -p hew-native
 cargo build --release -p hew-cli -p hew-lsp -p hew-observe
-cargo build -p hew-lib --profile release-lib
+cargo build -p hew-native --profile release-lib
 ```
 
 ### Smoke test
@@ -342,7 +342,7 @@ Remove-Item -Force .\_smoke.hew, .\_smoke.exe
 ```
 
 Expect `smoke-ok` on stdout. This verifies that the built `hew.exe` can still
-compile and run a program through `hew-codegen-rs`, not just print `--version`.
+compile and run a program through `hew-codegen`, not just print `--version`.
 
 ## Quick Reference
 

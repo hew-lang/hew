@@ -42,7 +42,7 @@ branch="${branch:-$(git symbolic-ref --short -q HEAD || true)}"
 
 # The installed hook is the main checkout's copy, whichever worktree or branch
 # is pushed. Hand over to the branch's own copy, which matches its tools.
-if [ ! -f hew-testutil/src/push_plan.rs ]; then
+if [ ! -f dev/hew-testutil/src/push_plan.rs ]; then
     say "this branch is older than the pre-push checks; run \`git merge origin/main\` and re-push."
     exit 1
 fi

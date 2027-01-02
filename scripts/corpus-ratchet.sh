@@ -750,12 +750,12 @@ is_separately_gated_or_reject_fixture() {
         # module. Checking main.hew below loads and checks all three together.
         return 0
         ;;
-    hew-parser/tests/fmt_roundtrip_corpus/assoc_types/dyn_assoc_bindings.hew | hew-parser/tests/fmt_roundtrip_corpus/assoc_types/generic_projection_where.hew)
+    compiler/hew-parser/tests/fmt_roundtrip_corpus/assoc_types/dyn_assoc_bindings.hew | compiler/hew-parser/tests/fmt_roundtrip_corpus/assoc_types/generic_projection_where.hew)
         # Parser/formatter fixtures exercise syntax without defining all of
         # their nominal types. The formatter fidelity gate owns these inputs.
         return 0
         ;;
-    hew-cli/tests/fixtures/main_entry_exit/non_error.hew)
+    tools/hew-cli/tests/fixtures/main_entry_exit/non_error.hew)
         # main_entry_exit.rs asserts the entry-bound diagnostic on this source.
         return 0
         ;;
@@ -764,17 +764,17 @@ is_separately_gated_or_reject_fixture() {
         # closed_worker.rs builds and executes every assembled application.
         return 0
         ;;
-    hew-cli/tests/fixtures/distributed/qualified/client.hew | hew-cli/tests/fixtures/distributed/qualified/server.hew)
+    tools/hew-cli/tests/fixtures/distributed/qualified/client.hew | tools/hew-cli/tests/fixtures/distributed/qualified/server.hew)
         # The two-process test emits the qualified view and relocates the left
         # provider module before compiling these package templates.
         return 0
         ;;
-    hew-cli/tests/fixtures/diagnostic_suggestions/call_once_payload_moved.hew)
+    tools/hew-cli/tests/fixtures/diagnostic_suggestions/call_once_payload_moved.hew)
         # diagnostic_suggestion_truth_e2e.rs asserts the refusal this program
         # gets, and builds and runs the program its suggestion leads to.
         return 0
         ;;
-    hew-cli/tests/fixtures/newcomer_diagnostics/*)
+    tools/hew-cli/tests/fixtures/newcomer_diagnostics/*)
         # newcomer_diagnostics_e2e.rs snapshots the diagnostics each of these
         # deliberately wrong programs reports.
         return 0
@@ -858,10 +858,10 @@ prepare_corpus_sources() {
             "$HEW_BIN" wire emit "$REPO_ROOT/examples/distributed/closed_worker/upgraded.hew" \
                 --actor Engine >"$HEW_CORPUS_RESULTS_DIR/contract.hew"
             ;;
-        hew-live/*)
+        extras/hew-live/*)
             if [[ ! -d "$generated" ]]; then
                 run_xtask live-sources "$generated"
-                cp "$REPO_ROOT/hew-live/src/component/network/node.hew" "$generated/node.hew"
+                cp "$REPO_ROOT/extras/hew-live/src/component/network/node.hew" "$generated/node.hew"
                 "$HEW_BIN" wire emit "$generated/node.hew" --actor Processor >"$generated/processor.hew"
                 "$HEW_BIN" wire emit "$generated/node.hew" --actor Control >"$generated/control.hew"
             fi
@@ -883,20 +883,20 @@ check_corpus_source() {
     examples/distributed/closed_worker/next.hew)
         args=(--source-overlay "$dir/contract.hew=$HEW_CORPUS_RESULTS_DIR/contract.hew")
         ;;
-    hew-live/examples/processor/*)
+    extras/hew-live/examples/processor/*)
         args=(--source-overlay "$dir/processor.hew=$generated/processor.hew"
             --source-overlay "$dir/control.hew=$generated/control.hew")
         ;;
-    hew-live/src/component/network/node.hew)
+    extras/hew-live/src/component/network/node.hew)
         args=(--source-overlay "$dir/network_records.hew=$generated/network_records.hew")
         ;;
-    hew-live/examples/telemetry.hew)
+    extras/hew-live/examples/telemetry.hew)
         args=(--source-overlay "$dir/telemetry_services.hew=$generated/telemetry_services.hew")
         ;;
-    hew-live/examples/live_router.hew | hew-live/examples/labels/*_router.hew | hew-live/tests/fixtures/*router.hew | hew-live/tests/fixtures/interrupt.hew)
+    extras/hew-live/examples/live_router.hew | extras/hew-live/examples/labels/*_router.hew | extras/hew-live/tests/fixtures/*router.hew | extras/hew-live/tests/fixtures/interrupt.hew)
         args=(--source-overlay "$dir/router_services.hew=$generated/router_services.hew")
-        if [[ "$1" == hew-live/tests/fixtures/interrupt.hew ]]; then
-            local labels="$REPO_ROOT/hew-live/examples/labels"
+        if [[ "$1" == extras/hew-live/tests/fixtures/interrupt.hew ]]; then
+            local labels="$REPO_ROOT/extras/hew-live/examples/labels"
             args+=(--source-overlay "$dir/function_router.hew=$labels/function_router.hew"
                 --source-overlay "$dir/function.hew=$labels/function.hew")
         fi

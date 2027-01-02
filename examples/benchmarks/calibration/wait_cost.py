@@ -50,7 +50,7 @@ def wake_probe(directory):
             "-std=c11",
             "-O2",
             "-I",
-            here.parents[2] / "hew-cabi/include",
+            here.parents[2] / "runtime/hew-cabi/include",
             "-c",
             here / "wait_cost_wakes.c",
             "-o",

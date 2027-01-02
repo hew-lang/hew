@@ -12,7 +12,7 @@
 // heap corruption on actor shutdown. The corruption is reproduced
 // deterministically at the runtime level (calling the legacy free over a
 // layout-constructed non-empty set aborts under the allocator); see
-// `hew-runtime/tests/ffi_boundary_layout_hashset.rs` for the corrected
+// `runtime/hew-runtime/tests/ffi_boundary_layout_hashset.rs` for the corrected
 // layout clone/free coverage. This fixture pins the corrected end-to-end
 // layout drop wiring (verifiable in the emitted IR: only
 // `hew_hashset_free_layout` / `hew_hashset_clone_layout` appear).

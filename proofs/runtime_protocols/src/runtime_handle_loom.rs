@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use loom::thread;
 
-#[path = "../../../hew-runtime/src/runtime_handle.rs"]
+#[path = "../../../runtime/hew-runtime/src/runtime_handle.rs"]
 mod runtime_handle;
 
 // The scheduler callbacks observe the installed resource. Their activity

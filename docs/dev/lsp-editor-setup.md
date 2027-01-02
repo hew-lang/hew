@@ -85,12 +85,12 @@ require a sibling language-server executable.
 `hew lsp` is a standard LSP server, so any client works. See
 [`editors/README.md`](../../editors/README.md) for Neovim, Helix, Emacs, Vim,
 Sublime Text and nano. Crate-level feature notes live in
-[`hew-lsp/README.md`](../../hew-lsp/README.md).
+[`tools/hew-lsp/README.md`](../../tools/hew-lsp/README.md).
 
 ## Verifying a session
 
 Source CI exercises the built server end to end — `initialize` → `didOpen` →
-`publishDiagnostics` — in `hew-cli/tests/lsp_protocol.rs`. This is separate
+`publishDiagnostics` — in `tools/hew-cli/tests/lsp_protocol.rs`. This is separate
 from checking the server in a packaged SDK. Run the protocol tests locally to
 confirm a build serves diagnostics, not just `--version`:
 

@@ -51,7 +51,7 @@ def main() -> None:
         "    let v = x.ok()?;\n"
         "    Some(v)\n"
         "}\n",
-        rel_path="hew-hir/src/sample.rs",
+        rel_path="compiler/hew-hir/src/sample.rs",
     )
     if len(red) != 1:
         raise SystemExit(
@@ -64,7 +64,7 @@ def main() -> None:
         "    let v = x.ok()?;\n"
         "    Some(v)\n"
         "}\n",
-        rel_path="hew-mir/src/sample.rs",
+        rel_path="compiler/hew-mir/src/sample.rs",
     )
     if green_justified:
         raise SystemExit(
@@ -73,7 +73,7 @@ def main() -> None:
 
     green_other_crate = findings(
         "fn helper(x: Result<i32, &str>) -> Option<i32> { Some(x.ok()?) }\n",
-        rel_path="hew-cli/src/sample.rs",
+        rel_path="tools/hew-cli/src/sample.rs",
     )
     if green_other_crate:
         raise SystemExit(

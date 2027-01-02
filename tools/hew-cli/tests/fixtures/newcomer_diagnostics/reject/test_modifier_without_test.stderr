@@ -1,0 +1,4 @@
+tools/hew-cli/tests/fixtures/newcomer_diagnostics/reject/test_modifier_without_test.hew:1:1: error[E_UNKNOWN_ATTRIBUTE]: attribute `#[ignore]` is not allowed here
+ 1 | #[ignore]
+   | ^^^^^^^^^
+  = help: `#[ignore]` is allowed on a free function marked `#[test]` or `#[bench]`

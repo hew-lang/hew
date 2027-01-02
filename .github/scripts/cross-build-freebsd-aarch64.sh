@@ -31,7 +31,7 @@ for driver in cc c++; do
 exec /usr/bin/$driver --target=aarch64-unknown-freebsd${release%-RELEASE} --sysroot=$sysroot "\$@"
 EOF
 done
-# llvm-sys and hew-codegen-rs are built for the target, and for the host by
+# llvm-sys and hew-codegen are built for the target, and for the host by
 # hew-cli's build script. Cargo tells every build script which one it serves.
 # The target's llvm-config cannot run here, but the same package's can.
 cat >"$work/llvm/bin/llvm-config" <<EOF
@@ -66,7 +66,7 @@ export CARGO_TARGET_AARCH64_UNKNOWN_FREEBSD_LINKER="$work/bin/target-cc"
 export CARGO_TARGET_AARCH64_UNKNOWN_FREEBSD_RUSTFLAGS="-Lnative=$sysroot/usr/local/lib -Clink-arg=-lgcc"
 # Rust publishes no standard library for this target.
 RUSTC_BOOTSTRAP=1 cargo build -Zbuild-std=std,panic_abort --locked \
-    -p hew-cli -p hew-lib --profile release-lib --target "$target"
+    -p hew-cli -p hew-native --profile release-lib --target "$target"
 
 package="$work/freebsd-aarch64"
 built="$CARGO_TARGET_DIR/$target/release-lib"

@@ -139,7 +139,7 @@ impl GlobResult {
 ///     }
 /// }
 /// ```
-// Structured glob error-kind tags mirrored from `hew-runtime/src/path.rs`.
+// Structured glob error-kind tags mirrored from `runtime/hew-runtime/src/path.rs`.
 const GLOB_ERR_INVALID_PATTERN: i64 = 1;
 
 const GLOB_ERR_IO: i64 = 2;

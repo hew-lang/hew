@@ -16,9 +16,9 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-OUTPUT = ROOT / "hew-runtime" / "src" / "failure_kinds.rs"
+OUTPUT = ROOT / "runtime/hew-runtime" / "src" / "failure_kinds.rs"
 FAILURE_SOURCE = ROOT / "std" / "failure.hew"
-INTERNAL_TYPES_SOURCE = ROOT / "hew-runtime" / "src" / "internal" / "types.rs"
+INTERNAL_TYPES_SOURCE = ROOT / "runtime/hew-runtime" / "src" / "internal" / "types.rs"
 FAILURE_TEXT_LIMIT = 4096
 FAILURE_TRUNCATED_SUFFIX = " [truncated]"
 # Bytes a `#[max_heap(N)]` account admits beyond `N` while a fault's cleanup
@@ -32,7 +32,7 @@ EXIT_REASON_BEGIN = "// BEGIN GENERATED EXIT REASON\n"
 EXIT_REASON_END = "// END GENERATED EXIT REASON\n"
 
 # Single ordered source for CrashKind across std/failure.hew and
-# hew-runtime/src/internal/types.rs.
+# runtime/hew-runtime/src/internal/types.rs.
 # Declaration order defines the ABI discriminant (0..N-1).
 # (hew_name, rust_name, hew_doc_lines, rust_doc)
 CRASH_KINDS = [

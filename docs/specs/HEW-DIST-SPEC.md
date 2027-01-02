@@ -464,14 +464,14 @@ refusal reasons).
 ## 5. Wire framing and schema
 
 Transport framing carries CBOR wire frames defined by
-`hew-runtime/schemas/envelope.cddl` together with
-`hew-runtime/schemas/node-controls.generated.cddl`. The wire schema version
+`runtime/hew-runtime/schemas/envelope.cddl` together with
+`runtime/hew-runtime/schemas/node-controls.generated.cddl`. The wire schema version
 is `16`. A trapped reply can carry a version 2 failure diagnostic. Its
 `stage` is `0` before the handler, `1` in the handler, `2` after the handler
 or `nil` outside delivery. The stage survives omission of diagnostic detail.
 
 Service offers, registry gossip, SWIM and monitor/link DOWN payloads use checked
-internal Hew data declarations in `hew-runtime/protocol/node_controls.hew`. The frontend's closed
+internal Hew data declarations in `runtime/hew-runtime/protocol/node_controls.hew`. The frontend's closed
 data plans generate concrete Rust value walks and CDDL through
 `make node-protocol`. These walks use the same format-neutral `hew_codec`
 Sink/Source implementation as developer wire types. Internal controls opt into

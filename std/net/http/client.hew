@@ -94,7 +94,7 @@ impl Display for HttpError {
     }
 }
 
-// Structured error-kind tags mirrored from `hew-std/src/http/client.rs`.
+// Structured error-kind tags mirrored from `runtime/hew-std/src/http/client.rs`.
 const HTTP_ERR_NONE: i32 = 0;
 
 const HTTP_ERR_INVALID_REQUEST: i32 = 1;

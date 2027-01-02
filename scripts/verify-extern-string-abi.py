@@ -31,7 +31,12 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUST_CRATES = ("hew-std", "hew-runtime", "hew-cabi", "hew-lib")
+RUST_CRATES = (
+    "runtime/hew-std",
+    "runtime/hew-runtime",
+    "runtime/hew-cabi",
+    "runtime/hew-native",
+)
 CARRIER = {"string": "HewString", "bytes": "BytesTriple"}
 ENCODING_PREFIX = "hew_data_"
 
@@ -139,7 +144,7 @@ def rust_definitions() -> dict[str, tuple[str, list[str], str]]:
 
 def submission_exports() -> dict[str, str]:
     """The submission export of every suspending operation, by source symbol."""
-    source = (ROOT / "hew-types/src/runtime_call/async_io.rs").read_text()
+    source = (ROOT / "compiler/hew-types/src/runtime_call/async_io.rs").read_text()
 
     def arms(function: str) -> dict[str, str]:
         body = source.split(f"fn {function}(self)", 1)[1].split("\n    }\n", 1)[0]
@@ -246,7 +251,7 @@ def main() -> int:
             print(f"    {row}", file=sys.stderr)
     print(
         "\nA `string` slot is one managed `*HewString` handle and a `bytes` slot is a\n"
-        "`*const BytesTriple`; see hew-std/src/uuid.rs for the shape.",
+        "`*const BytesTriple`; see runtime/hew-std/src/uuid.rs for the shape.",
         file=sys.stderr,
     )
     return 1

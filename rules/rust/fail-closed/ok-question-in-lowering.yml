@@ -4,9 +4,9 @@ severity: error
 message: '`.ok()?` discards the underlying error and silently returns `None` — propagate the error or use `unreachable!("...")` (docs/internal/engineering-invariants.md: Boundaries fail closed).'
 note: "Boundaries fail closed: the pattern `something.ok()?` in lowering/codegen is almost always wrong — propagate the error. If this `None` is genuinely the intended signal (e.g. a pure string/predicate helper), annotate the source line with `// JUSTIFIED: <reason>` to suppress."
 files:
-  - "hew-codegen-rs/**"
-  - "hew-mir/**"
-  - "hew-hir/**"
+  - "compiler/hew-codegen/**"
+  - "compiler/hew-mir/**"
+  - "compiler/hew-hir/**"
 ignores:
   - "**/tests/**"
   - "**/test/**"

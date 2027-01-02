@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "proofs"))
 import anchors  # noqa: E402
 
-SOURCE = ROOT / "hew-runtime/src/request_deadline.rs"
+SOURCE = ROOT / "runtime/hew-runtime/src/request_deadline.rs"
 HARNESS = Path(__file__).with_name("check.rs")
 
 MUTATIONS = [
@@ -64,7 +64,7 @@ def main():
         folder = Path(directory)
         (folder / "check.rs").write_text(
             HARNESS.read_text().replace(
-                "../../hew-runtime/src/request_deadline.rs", "request_deadline.rs"
+                "../../runtime/hew-runtime/src/request_deadline.rs", "request_deadline.rs"
             )
         )
         source = SOURCE.read_text()

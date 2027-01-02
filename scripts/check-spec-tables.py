@@ -53,7 +53,7 @@ def table_words(block: str, column: int) -> set[str]:
 
 def compiler_codes() -> set[str]:
     found: set[str] = set()
-    for path in ROOT.glob("hew-*/src/**/*.rs"):
+    for path in ROOT.glob("*/hew-*/src/**/*.rs"):
         found.update(CODE.findall(path.read_text(encoding="utf-8")))
     return found
 

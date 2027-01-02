@@ -51,7 +51,9 @@ Debugger tests need ptrace: give a container `--cap-add=SYS_PTRACE`.
 
 ## Map
 
-The compiler pipeline, in order:
+Crates live in `compiler/`, `runtime/`, `tools/`, `web/` (what runs in a
+browser), `dev/` (what only this repository uses) and `extras/`, each in a
+directory with its package's name. The compiler pipeline, in order:
 
 | Crate                     | Role                                                                 |
 | ------------------------- | -------------------------------------------------------------------- |
@@ -61,7 +63,7 @@ The compiler pipeline, in order:
 | `hew-hir`                 | Resolved HIR                                                         |
 | `hew-sir`                 | Value-oriented semantic SSA; ownership and resource effects          |
 | `hew-mir`                 | Verified physical MIR                                                |
-| `hew-codegen-rs`          | Shared physical lowering and default LLVM object emission            |
+| `hew-codegen`             | Shared physical lowering and default LLVM object emission            |
 | `hew-wasm-ir`             | Rust SSA builder, coroutine splitting and WASI side-module emission  |
 | `hew-codegen-wasm`        | Shared physical lowering compiled against the Rust builder           |
 | `hew-browser-compiler`    | Opt-in source-to-WASI compiler for Rust hosts and browsers           |
@@ -71,7 +73,7 @@ The compiler pipeline, in order:
 Runtime and libraries: `hew-runtime` (actor runtime, also built for WASI),
 `hew-supervision` (decides restarts, stops and give-ups for the runtime),
 `hew-std` and `std/` (standard library: `.hew` sources plus Rust FFI),
-`hew-lib` (runtime and std as one native archive, `libhew.a`), `hew-cabi`
+`hew-native` (runtime and std as one native archive, `libhew.a`), `hew-cabi`
 (C ABI), `hew-codec` (serialization formats). Tooling: `hew-pkg`, `hew-lsp`,
 `hew-analysis`, `hew-observe`, `hew-live`, `hew-wasm` (editor
 analysis in a page), `hew-browser-compiler` (the compiler in a page),
@@ -196,7 +198,7 @@ A pull request runs the tests of the crates it changes and of every crate that
 depends on them, and the programs that code compiles or runs, and merges on
 those. A few groups of tests stay on main, each for a reason the rules state.
 The rules are in
-`hew-testutil/src/test_plan.rs`, `make test-affected` shares them, and a path
+`dev/hew-testutil/src/test_plan.rs`, `make test-affected` shares them, and a path
 without a rule runs everything. A new crate or top-level directory needs a
 rule. Leave the `full-ci` label for a change whose effect the rules can't see;
 the next push then runs everything, once.

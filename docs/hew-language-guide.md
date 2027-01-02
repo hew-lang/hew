@@ -7815,7 +7815,7 @@ A later turn can poll it with `try_wait()` or wait again.
 
 ## Testing — `hew test`
 
-[Run tests in a page](../hew-browser-compiler/README.md#run-tests-in-a-page)
+[Run tests in a page](../web/hew-browser-compiler/README.md#run-tests-in-a-page)
 with the browser compiler to see results as each test finishes.
 
 ### Discovering tests: `#[test]` functions and file layout

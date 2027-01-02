@@ -251,7 +251,7 @@ Every shipped module under `std/` should appear here.
 Each stdlib module includes:
 
 - **`.hew` surface** -- Declares the public API (types, traits, functions) that Hew programs import, including Hew-native wrappers that can lift raw native status codes/messages into `Result` and enum surfaces like `IoError`
-- **Native implementation** (when needed) -- `#[no_mangle] pub extern "C" fn` symbols in the [`hew-std`](../hew-std/) crate (or in [`hew-runtime`](../hew-runtime/) for runtime-owned services), declared by the module's `extern` blocks
+- **Native implementation** (when needed) -- `#[no_mangle] pub extern "C" fn` symbols in the [`hew-std`](../runtime/hew-std/) crate (or in [`hew-runtime`](../runtime/hew-runtime/) for runtime-owned services), declared by the module's `extern` blocks
 
 Implementation strategy varies by module:
 
@@ -259,4 +259,4 @@ Implementation strategy varies by module:
 - Some modules, such as `std.math` and `std.mem`, expose a Hew surface that the compiler lowers directly to intrinsics
 - Modules that need native capabilities call into `hew-std` or `hew-runtime`
 
-The compiler resolves `import std.*` paths against the `HEW_STD` directory. The native symbols ship in one archive, `libhew.a` (built by [`hew-lib`](../hew-lib/) from `hew-runtime` and `hew-std`), which every native program links.
+The compiler resolves `import std.*` paths against the `HEW_STD` directory. The native symbols ship in one archive, `libhew.a` (built by [`hew-native`](../runtime/hew-native/) from `hew-runtime` and `hew-std`), which every native program links.

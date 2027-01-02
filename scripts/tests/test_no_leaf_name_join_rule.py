@@ -19,7 +19,7 @@ AST_GREP = ROOT / ".ast-grep/tool/bin/ast-grep"
 
 
 def findings(
-    source: str, path: str = "hew-types/src/type_facts.rs"
+    source: str, path: str = "compiler/hew-types/src/type_facts.rs"
 ) -> list[dict[str, object]]:
     with tempfile.TemporaryDirectory(prefix="hew-leaf-name-join-") as temp:
         root = Path(temp)
@@ -33,7 +33,7 @@ def findings(
                 "--rule",
                 str(RULE),
                 "--json=stream",
-                "hew-types/src",
+                "compiler/hew-types/src",
             ],
             cwd=root,
             check=False,
@@ -69,7 +69,7 @@ def main() -> None:
 
     lexical = findings(
         "fn leaf(owner_path: &str) -> &str { owner_path.rsplit_once('.').map(|(_, leaf)| leaf).unwrap_or(owner_path) }\n",
-        "hew-types/src/check/scope.rs",
+        "compiler/hew-types/src/check/scope.rs",
     )
     if lexical:
         raise SystemExit(f"lexical source resolution was flagged: {lexical}")

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Counterfactual for the actor-box balance check (hew-runtime/src/actor_balance.rs).
+# Counterfactual for the actor-box balance check (runtime/hew-runtime/src/actor_balance.rs).
 #
 # Accounting that has quietly stopped counting passes every fixture while
 # proving nothing, so the check has to be shown failing before any gate trusts

@@ -68,7 +68,7 @@ function buildWasmCrate({ crate, outName, version, source }) {
 
   run(process.env.PYTHON || (process.platform === "win32" ? "python" : "python3"), [
     "scripts/build-wasm.py",
-    crate,
+    `web/${crate}`,
     "--target", "web",
     "--scope", "hew-lang",
     "--mode", process.env.WASM_PACK_MODE ?? "normal",
@@ -82,7 +82,7 @@ function buildWasmCrate({ crate, outName, version, source }) {
   const pkgPath = join(stagingDir, "package.json");
   if (browser) {
     for (const file of ["package.json", "README.md"]) {
-      cpSync(join(REPO_ROOT, crate, file), join(stagingDir, file));
+      cpSync(join(REPO_ROOT, "web", crate, file), join(stagingDir, file));
     }
     // Compiled programs link against the runtime of the same release.
     cpSync(resolve(REPO_ROOT, process.env.HEW_NPM_RUNTIME), join(stagingDir, "hew_runtime.wasm"));
@@ -114,7 +114,7 @@ function buildWasmCrate({ crate, outName, version, source }) {
  * Validate hew-wasm-host and stage its plain-ESM runtime and CLI entry points.
  */
 function buildWasmHost({ version, source }) {
-  const hostDir = join(REPO_ROOT, "hew-wasm-host");
+  const hostDir = join(REPO_ROOT, "web/hew-wasm-host");
   const stagingDir = join(STAGING_ROOT, "wasm-host");
 
   console.log(`\n==> Staging hew-wasm-host → @hew-lang/wasm-host`);
@@ -152,7 +152,7 @@ function buildWasmHost({ version, source }) {
     repository: srcPkg.repository ?? {
       type: "git",
       url: "git+https://github.com/hew-lang/hew.git",
-      directory: "hew-wasm-host",
+      directory: "web/hew-wasm-host",
     },
     engines: srcPkg.engines ?? { node: ">=20" },
     publishConfig: { access: "public" },

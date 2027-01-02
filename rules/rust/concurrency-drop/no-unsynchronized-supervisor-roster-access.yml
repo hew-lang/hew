@@ -6,7 +6,7 @@ message: >-
   not bypass the mutex, access before acquisition/after drop, or retain a
   guard across an arbitrary callback or blocking wait.
 files:
-  - "**/hew-runtime/src/supervisor/*.rs"
+  - "**/runtime/hew-runtime/src/supervisor/*.rs"
 rule:
   any:
     # The mutex projection must immediately feed the canonical poison-safe lock

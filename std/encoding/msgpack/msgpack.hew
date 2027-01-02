@@ -51,7 +51,7 @@ impl Display for MsgpackError {
 
 impl Error for MsgpackError {}
 
-// Structured error-kind tags mirrored from `hew-std/src/msgpack.rs`.
+// Structured error-kind tags mirrored from `runtime/hew-std/src/msgpack.rs`.
 const MSGPACK_ERROR_OK: i32 = 0;
 
 const MSGPACK_ERROR_INVALID_JSON: i32 = 1;

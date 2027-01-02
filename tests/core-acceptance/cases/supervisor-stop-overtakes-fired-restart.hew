@@ -14,7 +14,7 @@ import std.restart;
 // schedules. There the clock moves only by compute, so a 500 ms delay cannot
 // pass before the restart begins, and the 1 s wait in `init` outlasts it.
 // `a_stop_overtakes_a_fired_restart_in_the_mailbox` and
-// `..._behind_a_construction` in `hew-runtime/src/supervisor/native.rs`
+// `..._behind_a_construction` in `runtime/hew-runtime/src/supervisor/native.rs`
 // force the same order directly.
 actor Worker {
     receive fn boom() { panic("fault"); }

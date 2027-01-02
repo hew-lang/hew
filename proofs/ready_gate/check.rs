@@ -1,6 +1,6 @@
 //! Production gate checked for every valid local state and legal operation.
 #![allow(dead_code, unexpected_cfgs)]
-#[path = "../../hew-runtime/src/ready_state.rs"]
+#[path = "../../runtime/hew-runtime/src/ready_state.rs"]
 mod gate;
 #[path = "expected.rs"]
 mod specification;

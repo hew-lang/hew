@@ -390,7 +390,7 @@ endef
 # ── The combined runtime + stdlib archive ───────────────────────────────────
 #
 # `cargo build -p hew-cli` produces the compiler DRIVER only; linking a compiled
-# Hew program additionally needs hew-lib's staticlib sitting beside it.
+# Hew program additionally needs hew-native's staticlib sitting beside it.
 #
 # The Cargo target name keeps the runtime DLL and compiler PDBs distinct.
 # Use the public archive name only in assembled and installed toolchains.
@@ -416,7 +416,7 @@ TEST_RUN_ENV := HEW_TEST_NO_BUILD=1
 # in its own target directory so it never triggers feature-unification churn
 # with `hew-native` / `hew-cli` and never pulls LLVM-dependent crates into
 # LLVM-less jobs such as `playground-wasm-build`.
-XTASK_TARGET_DIR = $(CARGO_TARGET_ROOT)/xtask
+XTASK_TARGET_DIR = $(CARGO_TARGET_ROOT)/dev/xtask
 XTASK_BIN ?=
 ifeq ($(strip $(XTASK_BIN)),)
 XTASK_PREREQ := xtask-tool
@@ -559,7 +559,7 @@ build: all
 # both the driver and its linkable archive. Keep a separate debug launcher for
 # compiler debugging without changing the stable build/bin/hew selection.
 hew: require-host-cargo-target ## Build: build the release-lib compiler and native archive
-	$(RELEASE_LIB_BUILD) "$(RELEASE_LIBHEW)" -- cargo build -p hew-lib -p hew-cli -p hew-live --profile release-lib $(CARGO_TARGET_FLAG)
+	$(RELEASE_LIB_BUILD) "$(RELEASE_LIBHEW)" -- cargo build -p hew-native -p hew-cli -p hew-live --profile release-lib $(CARGO_TARGET_FLAG)
 	$(STAGE_CHECK_DEST)
 	@mkdir -p "$(BUILD_DIR)/bin" "$(BUILD_DIR)/lib"
 	$(call STAGE_DROP_UNSUFFIXED,hew)
@@ -584,7 +584,7 @@ test-lsp-protocol: ## Test: drive the language server over its stdio protocol
 .PHONY: test-debugger
 DEBUGGER_TEST_ARGS ?=
 test-debugger: require-host-cargo-target ## Test: run live debugger fixtures with full runtime symbols
-	cargo build -p hew-runtime -p hew-lib -p hew-cli --profile debugger $(CARGO_TARGET_FLAG)
+	cargo build -p hew-runtime -p hew-native -p hew-cli --profile debugger $(CARGO_TARGET_FLAG)
 	$(TEST_RUN_ENV) cargo nextest run --profile ci --cargo-profile debugger -p hew-cli --test dwarf_debugger_locals_e2e --test debugger_stepping_e2e --test debugger_helper_e2e $(DEBUGGER_TEST_ARGS)
 
 
@@ -593,9 +593,9 @@ xtask-tool:
 	cargo build -p xtask --target-dir "$(XTASK_TARGET_DIR)"
 
 # Build the native artifacts required for `hew build` from a source checkout:
-# the driver plus hew-lib's staticlib in the same Cargo profile.
+# the driver plus hew-native's staticlib in the same Cargo profile.
 shared-host-debug:
-	cargo build -p hew-runtime -p hew-lib -p hew-cli -p hew-live $(CARGO_TARGET_FLAG) $(HOST_BUILD_ARGS)
+	cargo build -p hew-runtime -p hew-native -p hew-cli -p hew-live $(CARGO_TARGET_FLAG) $(HOST_BUILD_ARGS)
 
 .PHONY: test-live-native
 test-live-native: hew-native ## Test: load native generations sharing one runtime
@@ -605,34 +605,34 @@ test-live-native: hew-native ## Test: load native generations sharing one runtim
 
 .PHONY: live-host
 live-host: ## Build: isolated persistent native execution worker
-	cargo build -p hew-lib -p hew-live --lib --bin hew-live-host $(CARGO_TARGET_FLAG)
+	cargo build -p hew-native -p hew-live --lib --bin hew-live-host $(CARGO_TARGET_FLAG)
 
 .PHONY: test-live-host test-live-authoring
 test-live-host: live-host ## Test: execute persistent submissions through the native worker
-	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-codegen-rs -p hew-compile --lib -E 'test(native_session_places_host) | test(live_frontend)'
+	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-codegen -p hew-compile --lib -E 'test(native_session_places_host) | test(live_frontend)'
 
 test-live-authoring: hew-native live-host ## Test: exercise persistent source authoring and recovery
 	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-cli --test eval_prompt
 
 test-live-places: hew-native live-host ## Test: preserve compiler-owned slots across native submissions
-	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-codegen-rs -p hew-compile --lib -E 'test(native_session_places) | test(live_retained_type)'
+	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-codegen -p hew-compile --lib -E 'test(native_session_places) | test(live_retained_type)'
 
 .PHONY: live-component-bindings
 live-component-bindings: ## Generate: C, Hew and TypeScript bindings for the portable reference router
 	@test -n "$(COMPONENT_BINDINGS_DIR)" || { echo 'Set COMPONENT_BINDINGS_DIR to the output directory'; exit 1; }
 	cargo run -p hew-live --features component --example component_bindings -- "$(COMPONENT_BINDINGS_DIR)"
-	npm --prefix hew-live/typescript run generate -- "$(abspath $(COMPONENT_BINDINGS_DIR))/typescript" $(if $(COMPONENT_FILE),"$(abspath $(COMPONENT_FILE))")
+	npm --prefix extras/hew-live/typescript run generate -- "$(abspath $(COMPONENT_BINDINGS_DIR))/typescript" $(if $(COMPONENT_FILE),"$(abspath $(COMPONENT_FILE))")
 
 .PHONY: test-live-typescript
 HEW_LIVE_NODE ?= $(call _abspath,$(DEBUG_DIR)/hew-live-node)
 test-live-typescript: ## Test: typecheck and execute generated bindings with the preview router component
-	HEW_LIVE_NODE="$(HEW_LIVE_NODE)" npm --prefix hew-live/typescript test $(if $(COMPONENT_FILE),-- "$(abspath $(COMPONENT_FILE))")
+	HEW_LIVE_NODE="$(HEW_LIVE_NODE)" npm --prefix extras/hew-live/typescript test $(if $(COMPONENT_FILE),-- "$(abspath $(COMPONENT_FILE))")
 
 .PHONY: lint-live-typescript
 LINT_GATES += lint-live-typescript
 lint-live-typescript: ## Check: validate the TypeScript binding generator and consumer runner
-	node --check hew-live/typescript/generate.mjs
-	node --check hew-live/typescript/test.mjs
+	node --check extras/hew-live/typescript/generate.mjs
+	node --check extras/hew-live/typescript/test.mjs
 
 .PHONY: live-node
 live-node: ## Build: typed node adapter for the portable component host
@@ -642,7 +642,7 @@ LIVE_SDK_DEST ?= $(DEBUG_DIR)/live-sdk
 LIVE_SDK_RUNTIME ?= $(DEBUG_DIR)/$(if $(filter Windows_NT,$(OS)),hew_native.dll,$(if $(findstring apple-darwin,$(HOST_TRIPLE)),libhew_native.dylib,libhew_native.so))
 .PHONY: live-sdk
 live-sdk: require-host-cargo-target wasm-runtime-debug ## Build: stage a matched experimental live execution SDK
-	cargo build -p hew-runtime -p hew-lib -p hew-cli -p hew-live --features hew-live/component $(CARGO_TARGET_FLAG)
+	cargo build -p hew-runtime -p hew-native -p hew-cli -p hew-live --features hew-live/component $(CARGO_TARGET_FLAG)
 	@sh "$(MAKEFILE_ROOT)/scripts/stage-release-package.sh" \
 		--source-dir "$(CURDIR)" --bin-dir "$(DEBUG_DIR)" \
 		--bin-suffix "$(if $(filter Windows_NT,$(OS)),.exe,)" \
@@ -657,7 +657,7 @@ live-sdk: require-host-cargo-target wasm-runtime-debug ## Build: stage a matched
 .PHONY: live-release-artifacts live-sdk-release
 live-release-artifacts: require-host-cargo-target ## Build: matched optimized experimental live execution tools
 	@test "$(HOST_TRIPLE)" = x86_64-unknown-linux-gnu || { echo 'The release live SDK is qualified only for Linux x86_64'; exit 1; }
-	$(RELEASE_LIB_BUILD) "$(RELEASE_LIBHEW)" -- cargo build -p hew-lib -p hew-cli -p hew-live --features hew-live/component --profile release-lib $(CARGO_TARGET_FLAG)
+	$(RELEASE_LIB_BUILD) "$(RELEASE_LIBHEW)" -- cargo build -p hew-native -p hew-cli -p hew-live --features hew-live/component --profile release-lib $(CARGO_TARGET_FLAG)
 
 LIVE_RELEASE_SDK_DEST ?= $(RELEASE_LIB_DIR)/live-sdk
 live-sdk-release: live-release-artifacts wasm-runtime-release ## Release: stage the optimized experimental Linux live SDK
@@ -690,7 +690,7 @@ live-processor test-live-processor: hew-native live-node wasm-runtime-debug
 	HEW_LIVE_WASM_LIB_DIR="$(call _abspath,$(WASM_DEBUG_DIR))" \
 	HEW_LIVE_NODE="$(call _abspath,$(HEW_LIVE_NODE))" \
 	HEW_LIVE_FILTER="$(call _abspath,$(DEBUG_DIR))/examples/local_filter$(EXE_SUFFIX)" \
-		python3 hew-live/examples/processor/run.py $(if $(filter test-live-processor,$@),--check,$(LIVE_PROCESSOR_ARGS))
+		python3 extras/hew-live/examples/processor/run.py $(if $(filter test-live-processor,$@),--check,$(LIVE_PROCESSOR_ARGS))
 
 .PHONY: test-live-network
 LIVE_NETWORK_TEST_ARGS ?=
@@ -710,9 +710,9 @@ test-live-source: hew-native live-node wasm-runtime-debug ## Test: portable sour
 
 .PHONY: test-live-component live-component-foreign
 live-component-foreign:
-	cargo build --manifest-path hew-live/tests/fixtures/foreign-router/Cargo.toml --target wasm32-wasip1 --features rollback-refusal
+	cargo build --manifest-path extras/hew-live/tests/fixtures/foreign-router/Cargo.toml --target wasm32-wasip1 --features rollback-refusal
 	cp "$(WASM_DEBUG_DIR)/hew_foreign_router.wasm" "$(WASM_DEBUG_DIR)/hew_foreign_router_rollback.wasm"
-	cargo build --manifest-path hew-live/tests/fixtures/foreign-router/Cargo.toml --target wasm32-wasip1
+	cargo build --manifest-path extras/hew-live/tests/fixtures/foreign-router/Cargo.toml --target wasm32-wasip1
 
 test-live-component: hew-native wasm-runtime-debug live-component-foreign ## Test: execute the portable Hew reference component
 	HEW_LIVE_COMPILER="$(call _abspath,$(DEBUG_HEW))" \
@@ -746,7 +746,7 @@ mqtt-broker-e2e: hew-native ## Test: real MQTT broker publish and delivery oracl
 # `hew tool compile` links share one NEXTEST_RUN_ID and a fail-closed Cargo spy
 # proves that none of them attempts to rebuild `libhew.a`.
 # Excluded from routine `cargo nextest run` (see the #[ignore] reasons in
-# hew-testutil/tests/libhew_link_race.rs) because it repeatedly shells real
+# dev/hew-testutil/tests/libhew_link_race.rs) because it repeatedly shells real
 # cargo/hew subprocesses; run explicitly here instead, same convention as
 # observe-functional-test above.
 libhew-link-race-test: hew-native ## Test: multi-process libhew.a bootstrap-race proof
@@ -757,7 +757,7 @@ runtime: ## Build: just libhew_runtime.a
 	cargo build -p hew-runtime $(CARGO_TARGET_FLAG)
 
 # Build libhew.a — the combined runtime + stdlib static library.
-# The hew-lib umbrella crate depends on hew-runtime + all stdlib crates;
+# The hew-native umbrella crate depends on hew-runtime + all stdlib crates;
 # Cargo produces a single deduplicated staticlib.
 #
 # Human-facing native standard-library archive.
@@ -787,14 +787,14 @@ libhew-cross-release-lib:
 	Darwin) \
 		for triple in $(CROSS_NATIVE_LIB_TRIPLES); do \
 			$(RELEASE_LIB_BUILD) "$(CARGO_TARGET_ROOT)/$$triple/release-lib/libhew_native.a" -- \
-				cargo rustc -p hew-lib --lib --crate-type staticlib --profile release-lib --target "$$triple" || exit $$?; \
+				cargo rustc -p hew-native --lib --crate-type staticlib --profile release-lib --target "$$triple" || exit $$?; \
 		done ;; \
 	Linux) \
 		if [ -z "$(LINUX_CROSS_AVAILABLE)" ]; then \
 			echo "Skipping $(LINUX_CROSS_LIB_TRIPLE) libhew.a: install its cross sysroot at $(LINUX_CROSS_SYSROOT) to include it"; \
 		else \
 			$(RELEASE_LIB_BUILD) "$(CARGO_TARGET_ROOT)/$(LINUX_CROSS_AVAILABLE)/release-lib/libhew_native.a" -- \
-				cargo rustc -p hew-lib --lib --crate-type staticlib --profile release-lib --target "$(LINUX_CROSS_AVAILABLE)"; \
+				cargo rustc -p hew-native --lib --crate-type staticlib --profile release-lib --target "$(LINUX_CROSS_AVAILABLE)"; \
 		fi ;; \
 	esac
 
@@ -903,7 +903,7 @@ wasm-runtime: wasm-runtime-debug ## Build: WASM runtime and wire JSON/YAML/TOML 
 # no-install uses an existing wasm-bindgen CLI in managed build environments.
 WASM_PACK_MODE ?= normal
 wasm: ## Build: build the browser WebAssembly package
-	$(PYTHON) scripts/build-wasm.py hew-wasm --target web --release --mode $(WASM_PACK_MODE)
+	$(PYTHON) scripts/build-wasm.py web/hew-wasm --target web --release --mode $(WASM_PACK_MODE)
 
 # The browser compiler package ships the release runtime. Build one unless
 # HEW_NPM_RUNTIME names it.
@@ -1025,16 +1025,16 @@ WASM_HOST_NODE ?= node
 BROWSER_COMPILER_DIR = $(CARGO_TARGET_ROOT)/browser-compiler
 .PHONY: browser-compiler browser-compiler-test browser-compiler-cases
 browser-compiler: ## Build: compile the opt-in browser compiler and its web bindings
-	$(PYTHON) scripts/build-wasm.py hew-browser-compiler --target web --release --mode $(WASM_PACK_MODE) --no-pack --out-dir "$(abspath $(BROWSER_COMPILER_DIR))"
-	cp hew-browser-compiler/package.json hew-browser-compiler/README.md "$(BROWSER_COMPILER_DIR)/"
+	$(PYTHON) scripts/build-wasm.py web/hew-browser-compiler --target web --release --mode $(WASM_PACK_MODE) --no-pack --out-dir "$(abspath $(BROWSER_COMPILER_DIR))"
+	cp web/hew-browser-compiler/package.json web/hew-browser-compiler/README.md "$(BROWSER_COMPILER_DIR)/"
 
 .PHONY: browser-compiler-host-test
 browser-compiler-test: browser-compiler browser-compiler-host-test ## Test: compile and run Hew in Chromium
-	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node hew-browser-compiler/test/runner.mjs
-	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm"
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node web/hew-browser-compiler/test/runner.mjs
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node web/hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm"
 
 browser-compiler-host-test: wasm-runtime-debug hew-native
-	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node hew-browser-compiler/test/runner.mjs --native
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node web/hew-browser-compiler/test/runner.mjs --native
 	HEW_TEST_CLI="$(abspath $(DEBUG_HEW))" HEW_TEST_RUNTIME="$(abspath $(WASM_DEBUG_DIR))/hew_runtime.wasm" timeout -k 10 400 cargo test -p hew-wasm-ir -p hew-browser-compiler -- --include-ignored
 
 # The package as `hew pkg publish` takes it. COMPILER_PACKAGE_REV names the Git
@@ -1054,26 +1054,26 @@ compiler-package-test: hew compiler-package ## Test: compile Hew from inside a H
 
 browser-compiler-cases: browser-compiler wasm-runtime-debug ## Test: compile the WASI acceptance corpus in Chromium
 	$(PYTHON) scripts/fuzz/acceptance_programs.py $(BROWSER_COMPILER_CASES_ARGS) > "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
-	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 1800 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 1800 node web/hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
 
 .PHONY: wasm-host-test wasm-host-cases wasm-host-browser-test
 wasm-host-test: ## Test: unit-test the browser host for compiled programs
-	node --test hew-wasm-host/test/*.test.mjs
+	node --test web/hew-wasm-host/test/*.test.mjs
 
 wasm-host-cases: hew-native wasm-runtime-debug $(XTASK_PREREQ)
 	"$(XTASK)" wasm-host-cases --hew "$(DEBUG_HEW)" --out $(WASM_HOST_CASES_DIR) $(WASM_HOST_CASES_ARGS)
 
 wasm-host-browser-test: wasm-host-cases ## Test: run every wasi acceptance case as a side module in browsers (opt-in; needs Playwright)
-	npm --prefix hew-wasm-host ci --ignore-scripts
+	npm --prefix web/hew-wasm-host ci --ignore-scripts
 	@set -e; for browser in $(WASM_HOST_BROWSERS); do \
-		$(WASM_HOST_NODE) hew-wasm-host/test/browser.mjs --runtime "$(WASM_DEBUG_DIR)/hew_runtime.wasm" \
+		$(WASM_HOST_NODE) web/hew-wasm-host/test/browser.mjs --runtime "$(WASM_DEBUG_DIR)/hew_runtime.wasm" \
 			--cases $(WASM_HOST_CASES_DIR)/cases.json --browser $$browser; \
 	done
 
 # The built editor package, tested through its JavaScript exports. The crate's
 # Rust tests run with the workspace.
 playground-check: playground-manifest-check $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Build: test and build the editor package
-	node --test hew-wasm/tests/*.test.mjs
+	node --test web/hew-wasm/tests/*.test.mjs
 
 # Run the curated examples through the actual WASI runner. Fail if the
 # selector ever stops matching the test that consumes the manifest.
@@ -1153,7 +1153,7 @@ fuzz-corpus: ## Develop: regenerate ignored cargo-fuzz corpora from fixtures and
 
 # Explicit replay of raw libFuzzer inputs. Stable regression programs run in
 # core-acceptance; arbitrary fuzz inputs use bounded process isolation here.
-FUZZ_CORPUS_DIR ?= hew-parser/fuzz/corpus
+FUZZ_CORPUS_DIR ?= compiler/hew-parser/fuzz/corpus
 fuzz-oracle: hew-native ## Develop: run the fuzz corpus through the compiler oracle
 	$(PYTHON) scripts/fuzz/run-oracle.py --hew "$(DEBUG_HEW)" --corpus "$(FUZZ_CORPUS_DIR)" --timeout 30
 
@@ -1179,7 +1179,7 @@ fuzz-parity: hew-native $(if $(findstring wasi,$(FUZZ_PARITY_ENGINES)),wasm-runt
 BROWSER_PARITY_PROOF ?= full
 browser-parity: hew-native wasm-runtime-debug browser-compiler ## Test: compare generated and existing Hew programs across engines
 	cargo build -p hew-parity-gen --bin parity_gen
-	npm --prefix hew-wasm-host ci --ignore-scripts
+	npm --prefix web/hew-wasm-host ci --ignore-scripts
 	$(MAKE) browser-parity-run
 
 BROWSER_PARITY_ARGS ?=
@@ -1188,7 +1188,7 @@ browser-parity-run:
 		--hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" --proof $(BROWSER_PARITY_PROOF) \
 		--json "$(CARGO_TARGET_ROOT)/browser-parity.json" $(if $(filter full,$(BROWSER_PARITY_PROOF)),--chromium "$(CARGO_TARGET_ROOT)/browser-parity-cases.json") $(BROWSER_PARITY_ARGS)
 ifeq ($(BROWSER_PARITY_PROOF),full)
-	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 2700 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-parity-cases.json"
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 2700 node web/hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-parity-cases.json"
 endif
 
 # Bounded libFuzzer smoke: nightly-only (see .github/workflows/nightly-sanitizers.yml).
@@ -1207,7 +1207,7 @@ fuzz-smoke: fuzz-smoke-bootstrap-install
 # The runtime fuzz seeds come from the runtime's own encoders. Rewrite them
 # with HEW_FUZZ_WRITE_SEEDS=1 after a wire change.
 fuzz-seeds-check: ## Check: runtime fuzz seeds and dictionaries match the encoders
-	cargo test --manifest-path hew-runtime/fuzz/Cargo.toml --test seeds
+	cargo test --manifest-path runtime/hew-runtime/fuzz/Cargo.toml --test seeds
 
 bootstrap: install-hooks
 
@@ -1285,7 +1285,7 @@ install-hooks:
 # shared target directory lock and re-plans overlapping dependency closures.
 .PHONY: assemble-host-debug
 assemble-host-debug:
-	cargo build -p hew-lib -p hew-cli $(CARGO_TARGET_FLAG)
+	cargo build -p hew-native -p hew-cli $(CARGO_TARGET_FLAG)
 
 # Create symlinks from build/ into the real output locations.
 # This gives you one stable directory to point PATH at during development.
@@ -1341,7 +1341,7 @@ release-compiler: require-host-cargo-target
 	cargo build -p hew-cli -p hew-live --bins --release $(CARGO_TARGET_FLAG) $(RELEASE_COMPILER_FLAGS)
 
 release-host: release-compiler
-	$(RELEASE_LIB_BUILD) "$(RELEASE_LIBHEW)" -- cargo build -p hew-lib --profile release-lib $(CARGO_TARGET_FLAG)
+	$(RELEASE_LIB_BUILD) "$(RELEASE_LIBHEW)" -- cargo build -p hew-native --profile release-lib $(CARGO_TARGET_FLAG)
 
 # Build everything in release mode and repoint the build/ symlinks. Cargo's
 # workspace config owns platform defaults while allowing caller overrides.
@@ -1502,7 +1502,7 @@ test-affected: ## Test: run the workspace tests this branch's changes can affect
 # wasm32-wasi eval tests even when they are expected to fail before codegen:
 # the linker library search runs before the fast-typecheck diagnostic path,
 # so a missing staticlib causes an unrelated error that aborts those tests.
-# `runtime` builds the *native* libhew_runtime.a that the hew-codegen-rs coro
+# `runtime` builds the *native* libhew_runtime.a that the hew-codegen coro
 # substrate execution tests link directly.  `cargo test`/`nextest` build only
 # hew-runtime's rlib, never its staticlib, so without this prereq a stale
 # cached archive (e.g. one predating the hew_cont_* continuation substrate)
@@ -1584,7 +1584,7 @@ test-compiler-pipeline: test-artifacts $(if $(filter Linux Darwin,$(UNAME_S)),li
 		-p hew-hir \
 		-p hew-sir \
 		-p hew-mir \
-		-p hew-codegen-rs \
+		-p hew-codegen \
 		-p hew-cli \
 		-p hew-pkg
 
@@ -1649,7 +1649,7 @@ core-safety-lib:
 	@test "$$(uname -s)" = Linux || { echo "core-safety requires Linux ASan/LSan" >&2; exit 1; }
 	RUSTUP_TOOLCHAIN=$(RUST_NIGHTLY) CARGO_TARGET_DIR="$(call _abspath,$(CORE_SAFETY_TARGET_DIR))" \
 		RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes -Cunsafe-allow-abi-mismatch=sanitizer" \
-		cargo build -p hew-runtime -p hew-lib --target "$(SANITIZER_RUST_TARGET)" $(HOST_BUILD_ARGS)
+		cargo build -p hew-runtime -p hew-native --target "$(SANITIZER_RUST_TARGET)" $(HOST_BUILD_ARGS)
 	@grep -q __asan_report_load "$(CORE_SAFETY_LIB)" || { echo "$(CORE_SAFETY_LIB) is not instrumented" >&2; exit 1; }
 
 core-safety: core-safety-build ## Test: run native ownership cases with generated and runtime ASan/LSan
@@ -1685,7 +1685,7 @@ core-races-build: hew-native core-races-std
 	RUSTFLAGS="$(CORE_RACES_RUSTFLAGS)" \
 	cargo +$(RUST_NIGHTLY) build --locked --target $(SANITIZER_RUST_TARGET) \
 		-Zbuild-std=std,panic_unwind -Zbuild-std-features=backtrace,panic-unwind \
-		-p hew-lib --features hew-runtime/std-locks,hew-runtime/stall-dump
+		-p hew-native --features hew-runtime/std-locks,hew-runtime/stall-dump
 	install -m 755 "$(DEBUG_HEW)" "$(CORE_RACES_DIR)/hew$(EXE_SUFFIX)"
 
 core-races: core-races-build $(XTASK_PREREQ) ## Test: compiled programs on worker threads under TSan, with random pauses
@@ -1760,7 +1760,7 @@ test-native-prebuilt-sqlite: hew-native ## Test: install signed SQLite without C
 # This gate detects a compiler that reorders hashed ownership facts or
 # accumulated diagnostics from run to run.
 # inputs: tests/ll-oracle/corpus/*.hew scripts/compile-determinism-corpus.sh
-# inputs: hew-hir/src/*.rs hew-mir/src/*.rs hew-cli/src/*.rs
+# inputs: compiler/hew-hir/src/*.rs compiler/hew-mir/src/*.rs tools/hew-cli/src/*.rs
 compile-determinism-verify: hew-native
 	HEW_BIN="$(DEBUG_HEW)" bash scripts/compile-determinism-corpus.sh
 
@@ -1900,7 +1900,7 @@ ASAN_SYMBOLIZER ?= $(shell ls /usr/lib/llvm-*/bin/llvm-symbolizer 2>/dev/null | 
 # treats an embedded space as a separator, so an absolute worktree path
 # containing a space (e.g. /Volumes/Extreme SSD/...) aborts before any test runs
 # with "expected '=' in LSAN_OPTIONS" (hew-lang/hew#1889). cargo runs the
-# hew-runtime test binary with cwd = the package dir (hew-runtime/), so the bare
+# hew-runtime test binary with cwd = the package dir (runtime/hew-runtime/), so the bare
 # filename `lsan.supp` resolves correctly and never contains a space regardless
 # of the absolute worktree location.
 # The runtime crate is instrumented but the prebuilt sysroot is not. Nightly
@@ -1939,7 +1939,7 @@ tsan: ## Test: the nightly Rust runtime TSan command
 	else \
 		CARGO_TARGET_DIR="$(RUNTIME_TSAN_TARGET_DIR)" \
 		RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes -Cdebuginfo=1" \
-		TSAN_OPTIONS="suppressions='$(CURDIR)/hew-runtime/tsan.supp' $${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
+		TSAN_OPTIONS="suppressions='$(CURDIR)/runtime/hew-runtime/tsan.supp' $${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
 		cargo +$(RUST_NIGHTLY) test \
 			--target $(SANITIZER_RUST_TARGET) \
 			-Zbuild-std=std,test \
@@ -1970,7 +1970,7 @@ runtime-races: ## Test: the runtime's unit tests under TSan, several rounds with
 		__CARGO_TESTS_ONLY_SRC_ROOT="$(call _abspath,$(RUNTIME_RACES_TARGET_DIR))/$(notdir $(CORE_RACES_STD))/library" \
 		CARGO_TARGET_DIR="$(RUNTIME_RACES_TARGET_DIR)" \
 		RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes -Cdebuginfo=1" \
-		TSAN_OPTIONS="suppressions='$(CURDIR)/hew-runtime/tsan.supp' halt_on_error=1 exitcode=66" \
+		TSAN_OPTIONS="suppressions='$(CURDIR)/runtime/hew-runtime/tsan.supp' halt_on_error=1 exitcode=66" \
 		cargo +$(RUST_NIGHTLY) nextest run --target $(SANITIZER_RUST_TARGET) \
 			-Zbuild-std=std,panic_unwind,test \
 			-Zbuild-std-features=backtrace,panic-unwind \
@@ -2206,7 +2206,7 @@ coverage:
 # Runtime FFI coverage via compiled-and-run Hew programs. Builds an
 # instrument-coverage libhew.a, links the examples, tests/hew, the core
 # acceptance run cases, the hew-cli end-to-end tests and the Observe harness
-# with the profiler runtime (HEW_COVERAGE=1, handled in hew-cli/src/link.rs),
+# with the profiler runtime (HEW_COVERAGE=1, handled in tools/hew-cli/src/link.rs),
 # runs them, and reports the runtime/stdlib surface.
 # Pass HTML=1 for an HTML report, CORPUS="examples hew-suite" to measure only
 # some corpora.
@@ -2329,7 +2329,7 @@ install: require-host-cargo-target ## Develop: install the release toolchain und
 		[ -f "$$helper" ] || continue; \
 		install -m 644 "$$helper" "$(DESTDIR)$(PREFIX)/share/hew/"; \
 	done
-	install -m 644 hew-cabi/include/hew.h hew-cabi/include/hew_host.h "$(DESTDIR)$(PREFIX)/include/"
+	install -m 644 runtime/hew-cabi/include/hew.h runtime/hew-cabi/include/hew_host.h "$(DESTDIR)$(PREFIX)/include/"
 	@set -e; for shell in bash zsh fish; do \
 		"$(RELEASE_DIR)/hew" completions "$$shell" \
 			> "$(DESTDIR)$(PREFIX)/completions/hew.$$shell"; \

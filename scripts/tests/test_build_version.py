@@ -31,28 +31,28 @@ class SharedTargetVersion(unittest.TestCase):
             first = base / "first source"
             second = base / "second source"
             first.mkdir()
-            crate = first / "hew-compile"
+            crate = first / "compiler/hew-compile"
             (crate / "src").mkdir(parents=True)
             (crate / "Cargo.toml").write_text(
                 '[package]\nname = "hew-version-probe"\nversion = "0.6.1"\nedition = "2024"\n'
             )
             (crate / "build.rs").write_bytes(
-                (ROOT / "hew-compile/build.rs").read_bytes()
+                (ROOT / "compiler/hew-compile/build.rs").read_bytes()
             )
             (crate / "src/lib.rs").write_text(
                 'pub const VERSION: &str = env!("HEW_VERSION");\n'
             )
-            cli = first / "hew-cli"
+            cli = first / "tools/hew-cli"
             (cli / "src").mkdir(parents=True)
             (first / "Cargo.toml").write_text(
-                '[workspace]\nmembers = ["hew-compile", "hew-cli"]\nresolver = "3"\n'
+                '[workspace]\nmembers = ["compiler/hew-compile", "tools/hew-cli"]\nresolver = "3"\n'
             )
             (cli / "Cargo.toml").write_text(
                 '[package]\nname = "hew-version-cli"\nversion = "0.6.1"\nedition = "2024"\n'
-                '[dependencies]\nhew-version-probe = { path = "../hew-compile" }\n'
+                '[dependencies]\nhew-version-probe = { path = "../../compiler/hew-compile" }\n'
             )
             (cli / "src/main.rs").write_text(
-                'fn main() { println!("{}|{}", hew_version_probe::VERSION, include_str!("../../hew-compile/marker").trim()); }\n'
+                'fn main() { println!("{}|{}", hew_version_probe::VERSION, include_str!("../../../compiler/hew-compile/marker").trim()); }\n'
             )
             (crate / "marker").write_text("first\n")
             (first / "notes").write_text("unchanged\n")
@@ -60,7 +60,7 @@ class SharedTargetVersion(unittest.TestCase):
                 (ROOT / "scripts/build-source-identity.mk").read_bytes()
             )
             (first / "Makefile").write_text(
-                'include build-source-identity.mk\nprobe:\n\tcargo run --quiet --offline $(PROBE_CARGO_FLAGS) --manifest-path hew-cli/Cargo.toml --target-dir "$(PROBE_TARGET)"\n'
+                'include build-source-identity.mk\nprobe:\n\tcargo run --quiet --offline $(PROBE_CARGO_FLAGS) --manifest-path tools/hew-cli/Cargo.toml --target-dir "$(PROBE_TARGET)"\n'
             )
 
             def run(directory: Path, *arguments: str) -> str:
@@ -101,8 +101,8 @@ class SharedTargetVersion(unittest.TestCase):
             commit(first, "initial")
             git(first, "tag", "--no-sign", "v0.6.1")
             git(first, "worktree", "add", "--quiet", "-b", "second", str(second))
-            (second / "hew-compile/marker").write_text("second\n")
-            git(second, "add", "hew-compile/marker")
+            (second / "compiler/hew-compile/marker").write_text("second\n")
+            git(second, "add", "compiler/hew-compile/marker")
             commit(second, "second source")
 
             # Git checkouts have different timestamps. Keep build-script inputs
@@ -110,7 +110,7 @@ class SharedTargetVersion(unittest.TestCase):
             for name in ["build.rs", "Cargo.toml"]:
                 stat = (crate / name).stat()
                 os.utime(
-                    second / "hew-compile" / name,
+                    second / "compiler/hew-compile" / name,
                     ns=(stat.st_atime_ns, stat.st_mtime_ns),
                 )
 
@@ -145,7 +145,7 @@ class SharedTargetVersion(unittest.TestCase):
             # Both source trees predate the first compilation. Reuse the same
             # target when moving back to the older checkout, then forward.
             # Force the CLI source body to rebuild independently of metadata.
-            os.utime(first / "hew-cli/src/main.rs", None)
+            os.utime(first / "tools/hew-cli/src/main.rs", None)
             probe(first, "0.6.1|first")
             probe(second, f"0.6.1-dev.1+{second_sha}|second")
             git(second, "pack-refs", "--all", "--prune")
@@ -154,12 +154,12 @@ class SharedTargetVersion(unittest.TestCase):
             probe(second, f"0.6.1-dev.2+{third_sha}|second")
             git(second, "checkout", "--quiet", "--detach", "HEAD~1")
             probe(second, f"0.6.1-dev.1+{second_sha}|second")
-            (second / "hew-compile/marker").write_text("edited\n")
+            (second / "compiler/hew-compile/marker").write_text("edited\n")
             probe(second, f"0.6.1-dev.1+{second_sha}.dirty|edited")
-            git(second, "add", "hew-compile/marker")
+            git(second, "add", "compiler/hew-compile/marker")
             probe(second, f"0.6.1-dev.1+{second_sha}.dirty|edited")
-            (second / "hew-compile/marker").write_text("second\n")
-            git(second, "add", "hew-compile/marker")
+            (second / "compiler/hew-compile/marker").write_text("second\n")
+            git(second, "add", "compiler/hew-compile/marker")
             probe(second, f"0.6.1-dev.1+{second_sha}|second")
             (second / "notes").write_text("tracked non-Rust edit\n")
             probe(second, f"0.6.1-dev.1+{second_sha}.dirty|second")
@@ -175,14 +175,14 @@ class SharedTargetVersion(unittest.TestCase):
             git(second, "tag", "--no-sign", "v05-int-tip")
 
             def open_development_version(previous: str, following: str) -> str:
-                for name in ["hew-compile/Cargo.toml", "hew-cli/Cargo.toml"]:
+                for name in ["compiler/hew-compile/Cargo.toml", "tools/hew-cli/Cargo.toml"]:
                     manifest = second / name
                     manifest.write_text(
                         manifest.read_text().replace(
                             f'version = "{previous}"', f'version = "{following}"'
                         )
                     )
-                git(second, "add", "hew-compile/Cargo.toml", "hew-cli/Cargo.toml")
+                git(second, "add", "compiler/hew-compile/Cargo.toml", "tools/hew-cli/Cargo.toml")
                 commit(second, f"open development {following}")
                 return git(second, "rev-parse", "--short", "HEAD")
 
@@ -231,13 +231,13 @@ class SharedTargetVersion(unittest.TestCase):
             base = Path(temporary)
             first = base / "first source"
             second = base / "second source"
-            crate = first / "hew-wasm"
+            crate = first / "web/hew-wasm"
             (crate / "src").mkdir(parents=True)
             (first / "std").mkdir()
             (crate / "Cargo.toml").write_text(
                 '[package]\nname = "hew-embedded-std-probe"\nversion = "0.1.0"\nedition = "2024"\n'
             )
-            (crate / "build.rs").write_bytes((ROOT / "hew-wasm/build.rs").read_bytes())
+            (crate / "build.rs").write_bytes((ROOT / "web/hew-wasm/build.rs").read_bytes())
             (crate / "src/main.rs").write_text(
                 'include!(concat!(env!("OUT_DIR"), "/std_sources.rs"));\n'
                 'fn main() { for (path, text) in STD_SOURCES { println!("{path}|{}", text.trim()); } }\n'
@@ -247,7 +247,7 @@ class SharedTargetVersion(unittest.TestCase):
             )
             (first / "Makefile").write_text(
                 "include build-source-identity.mk\nprobe:\n"
-                '\tcargo run --quiet --offline --manifest-path hew-wasm/Cargo.toml --target-dir "$(PROBE_TARGET)"\n'
+                '\tcargo run --quiet --offline --manifest-path web/hew-wasm/Cargo.toml --target-dir "$(PROBE_TARGET)"\n'
             )
             (first / "std/first.hew").write_text("first source\n")
             shutil.copytree(first, second, copy_function=shutil.copy2)
@@ -290,10 +290,10 @@ class VersionBump(unittest.TestCase):
             (base / "scripts/version-locks.py").write_text("raise SystemExit(0)\n")
             inputs = {
                 "Cargo.toml": '[workspace.package]\nversion = "0.6.5"\n',
-                "hew-browser-compiler/package.json": '{"version": "0.6.5"}\n',
-                "hew-wasm-host/package.json": '{"version": "0.6.5"}\n',
-                "hew-browser-compiler/package-lock.json": '{"version": "0.6.5"}\n',
-                "hew-wasm-host/package-lock.json": '{"version": "0.6.5"}\n',
+                "web/hew-browser-compiler/package.json": '{"version": "0.6.5"}\n',
+                "web/hew-wasm-host/package.json": '{"version": "0.6.5"}\n',
+                "web/hew-browser-compiler/package-lock.json": '{"version": "0.6.5"}\n',
+                "web/hew-wasm-host/package-lock.json": '{"version": "0.6.5"}\n',
             }
             for name, content in inputs.items():
                 path = base / name
@@ -348,10 +348,10 @@ class VersionBump(unittest.TestCase):
             }
             inputs = {
                 "Cargo.toml": '[workspace]\nmembers = []\n[workspace.package]\nversion = "0.6.5"\n',
-                "hew-browser-compiler/package.json": '{"version": "0.6.5"}\n',
-                "hew-wasm-host/package.json": '{"version": "0.6.5"}\n',
-                "hew-browser-compiler/package-lock.json": '{"version": "0.6.5", "packages": {"": {"version": "0.6.5"}}}\n',
-                "hew-wasm-host/package-lock.json": '{"version": "0.6.5", "packages": {"": {"version": "0.6.5"}}}\n',
+                "web/hew-browser-compiler/package.json": '{"version": "0.6.5"}\n',
+                "web/hew-wasm-host/package.json": '{"version": "0.6.5"}\n',
+                "web/hew-browser-compiler/package-lock.json": '{"version": "0.6.5", "packages": {"": {"version": "0.6.5"}}}\n',
+                "web/hew-wasm-host/package-lock.json": '{"version": "0.6.5", "packages": {"": {"version": "0.6.5"}}}\n',
             }
             for name, content in inputs.items():
                 path = base / name
@@ -359,7 +359,7 @@ class VersionBump(unittest.TestCase):
                 path.write_text(content)
             subprocess.run(["git", "init", "-q", str(base)], check=True)
             subprocess.run(["git", "add", "."], cwd=base, check=True)
-            (base / "hew-wasm-host/package-lock.json").unlink()
+            (base / "web/hew-wasm-host/package-lock.json").unlink()
 
             # Without optional package-lock.json on disk (even if tracked), bump-version succeeds cleanly.
             result = subprocess.run(
@@ -376,12 +376,12 @@ class VersionBump(unittest.TestCase):
                 '[workspace]\nmembers = []\n[workspace.package]\nversion = "0.6.6"\n',
             )
             self.assertEqual(
-                (base / "hew-wasm-host/package.json").read_text(),
+                (base / "web/hew-wasm-host/package.json").read_text(),
                 '{"version": "0.6.6"}\n',
             )
 
             # With a required manifest missing, bump-version fails without mutating Cargo.toml.
-            (base / "hew-wasm-host/package.json").unlink()
+            (base / "web/hew-wasm-host/package.json").unlink()
             result = subprocess.run(
                 ["bash", str(script), "0.6.7"],
                 cwd=base,
@@ -391,7 +391,7 @@ class VersionBump(unittest.TestCase):
                 timeout=30,
             )
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("hew-wasm-host/package.json", result.stderr)
+            self.assertIn("web/hew-wasm-host/package.json", result.stderr)
             self.assertEqual(
                 (base / "Cargo.toml").read_text(),
                 '[workspace]\nmembers = []\n[workspace.package]\nversion = "0.6.6"\n',
@@ -435,11 +435,11 @@ class VersionLocks(unittest.TestCase):
             result = subprocess.run(command, cwd=base, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
-            (base / "hew-wasm-host").mkdir()
-            (base / "hew-wasm-host/package.json").write_text(
+            (base / "web/hew-wasm-host").mkdir(parents=True)
+            (base / "web/hew-wasm-host/package.json").write_text(
                 '{"name": "@hew-lang/wasm-host", "version": "0.10.0"}\n'
             )
-            (base / "hew-wasm-host/package-lock.json").write_text(
+            (base / "web/hew-wasm-host/package-lock.json").write_text(
                 '{"name": "@hew-lang/wasm-host", "version": "0.11.0-rc1", '
                 '"packages": {"": {"version": "0.10.0"}}}\n'
             )
@@ -447,20 +447,20 @@ class VersionLocks(unittest.TestCase):
                 [
                     "git",
                     "add",
-                    "hew-wasm-host/package.json",
-                    "hew-wasm-host/package-lock.json",
+                    "web/hew-wasm-host/package.json",
+                    "web/hew-wasm-host/package-lock.json",
                 ],
                 cwd=base,
                 check=True,
             )
             result = subprocess.run(command, cwd=base, text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("hew-wasm-host/package.json", result.stderr)
-            self.assertIn("hew-wasm-host/package-lock.json", result.stderr)
-            (base / "hew-wasm-host/package.json").write_text(
+            self.assertIn("web/hew-wasm-host/package.json", result.stderr)
+            self.assertIn("web/hew-wasm-host/package-lock.json", result.stderr)
+            (base / "web/hew-wasm-host/package.json").write_text(
                 '{"name": "@hew-lang/wasm-host", "version": "0.11.0-rc1"}\n'
             )
-            (base / "hew-wasm-host/package-lock.json").write_text(
+            (base / "web/hew-wasm-host/package-lock.json").write_text(
                 '{"name": "@hew-lang/wasm-host", "version": "0.11.0-rc1", '
                 '"packages": {"": {"version": "0.11.0-rc1"}}}\n'
             )

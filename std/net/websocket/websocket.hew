@@ -66,14 +66,14 @@ pub fn options() -> ConnectOptions {
     ConnectOptions { subprotocols: [], tls: tls.options() }
 }
 
-// Error-slot errno sentinels mirrored from `hew-std/src/websocket.rs`.
+// Error-slot errno sentinels mirrored from `runtime/hew-std/src/websocket.rs`.
 const WS_INVALID_ARGUMENT: i64 = -1;
 
 const WS_TIMED_OUT: i64 = -2;
 
 const WS_CLOSED: i64 = -3;
 
-// `hew_ws_recv_next` statuses mirrored from `hew-std/src/websocket.rs`.
+// `hew_ws_recv_next` statuses mirrored from `runtime/hew-std/src/websocket.rs`.
 const RECV_TEXT: i32 = 0;
 
 const RECV_BINARY: i32 = 1;

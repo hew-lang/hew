@@ -9,17 +9,17 @@ note: >-
   identities. Source scopes, declaration registration, diagnostics and external
   ABI spelling tables remain lexical inputs outside this boundary.
 files:
-  - "hew-sir/src/**"
-  - "hew-mir/src/**"
-  - "hew-types/src/type_facts.rs"
-  - "hew-types/src/value_class.rs"
-  - "hew-types/src/traits.rs"
-  - "hew-hir/src/lower/types.rs"
-  - "hew-hir/src/lower/expr.rs"
-  - "hew-hir/src/lower/identifiers.rs"
-  - "hew-hir/src/lower/private_refs.rs"
-  - "hew-hir/src/lower/calls.rs"
-  - "hew-hir/src/lower/collections.rs"
+  - "compiler/hew-sir/src/**"
+  - "compiler/hew-mir/src/**"
+  - "compiler/hew-types/src/type_facts.rs"
+  - "compiler/hew-types/src/value_class.rs"
+  - "compiler/hew-types/src/traits.rs"
+  - "compiler/hew-hir/src/lower/types.rs"
+  - "compiler/hew-hir/src/lower/expr.rs"
+  - "compiler/hew-hir/src/lower/identifiers.rs"
+  - "compiler/hew-hir/src/lower/private_refs.rs"
+  - "compiler/hew-hir/src/lower/calls.rs"
+  - "compiler/hew-hir/src/lower/collections.rs"
 ignores:
   - "**/tests/**"
   - "**/test/**"
@@ -27,8 +27,8 @@ ignores:
   - "**/*_tests.rs"
   - "**/tests.rs"
   - "**/dump.rs"
-  - "hew-types/src/check/diagnostics.rs"
-  - "hew-parser/src/fmt.rs"
+  - "compiler/hew-types/src/check/diagnostics.rs"
+  - "compiler/hew-parser/src/fmt.rs"
 rule:
   any:
     - kind: call_expression

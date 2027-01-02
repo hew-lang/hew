@@ -1,0 +1,160 @@
+[package]
+name = "hew-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The Hew programming language compiler"
+readme = "README.md"
+repository = "https://github.com/hew-lang/hew"
+keywords = ["hew", "compiler", "programming-language"]
+categories = ["compilers", "command-line-utilities"]
+
+[lib]
+name = "hew_cli"
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "hew"
+path = "src/main.rs"
+
+[features]
+# In-process entry points for the cargo-fuzz targets in `fuzz/`.
+fuzzing = []
+
+[dependencies]
+hew-test-runner = { path = "../hew-test-runner" }
+rustc-hash = { workspace = true }
+hew-runtime = { path = "../../runtime/hew-runtime", default-features = false, features = [
+  "quic",
+] }
+hew-cabi = { path = "../../runtime/hew-cabi" }
+hew-lsp = { path = "../hew-lsp" }
+hew-observe = { path = "../hew-observe" }
+hew-symbolize = { path = "../hew-symbolize" }
+hew-analysis = { path = "../hew-analysis" }
+hew-codec = { path = "../../runtime/hew-codec" }
+hew-compile = { path = "../../compiler/hew-compile" }
+hew-hir = { path = "../../compiler/hew-hir" }
+hew-sir = { path = "../../compiler/hew-sir" }
+hew-lexer = { path = "../../compiler/hew-lexer" }
+hew-mir = { path = "../../compiler/hew-mir" }
+hew-codegen = { path = "../../compiler/hew-codegen" }
+hew-parser = { path = "../../compiler/hew-parser" }
+hew-types = { path = "../../compiler/hew-types" }
+hew-pkg = { path = "../hew-pkg" }
+hew-live = { path = "../../extras/hew-live" }
+clap.workspace = true
+clap_complete.workspace = true
+getrandom = "0.4"
+pulldown-cmark = { version = "0.13.6", default-features = false, features = [
+  "html",
+] }
+rustyline = { version = "19", default-features = false, features = [
+  "with-file-history",
+] }
+tempfile.workspace = true
+toml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+notify = "8"
+walkdir = "2"
+wasmparser = "0.262.0"
+object = "0.40"
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libmimalloc-sys = { version = "3.7.3", features = ["override"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_System_Console",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+base64.workspace = true
+ed25519-dalek = "3"
+hew-wasm = { path = "../../web/hew-wasm" }
+hew-observe-protocol = { path = "../../runtime/hew-observe-protocol" }
+memchr = "2"
+url = "2"
+ipnet = "2"
+proptest.workspace = true
+hew-testutil = { path = "../../dev/hew-testutil" }
+finl_unicode = { version = "=1.5.0", default-features = false, features = [
+  "categories",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Security",
+  "Win32_System_Pipes",
+] }
+
+[build-dependencies]
+hew-compile = { path = "../../compiler/hew-compile" }
+hew-hir = { path = "../../compiler/hew-hir" }
+hew-mir = { path = "../../compiler/hew-mir" }
+hew-types = { path = "../../compiler/hew-types" }
+hew-codegen = { path = "../../compiler/hew-codegen" }
+cc = "1"
+sha2.workspace = true
+# The build script does not use these. They enable the features that the CLI's
+# own dependencies enable, so that Cargo compiles the compiler crates once for
+# both. hew-testutil's `shared_build_units` test names each feature missing here.
+base64 = "0.23"
+crc32fast = "1"
+crossbeam-utils = "0.8"
+digest = { version = "0.11", features = ["mac", "zeroize"] }
+ed25519-dalek = { version = "3", features = ["digest", "hazmat", "pkcs8"] }
+futures-channel = { version = "0.3", features = ["sink"] }
+futures-util = { version = "0.3", default-features = false, features = [
+  "async-await-macro",
+  "channel",
+  "io",
+  "sink",
+] }
+hashbrown = { version = "0.17", features = ["serde"] }
+hew-codec = { path = "../../runtime/hew-codec", features = ["markdown", "xml"] }
+hew-runtime = { path = "../../runtime/hew-runtime" }
+hyper-util = { version = "0.1", features = [
+  "client-proxy",
+  "client-proxy-system",
+] }
+idna = "1"
+indexmap = { version = "2", features = ["serde"] }
+libc = { version = "0.2", features = ["extra_traits"] }
+mio = "1"
+quinn = { version = "0.11", default-features = false, features = [
+  "bloom",
+  "log",
+  "platform-verifier",
+] }
+rustix = { version = "1", features = ["stdio"] }
+rustls = { version = "0.23", default-features = false, features = [
+  "logging",
+  "tls12",
+] }
+serde_json.workspace = true
+signature = { version = "3", features = ["alloc", "rand_core"] }
+stable_deref_trait = { version = "1", default-features = false, features = [
+  "alloc",
+  "std",
+] }
+stacker = "0.1"
+subtle = "2"
+sync_wrapper = { version = "1", features = ["futures"] }
+time = { version = "0.3", features = ["large-dates"] }
+tokio = { version = "1", features = ["full"] }
+toml_edit.workspace = true
+tower = { version = "0.5", features = ["retry", "timeout"] }
+tracing = { version = "0.1", features = ["log"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

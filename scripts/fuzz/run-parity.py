@@ -779,7 +779,7 @@ def main() -> int:
         if args.proof:
             directory = work / "programs"
             seed_range = "930000..935000" if args.proof == "full" else "930000..930032"
-            corpus = ROOT / "hew-parser/fuzz/corpus/fuzz_parity_gen"
+            corpus = ROOT / "compiler/hew-parser/fuzz/corpus/fuzz_parity_gen"
             render_programs(
                 args.generator,
                 directory,

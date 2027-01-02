@@ -85,7 +85,7 @@ class StdlibUserBuildCleanTests(unittest.TestCase):
         stub = ws / "hew"
         stub.write_text(STUB_HEW, encoding="utf-8")
         stub.chmod(0o755)
-        xtask = ws / "xtask"
+        xtask = stub.with_name("xtask")
         xtask.write_text(STUB_HEW, encoding="utf-8")
         xtask.chmod(0o755)
         return ws, stdlib, stub

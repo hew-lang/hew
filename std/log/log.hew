@@ -51,7 +51,7 @@ pub enum Format {
     Json;
 }
 
-// INTERNAL-ABI: the level and format codes of hew-runtime/src/log_core.rs.
+// INTERNAL-ABI: the level and format codes of runtime/hew-runtime/src/log_core.rs.
 fn level_code(level: Level) -> i32 { // INTERNAL-ABI
     match level {
         .Error => 0,

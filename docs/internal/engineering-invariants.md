@@ -138,4 +138,4 @@ A deliberate shortcut (a `SHIM:` or `TRANSITION:` comment) states `WHY` it
 exists, `WHEN` it becomes obsolete, and `WHAT` the real fix is.
 `make architecture-contracts` (`scripts/check-architecture-contracts.py --only shortcut-comments`)
 enforces those three clauses on every `// SHIM:` and `// TRANSITION:` block in
-`hew-*/src/`; delete the comment with the shortcut.
+`*/hew-*/src/`; delete the comment with the shortcut.

@@ -436,9 +436,9 @@ git log --oneline -5  # confirm expected HEAD
   runtime or C ABI signature, or raising the distributed wire protocol version.
 
 To check a candidate, compare public enums, records and `pub` items under
-`std/` against the previous tag, diff `hew-cabi/include/hew_cabi_surface.h`
+`std/` against the previous tag, diff `runtime/hew-cabi/include/hew_cabi_surface.h`
 for `stable` symbols, and compare `WIRE_VERSION` in
-`hew-runtime/src/envelope.rs`.
+`runtime/hew-runtime/src/envelope.rs`.
 
 **Handling breaks (pre-1.0):**
 
@@ -507,9 +507,9 @@ git commit -m "chore(release): prepare ${release_tag}"
 ```
 
 `scripts/release-identity.sh` prints the tag only when Cargo.toml,
-`hew-wasm-host/package.json`,
-`hew-browser-compiler/package.json`, `docs/syntax-data.json` and
-`docs/releases/<tag>.md` agree, `hew-pkg/src/trust.rs` lists the official
+`web/hew-wasm-host/package.json`,
+`web/hew-browser-compiler/package.json`, `docs/syntax-data.json` and
+`docs/releases/<tag>.md` agree, `tools/hew-pkg/src/trust.rs` lists the official
 registry's proof key and its spare, and, for a final release, `BREAKING.md` has
 its `## Hew X.Y.Z` section and no `## Unreleased` section.
 
@@ -556,11 +556,11 @@ checks the release identity and `make release-checks`, then runs:
 
 | Target / job    | Build scope                             | Test scope                                                       |
 | --------------- | --------------------------------------- | ---------------------------------------------------------------- |
-| Linux aarch64   | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                      |
-| macOS arm64     | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                      |
-| Windows x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance, installer, debugger |
-| FreeBSD x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, acceptance, Hew suites                    |
-| FreeBSD aarch64 | hew-cli, hew-lib (cross, `release-lib`) | Emulated compile+run smoke test                                  |
+| Linux aarch64   | hew-cli, hew-native, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                      |
+| macOS arm64     | hew-cli, hew-native, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                      |
+| Windows x86_64  | hew-cli, hew-native, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance, installer, debugger |
+| FreeBSD x86_64  | hew-cli, hew-native, WASM runtime          | Rust workspace, C ABI, acceptance, Hew suites                    |
+| FreeBSD aarch64 | hew-cli, hew-native (cross, `release-lib`) | Emulated compile+run smoke test                                  |
 | Sanitizers      | Rust runtime (ASan, Linux x86_64)       | `make asan` (runs under `platforms=all`)                         |
 
 Linux aarch64, macOS and Windows run `native-suites.yml`: one job builds the
@@ -1044,7 +1044,7 @@ that missing evidence or establish safety sign-off.
   it over the unit and integration tests with every feature, serially; Loom
   models compile out of TSan builds. `make runtime-races` repeats the unit tests
   in rounds with random pauses. Any report fails the job. The suppressions in
-  `hew-runtime/tsan.supp` name the frames each rule covers and why. Generated
+  `runtime/hew-runtime/tsan.supp` name the frames each rule covers and why. Generated
   programs run under TSan in `make core-races`; the compiler does not.
 - **WASM capabilities** include in-memory pipes and cooperative timers on
   WASI. File-backed streams require explicit host directory grants. Networking

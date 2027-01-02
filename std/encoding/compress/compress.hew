@@ -57,7 +57,7 @@ impl Display for CompressError {
 
 impl Error for CompressError {}
 
-// Structured error-kind tags mirrored from `hew-std/src/compress.rs`.
+// Structured error-kind tags mirrored from `runtime/hew-std/src/compress.rs`.
 const COMPRESS_ERROR_OK: i32 = 0;
 
 const COMPRESS_ERROR_INVALID_LIMIT: i32 = 1;
@@ -101,7 +101,7 @@ pub enum Format {
     Deflate;
 }
 
-fn format_code(format: Format) -> i32 { // INTERNAL-ABI: matches `codec` in hew-std/src/compress.rs
+fn format_code(format: Format) -> i32 { // INTERNAL-ABI: matches `codec` in runtime/hew-std/src/compress.rs
     match format {
         .Gzip => 0,
         .Zlib => 1,

@@ -10425,7 +10425,7 @@ get a turn at a bounded interval.
 
 The actor state machine governs the lifecycle of an actor instance within the runtime scheduler. This is distinct from the **task state machine** (§4.1), which governs individual tasks spawned within an actor. These are scheduling states; the language-level end of an actor, and what callers, waiters and supervisors observe, is §5.10. `Stopping` covers `Draining`, `Hooks` and `Cutting` there.
 
-**Actor states** (discriminants match `HewActorState` in `hew-runtime/src/internal/types.rs`):
+**Actor states** (discriminants match `HewActorState` in `runtime/hew-runtime/src/internal/types.rs`):
 
 `Idle(0)`, `Runnable(1)`, `Running(2)`, `Suspended(3)`, `Stopping(4)`, `Crashed(5)`, `Stopped(6)`, `Sleeping(7)`, `Crashing(8)`, `Constructing(9)`
 
@@ -10474,7 +10474,7 @@ Supervisor observes actor terminal states `Stopped` or `Crashed`.
 #### 9.1.1 Actor Dispatch Interface
 
 Actor dispatch is a compiler/runtime ABI, defined by `HewDispatchFn` in
-`hew-runtime/src/internal/types.rs`. It carries execution context, actor state,
+`runtime/hew-runtime/src/internal/types.rs`. It carries execution context, actor state,
 message identity, payload, size and transfer mode, and returns a continuation
 pointer when execution suspends. It is not a Hew source-call signature.
 

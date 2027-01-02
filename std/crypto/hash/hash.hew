@@ -31,7 +31,7 @@ pub enum Algorithm {
     Sha512;
 }
 
-fn algorithm_code(algorithm: Algorithm) -> i32 { // INTERNAL-ABI: matches `Algorithm::from_code` in hew-std/src/crypto.rs
+fn algorithm_code(algorithm: Algorithm) -> i32 { // INTERNAL-ABI: matches `Algorithm::from_code` in runtime/hew-std/src/crypto.rs
     match algorithm {
         .Sha256 => 0,
         .Sha384 => 1,

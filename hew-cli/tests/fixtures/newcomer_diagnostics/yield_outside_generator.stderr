@@ -1,4 +1,0 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/yield_outside_generator.hew:2:5: error[E_YIELD_OUTSIDE_GENERATOR]: `yield` outside of a generator
- 2 |     yield 1;
-   |     ^^^^^^^
-  = help: only a `gen fn` or a `gen { ... }` block can yield values

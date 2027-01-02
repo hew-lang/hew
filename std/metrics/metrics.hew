@@ -228,7 +228,7 @@ pub fn histogram(name: string) -> Result<Histogram, MetricsError> {
 
 // ── FFI bindings ──────────────────────────────────────────────────────
 // The scalar emit path into the bounded user-metric registry
-// (`hew-runtime/src/metrics.rs`). A name registers to an i64 slot handle
+// (`runtime/hew-runtime/src/metrics.rs`). A name registers to an i64 slot handle
 // (>= 0 valid, -1 on a cap / charset / collision rejection); the mutators
 // take that handle plus an i64 delta or an f64 observation.
 extern "C" {

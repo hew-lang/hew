@@ -27,16 +27,16 @@ Each section identifies the current format and its source of truth.
 
 The Hew runtime's actor-to-actor wire format is **CBOR** (RFC 8949), with
 structural schemas described in **CDDL** (RFC 8610).
-[`hew-runtime/schemas/envelope.cddl`][cddl] combines with
-`hew-runtime/schemas/node-controls.generated.cddl`. Service-offer, registry-gossip, SWIM and terminal
+[`runtime/hew-runtime/schemas/envelope.cddl`][cddl] combines with
+`runtime/hew-runtime/schemas/node-controls.generated.cddl`. Service-offer, registry-gossip, SWIM and terminal
 observation structures are checked Hew declarations in
-`hew-runtime/protocol/node_controls.hew`; their generated Rust walks use the
+`runtime/hew-runtime/protocol/node_controls.hew`; their generated Rust walks use the
 ordinary format-neutral codec Sink/Source. Runtime adapters retain semantic
 validation. The remaining Rust-native frame codecs live in
-[`hew-runtime/src/envelope.rs`][envelope-rs].
+[`runtime/hew-runtime/src/envelope.rs`][envelope-rs].
 
-[cddl]: ../../hew-runtime/schemas/envelope.cddl
-[envelope-rs]: ../../hew-runtime/src/envelope.rs
+[cddl]: ../../runtime/hew-runtime/schemas/envelope.cddl
+[envelope-rs]: ../../runtime/hew-runtime/src/envelope.rs
 
 ### What lives in the substrate
 
@@ -56,7 +56,7 @@ validation. The remaining Rust-native frame codecs live in
   whose version they do not recognise.
 
 The Rust mirror is `EnvelopeFrame` (and `ControlFrame`) in
-[`hew-runtime/src/envelope.rs`][envelope-rs] starting near line 30. The
+[`runtime/hew-runtime/src/envelope.rs`][envelope-rs] starting near line 30. The
 CDDL integer keys are mirrored as field-doc comments on each Rust mirror field.
 
 ### Handler identity and reply status
@@ -119,12 +119,12 @@ The `envelope-frame` `payload` (key `6`) is a `bstr` to the *frame* schema:
 the frame does not interpret it. The bytes inside that `bstr` are the
 **per-`#[wire]`-type CBOR body** the codegen serializer emits for the
 message being sent, and they have their own doc-of-truth schema in
-[`hew-runtime/schemas/wire-body.cddl`][wire-body-cddl]. Together,
+[`runtime/hew-runtime/schemas/wire-body.cddl`][wire-body-cddl]. Together,
 `envelope.cddl` with `node-controls.generated.cddl` (the container) and
 `wire-body.cddl` (the body) make the
 whole internode wire — frame and body — CDDL-described.
 
-[wire-body-cddl]: ../../hew-runtime/schemas/wire-body.cddl
+[wire-body-cddl]: ../../runtime/hew-runtime/schemas/wire-body.cddl
 
 The body shapes (the `wire-body` rule and its parts):
 
@@ -191,7 +191,7 @@ The CDDL is an **additive description**, not a second decoder: a body that
 does not match `wire-body.cddl` still fails closed at the runtime reader
 (`xnode_serial.rs::decode_payload` returns null; the codec thunks trap on
 malformed / out-of-range / arity-mismatch input). The conformance test
-[`hew-runtime/tests/wire_body_cddl_conformance.rs`][wire-body-test]
+[`runtime/hew-runtime/tests/wire_body_cddl_conformance.rs`][wire-body-test]
 validates the emitted bytes against `wire-body.cddl` with a real RFC 8610
 validator, and a compiled cross-process round-trip
 (`distributed_two_process_e2e.rs::wire_cbor_cross_process_round_trip`)
@@ -199,7 +199,7 @@ proves an explicit-`@N` `#[wire]` payload decodes to exact values in a
 second OS process. The legacy positional codec is retired — the tagged CBOR
 body is the sole internode body format.
 
-[wire-body-test]: ../../hew-runtime/tests/wire_body_cddl_conformance.rs
+[wire-body-test]: ../../runtime/hew-runtime/tests/wire_body_cddl_conformance.rs
 
 A cross-node payload for an actor that registered no codec for its target
 member has none to select, so `encode_payload` fails closed
@@ -234,8 +234,8 @@ input.
 The CBOR envelope substrate is built from three layers:
 
 - **Envelope types + CDDL schema** — `EnvelopeFrame` / `ControlFrame` Rust
-  types in `hew-runtime/src/envelope.rs` and the canonical schema in
-  `hew-runtime/schemas/envelope.cddl`.
+  types in `runtime/hew-runtime/src/envelope.rs` and the canonical schema in
+  `runtime/hew-runtime/schemas/envelope.cddl`.
 - **Fail-closed decoder** — unknown versions and truncated input are rejected
   (`UnknownVersion`); this is what makes CBOR usable as a trust boundary,
   not just a serialisation format.
@@ -243,9 +243,9 @@ The CBOR envelope substrate is built from three layers:
   envelope; HBF is not on the inter-process hot path.
 
 The round-trip and version-rejection tests live in
-[`hew-runtime/tests/envelope_round_trip.rs`][envelope-test].
+[`runtime/hew-runtime/tests/envelope_round_trip.rs`][envelope-test].
 
-[envelope-test]: ../../hew-runtime/tests/envelope_round_trip.rs
+[envelope-test]: ../../runtime/hew-runtime/tests/envelope_round_trip.rs
 
 ### Required posture for runtime code touching the wire
 
@@ -382,7 +382,7 @@ team reserves the right to evolve.
 ### A3. Do not mix the two substrates in one module
 
 A single module either talks the runtime CBOR envelope (it's runtime
-code, lives under `hew-runtime/`) or it talks a user-facing wire format
+code, lives under `runtime/hew-runtime/`) or it talks a user-facing wire format
 (it's stdlib code, lives under `std/encoding/<format>/`). A module that
 does both is a sign that the layer boundary has been crossed and should
 be split.
@@ -413,12 +413,12 @@ failure. The existing `EnvelopeFrame::encode` surface is the template.
 
 ## Cross-references
 
-- CDDL frame schema: [`hew-runtime/schemas/envelope.cddl`](../../hew-runtime/schemas/envelope.cddl).
-- CDDL body schema: [`hew-runtime/schemas/wire-body.cddl`](../../hew-runtime/schemas/wire-body.cddl).
-- Runtime envelope types: [`hew-runtime/src/envelope.rs`](../../hew-runtime/src/envelope.rs).
-- Frame round-trip tests: [`hew-runtime/tests/envelope_round_trip.rs`](../../hew-runtime/tests/envelope_round_trip.rs).
-- Body conformance test: [`hew-runtime/tests/wire_body_cddl_conformance.rs`](../../hew-runtime/tests/wire_body_cddl_conformance.rs).
-- Cross-process body round-trip: [`hew-cli/tests/suite/distributed_two_process_e2e.rs`](../../hew-cli/tests/suite/distributed_two_process_e2e.rs).
+- CDDL frame schema: [`runtime/hew-runtime/schemas/envelope.cddl`](../../runtime/hew-runtime/schemas/envelope.cddl).
+- CDDL body schema: [`runtime/hew-runtime/schemas/wire-body.cddl`](../../runtime/hew-runtime/schemas/wire-body.cddl).
+- Runtime envelope types: [`runtime/hew-runtime/src/envelope.rs`](../../runtime/hew-runtime/src/envelope.rs).
+- Frame round-trip tests: [`runtime/hew-runtime/tests/envelope_round_trip.rs`](../../runtime/hew-runtime/tests/envelope_round_trip.rs).
+- Body conformance test: [`runtime/hew-runtime/tests/wire_body_cddl_conformance.rs`](../../runtime/hew-runtime/tests/wire_body_cddl_conformance.rs).
+- Cross-process body round-trip: [`tools/hew-cli/tests/suite/distributed_two_process_e2e.rs`](../../tools/hew-cli/tests/suite/distributed_two_process_e2e.rs).
 - Stdlib `Value` contract: [`std/encoding/wire/README.md`](../../std/encoding/wire/README.md), issue #1247.
 - Distributed actor companion doc: [`HEW-DIST-SPEC.md`](./HEW-DIST-SPEC.md).
 

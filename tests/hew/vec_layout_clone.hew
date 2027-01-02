@@ -80,7 +80,7 @@ fn test_clone_is_independent_of_source_after_set() {
 }
 
 // Tuple-element coverage (`Vec<(i32, i32)>`) is covered at the typechecker
-// layer in `hew-types/tests/coverage/type_system_negative.rs::vec_clone_bitcopy_tuple_element_is_permitted`
+// layer in `compiler/hew-types/tests/coverage/type_system_negative.rs::vec_clone_bitcopy_tuple_element_is_permitted`
 // and at the runtime layer through the layout-descriptor parameterized
 // `hew_vec_clone_layout` unit tests.
 

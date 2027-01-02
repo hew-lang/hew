@@ -357,13 +357,13 @@ class CandidateGuards(unittest.TestCase):
         self.git("init", "-q", "-b", "main")
         files = {
             "Cargo.toml": '[workspace.package]\nversion = "1.2.3"\n',
-            "hew-browser-compiler/package.json": '{"version":"1.2.3"}\n',
-            "hew-wasm-host/package.json": '{"version":"1.2.3"}\n',
+            "web/hew-browser-compiler/package.json": '{"version":"1.2.3"}\n',
+            "web/hew-wasm-host/package.json": '{"version":"1.2.3"}\n',
             "docs/syntax-data.json": '{"version":"1.2.3"}\n',
             "docs/releases/v1.2.3.md": "Release notes\n",
             "changes/README.md": "# Change entries\n",
             "BREAKING.md": "# Breaking changes\n\n## Hew 1.2.3\n\nNo breaking changes.\n",
-            "hew-pkg/src/trust.rs": registry_keys("a", "b"),
+            "tools/hew-pkg/src/trust.rs": registry_keys("a", "b"),
         }
         for name, content in files.items():
             path = self.repo / name
@@ -473,7 +473,7 @@ class CandidateGuards(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_identity_requires_the_registry_key_and_its_spare(self) -> None:
-        keys = self.repo / "hew-pkg/src/trust.rs"
+        keys = self.repo / "tools/hew-pkg/src/trust.rs"
         released = "## Hew 1.2.3\n"
         for text in (
             registry_keys("a"),

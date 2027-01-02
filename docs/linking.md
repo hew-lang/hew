@@ -212,7 +212,7 @@ These notes are for Hew maintainers.
   checks. Moving to a series soname is a 1.0 decision, and it should wait
   until CI runs the previous release's binaries against the new runtime.
 - **Registration, not symbol interposition.** Statically linked programs
-  replace weak default tables in the runtime (`hew-runtime/src/debug_tables.c`)
+  replace weak default tables in the runtime (`runtime/hew-runtime/src/debug_tables.c`)
   at link time. That cannot cross a shared library boundary: rustc exports
   only `#[no_mangle]` symbols from a cdylib, and macOS binds with a two-level
   namespace. Every native entry therefore calls `hew_image_register(version,
@@ -233,7 +233,7 @@ files, sites, symtab, has_debug_info)` first. The call also carries the
   and the drivers link position-independent executables, so references to
   the runtime's exported data go through the GOT and create no copy
   relocations.
-- **Build output.** The `hew-lib` Cargo target emits `libhew_native.a` on
+- **Build output.** The `hew-native` Cargo target emits `libhew_native.a` on
   Unix and `hew_native.lib` on Windows. Staging installs those archives as
   `libhew.a` and `hew.lib`. The shared runtime's versioned SONAME or install
   name is also its installed filename. In a source build, that filename

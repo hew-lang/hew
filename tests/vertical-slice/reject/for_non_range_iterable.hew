@@ -5,7 +5,7 @@
 // IntoIterator.
 //
 // This fixture pins the fail-closed boundary at:
-//   hew-types/src/check/statements.rs (for iterable type gate)
+//   compiler/hew-types/src/check/statements.rs (for iterable type gate)
 //
 // Harness verb: hew tool compile
 // Expected diagnostics:

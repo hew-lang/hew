@@ -18,18 +18,18 @@ def main():
             "rust-toolchain.toml": '[toolchain]\nchannel = "1.96.0"\n',
             "Makefile": "prove-runtime-checks:\n\ttrue\n",
             ".cargo/config.toml": "",
-            "hew-runtime/build.rs": "fn main() {}\n",
-            "hew-runtime/Cargo.toml": '[package]\nname = "runtime"\n',
-            "hew-codegen-rs/build.rs": "fn main() {}\n",
-            "hew-types/build_support/input.rs": "fn build_input() {}\n",
+            "runtime/hew-runtime/build.rs": "fn main() {}\n",
+            "runtime/hew-runtime/Cargo.toml": '[package]\nname = "runtime"\n',
+            "compiler/hew-codegen/build.rs": "fn main() {}\n",
+            "compiler/hew-types/build_support/input.rs": "fn build_input() {}\n",
             "scripts/runtime-export-classification.toml": "[exports]\n",
             "std/builtins.hew": "type Marker {}\n",
             "examples/coroutine.hew": "fn main() {}\n",
             ".github/actions/setup-llvm/action.yml": "name: LLVM\n",
             "proofs/llvm_frames/corpus.json": '[{"source":"examples/coroutine.hew"}]',
-            "hew-cabi/Cargo.toml": '[package]\nname = "cabi"\n',
-            "hew-runtime/src/kernel.rs": "fn production() {}\n",
-            "hew-cabi/src/value.rs": "pub struct Layout;\n",
+            "runtime/hew-cabi/Cargo.toml": '[package]\nname = "cabi"\n',
+            "runtime/hew-runtime/src/kernel.rs": "fn production() {}\n",
+            "runtime/hew-cabi/src/value.rs": "pub struct Layout;\n",
             "proofs/coverage.py": "# reporting code\n",
             "proofs/check_evidence.py": "# controls\n",
             "proofs/anchors.py": "# mutation anchors\n",
@@ -56,12 +56,12 @@ def main():
         # Edit actual inputs in this isolated checkout, leaving the old evidence
         # untouched. Each mutation must turn the green report stale.
         changed = [
-            "hew-runtime/src/kernel.rs",
-            "hew-cabi/src/value.rs",
+            "runtime/hew-runtime/src/kernel.rs",
+            "runtime/hew-cabi/src/value.rs",
             "proofs/runtime_protocols/src/checks.rs",
             "proofs/runtime_protocols/Cargo.lock",
             "proofs/anchors.py",
-            "hew-runtime/Cargo.toml",
+            "runtime/hew-runtime/Cargo.toml",
             "Makefile",
             "rust-toolchain.toml",
         ]
@@ -81,8 +81,8 @@ def main():
             json.dumps({"status": "passed", "fingerprint": llvm_stamp})
         )
         llvm_inputs = [
-            "hew-codegen-rs/build.rs",
-            "hew-types/build_support/input.rs",
+            "compiler/hew-codegen/build.rs",
+            "compiler/hew-types/build_support/input.rs",
             "scripts/runtime-export-classification.toml",
             "std/builtins.hew",
             "examples/coroutine.hew",
@@ -98,7 +98,7 @@ def main():
             json.dumps({"status": "passed", "fingerprint": coverage.fingerprint("tla")})
         )
         tla_inputs = [
-            "hew-runtime/src/kernel.rs",
+            "runtime/hew-runtime/src/kernel.rs",
             "proofs/tla_check.py",
             "proofs/role_calls/RoleSend.tla",
             "proofs/role_calls/checks.json",

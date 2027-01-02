@@ -53,8 +53,8 @@ class PrePushBaseTests(unittest.TestCase):
         for rel in ("scripts/pre-push-ci-preflight.sh", "scripts/check-commit-msg.py"):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / rel, self.repo / rel)
-        (self.repo / "hew-testutil/src").mkdir(parents=True)
-        (self.repo / "hew-testutil/src/push_plan.rs").write_text("")
+        (self.repo / "dev/hew-testutil/src").mkdir(parents=True)
+        (self.repo / "dev/hew-testutil/src/push_plan.rs").write_text("")
         self.git("add", "-A")
         self.commit(GOOD)
 

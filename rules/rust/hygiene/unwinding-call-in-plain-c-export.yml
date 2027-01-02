@@ -10,9 +10,9 @@ message: >-
   undefined behaviour and aborts instead of reporting the fault. Declare this
   export `extern "C-unwind"`.
 files:
-  - "hew-runtime/src/**/*.rs"
-  - "hew-std/src/**/*.rs"
-  - "hew-cabi/src/**/*.rs"
+  - "runtime/hew-runtime/src/**/*.rs"
+  - "runtime/hew-std/src/**/*.rs"
+  - "runtime/hew-cabi/src/**/*.rs"
 rule:
   kind: function_item
   all:

@@ -126,9 +126,9 @@ $ReleaseBuildMessages = @(
 Assert-NativeSuccess 'cargo build release binaries'
 
 $ReleaseLibBuildMessages = @(
-    & cargo build -p hew-lib --profile release-lib --frozen --message-format=json
+    & cargo build -p hew-native --profile release-lib --frozen --message-format=json
 )
-Assert-NativeSuccess 'cargo build hew-lib'
+Assert-NativeSuccess 'cargo build hew-native'
 
 function Get-CargoCompilerArtifacts([object[]]$Messages, [string]$BuildLabel) {
     $Artifacts = @()

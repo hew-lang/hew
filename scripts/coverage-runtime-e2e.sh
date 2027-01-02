@@ -120,7 +120,7 @@ if [[ "${native_debug_dir}" != /* ]]; then
     native_debug_dir="${REPO_ROOT}/${native_debug_dir}"
 fi
 HEW_BIN="${native_debug_dir}/hew"
-XTASK_BIN="${native_debug_dir}/xtask"
+XTASK_BIN="${native_debug_dir}/dev/xtask"
 RUNTIME_ARCHIVE="${native_debug_dir}/libhew_native.a"
 
 # ── Locate version-matched LLVM tools ──────────────────────────────────
@@ -191,7 +191,7 @@ echo "==> Phase 1: build instrumented libhew.a, then the uninstrumented hew CLI 
 # Instrumented build scripts write a profile when they run; keep those out of
 # the source tree and the cargo registry.
 LLVM_PROFILE_FILE="$PROFRAW_DIR/build-%p.profraw" RUSTFLAGS="-C instrument-coverage" \
-    cargo build -p hew-lib
+    cargo build -p hew-native
 rm -f "$PROFRAW_DIR"/build-*.profraw
 cargo build -p hew-cli --bin hew
 cargo build -p xtask
@@ -377,7 +377,7 @@ for o in "${OBJECTS[@]:1}"; do OBJ_ARGS+=(-object "$o"); done
 
 # Report only the runtime/stdlib source (drop the compiler crates, deps, std).
 # Vendored crates are third-party code, like the registry's.
-IGNORE='(/\.cargo/|/rustc/|/usr/|registry|^vendor/|/vendor/|/tests/|hew-cli/|hew-types/|hew-hir/|hew-mir/|hew-codegen-rs/|hew-parser/|hew-lexer/|hew-compile/|hew-analysis/|hew-lsp/|hew-observe/|hew-wasm|hew-pkg/|xtask/|hew-testutil/|hew-capability-gen/)'
+IGNORE='(/\.cargo/|/rustc/|/usr/|registry|^vendor/|/vendor/|/tests/|tools/hew-cli/|compiler/hew-types/|compiler/hew-hir/|compiler/hew-mir/|compiler/hew-codegen/|compiler/hew-parser/|compiler/hew-lexer/|compiler/hew-compile/|tools/hew-analysis/|tools/hew-lsp/|tools/hew-observe/|hew-wasm|tools/hew-pkg/|dev/xtask/|dev/hew-testutil/|dev/hew-capability-gen/)'
 
 report() {
     "$LLVM_COV" report "${OBJECTS[0]}" "${OBJ_ARGS[@]}" \

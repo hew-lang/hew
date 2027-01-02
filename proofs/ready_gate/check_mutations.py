@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "proofs"))
 import anchors  # noqa: E402
 
-SOURCE = ROOT / "hew-runtime/src/ready_state.rs"
+SOURCE = ROOT / "runtime/hew-runtime/src/ready_state.rs"
 PROOF = Path(__file__).with_name("ReadyGate.lean")
 HARNESS = Path(__file__).with_name("check.rs")
 
@@ -114,7 +114,7 @@ def main():
         (folder / "expected.rs").write_text(PROOF.with_name("expected.rs").read_text())
         (folder / "check.rs").write_text(
             HARNESS.read_text().replace(
-                "../../hew-runtime/src/ready_state.rs", "ready_state.rs"
+                "../../runtime/hew-runtime/src/ready_state.rs", "ready_state.rs"
             )
         )
         for name, before, after in RUNTIME_DEFECTS:

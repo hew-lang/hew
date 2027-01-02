@@ -19,7 +19,7 @@ AST_GREP = ROOT / ".ast-grep/tool/bin/ast-grep"
 
 def findings(source: str, module: str = "mod.rs") -> list[dict[str, object]]:
     with tempfile.TemporaryDirectory(prefix="hew-supervisor-roster-rule-") as temp:
-        fixture = Path(temp) / "hew-runtime" / "src" / "supervisor" / module
+        fixture = Path(temp) / "runtime/hew-runtime" / "src" / "supervisor" / module
         fixture.parent.mkdir(parents=True)
         fixture.write_text(source, encoding="utf-8")
         result = subprocess.run(
@@ -108,7 +108,7 @@ def main() -> None:
         if not findings(source):
             raise SystemExit(f"RED counterfactual did not fire: {name}")
 
-    modules = sorted((ROOT / "hew-runtime/src/supervisor").glob("*.rs"))
+    modules = sorted((ROOT / "runtime/hew-runtime/src/supervisor").glob("*.rs"))
     if not modules:
         raise SystemExit("runtime supervisor modules are absent")
     for module in modules:

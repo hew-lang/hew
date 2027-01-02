@@ -51,7 +51,7 @@ def main() -> None:
         "    let _ = hew_types::Ty::Var(v);\n"
         "    Ty::Var(v)\n"
         "}\n",
-        rel_path="hew-sir/src/sample.rs",
+        rel_path="compiler/hew-sir/src/sample.rs",
     )
     if len(red) != 2:
         raise SystemExit(
@@ -63,7 +63,7 @@ def main() -> None:
         "    // JUSTIFIED: round-trip diagnostic test helper\n"
         "    Ty::Var(v)\n"
         "}\n",
-        rel_path="hew-hir/src/sample.rs",
+        rel_path="compiler/hew-hir/src/sample.rs",
     )
     if green_justified:
         raise SystemExit(
@@ -72,7 +72,7 @@ def main() -> None:
 
     green_pattern_match = findings(
         "fn inspect(ty: Ty) -> bool {\n    matches!(ty, Ty::Var(_))\n}\n",
-        rel_path="hew-mir/src/sample.rs",
+        rel_path="compiler/hew-mir/src/sample.rs",
     )
     if green_pattern_match:
         raise SystemExit(

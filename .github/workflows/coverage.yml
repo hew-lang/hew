@@ -140,7 +140,7 @@ jobs:
           sudo docker system prune -af >/dev/null 2>&1 || true
           df -h /
 
-      # hew-codegen-rs depends on inkwell -> llvm-sys, whose build
+      # hew-codegen depends on inkwell -> llvm-sys, whose build
       # script requires LLVM_SYS_<ver>_PREFIX.
       - name: Install LLVM
         uses: ./.github/actions/setup-llvm

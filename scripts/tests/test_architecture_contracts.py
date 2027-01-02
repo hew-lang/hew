@@ -34,33 +34,34 @@ def test_crate_dag_rejects_reverse_dependency() -> None:
     with tempfile.TemporaryDirectory(prefix="hew-arch-dag-") as tmp:
         root = Path(tmp)
         for crate in mod.FORBIDDEN_CRATE_DEPS:
-            write(root, f"{crate}/Cargo.toml", f'[package]\nname = "{crate}"\n')
+            directory = mod.crate_directory(ROOT, crate).relative_to(ROOT)
+            write(root, f"{directory}/Cargo.toml", f'[package]\nname = "{crate}"\n')
         assert mod.check_crate_dag(root) == []
 
         # Introduce forbidden reverse edges across compiler ladder, leaf crates, and wasm
         write(
             root,
-            "hew-codegen-rs/Cargo.toml",
-            '[package]\nname = "hew-codegen-rs"\n[dependencies]\nhew-hir = { path = "../hew-hir" }\n',
+            "compiler/hew-codegen/Cargo.toml",
+            '[package]\nname = "hew-codegen"\n[dependencies]\nhew-hir = { path = "../compiler/hew-hir" }\n',
         )
         write(
             root,
-            "hew-types/Cargo.toml",
-            '[package]\nname = "hew-types"\n[dependencies]\nhew-mir = { path = "../hew-mir" }\n',
+            "compiler/hew-types/Cargo.toml",
+            '[package]\nname = "hew-types"\n[dependencies]\nhew-mir = { path = "../compiler/hew-mir" }\n',
         )
         write(
             root,
-            "hew-codec/Cargo.toml",
-            '[package]\nname = "hew-codec"\n[dependencies]\nhew-types = { path = "../hew-types" }\n',
+            "runtime/hew-codec/Cargo.toml",
+            '[package]\nname = "hew-codec"\n[dependencies]\nhew-types = { path = "../compiler/hew-types" }\n',
         )
         write(
             root,
-            "hew-wasm/Cargo.toml",
-            '[package]\nname = "hew-wasm"\n[dependencies]\nhew-runtime = { path = "../hew-runtime" }\n',
+            "web/hew-wasm/Cargo.toml",
+            '[package]\nname = "hew-wasm"\n[dependencies]\nhew-runtime = { path = "../runtime/hew-runtime" }\n',
         )
         errors = mod.check_crate_dag(root)
         assert len(errors) == 4, errors
-        assert any("hew-codegen-rs" in e and "hew-hir" in e for e in errors), errors
+        assert any("hew-codegen" in e and "hew-hir" in e for e in errors), errors
         assert any("hew-types" in e and "hew-mir" in e for e in errors), errors
         assert any("hew-codec" in e and "hew-types" in e for e in errors), errors
         assert any("hew-wasm" in e and "hew-runtime" in e for e in errors), errors
@@ -88,7 +89,7 @@ def test_system_lane_provenance_catches_direct_and_transitive_leak() -> None:
         )
         write(
             root,
-            "hew-runtime/src/sample.rs",
+            "runtime/hew-runtime/src/sample.rs",
             """
 struct Helper;
 impl Helper {
@@ -183,7 +184,7 @@ def test_shortcut_comments_require_why_when_what() -> None:
         root = Path(tmp)
         write(
             root,
-            "hew-types/src/lib.rs",
+            "compiler/hew-types/src/lib.rs",
             """
 // TRANSITION: WHY temporary bridge. WHEN new lowering lands. WHAT remove bridge.
 fn good() {}
@@ -203,13 +204,13 @@ fn bad_doc() {}
 def test_doc_code_fidelity_catches_version_and_path_drift() -> None:
     with tempfile.TemporaryDirectory(prefix="hew-arch-doc-") as tmp:
         root = Path(tmp)
-        write(root, "hew-runtime/src/envelope.rs", "pub const WIRE_VERSION: u8 = 13;\n")
-        write(root, "hew-runtime/schemas/envelope.cddl", "wire-version = 12\n")
+        write(root, "runtime/hew-runtime/src/envelope.rs", "pub const WIRE_VERSION: u8 = 13;\n")
+        write(root, "runtime/hew-runtime/schemas/envelope.cddl", "wire-version = 12\n")
         write(
             root,
             "docs/diagrams.md",
             'CF --> CV["version (key 1) = 2"]\n'
-            "See `hew-runtime/src/missing_mod.rs`.\n"
+            "See `runtime/hew-runtime/src/missing_mod.rs`.\n"
             "| `HEW_MSG_BUDGET` | 999 | `actor/mod.rs` |\n"
             "| `SAFEPOINT_BUDGET` | 4000 | `hew-sir` |\n"
             "| `HEW_MAX_WORKERS` | 256 | `actor/mod.rs` |\n"
@@ -224,19 +225,19 @@ def test_doc_code_fidelity_catches_version_and_path_drift() -> None:
         )
         write(
             root,
-            "hew-runtime/src/actor/mod.rs",
+            "runtime/hew-runtime/src/actor/mod.rs",
             "pub const HEW_MSG_BUDGET: i32 = 256;\npub const HEW_MAX_WORKERS: usize = 256;\n",
         )
-        write(root, "hew-sir/src/lib.rs", "pub const SAFEPOINT_BUDGET: u32 = 4000;\n")
+        write(root, "compiler/hew-sir/src/lib.rs", "pub const SAFEPOINT_BUDGET: u32 = 4000;\n")
         write(
             root,
-            "hew-runtime/src/transport.rs",
+            "runtime/hew-runtime/src/transport.rs",
             "pub(crate) const MAX_CONNS: usize = 64;\n"
             "pub(crate) const MAX_FRAME_SIZE: usize = 16 * 1024 * 1024;\n",
         )
         write(
             root,
-            "hew-runtime/src/scheduler.rs",
+            "runtime/hew-runtime/src/scheduler.rs",
             "const PARK_TIMEOUT: Duration = Duration::from_millis(10);\n",
         )
         errors = mod.check_doc_code_fidelity(root)
@@ -261,17 +262,17 @@ def test_cross_lang_abi_tables_catches_drift() -> None:
         root = Path(tmp)
         write(
             root,
-            "hew-cabi/src/host_error.rs",
+            "runtime/hew-cabi/src/host_error.rs",
             "pub enum HostStatus {\n    Ok = 0,\n    InvalidUtf8 = 1,\n}\n",
         )
         write(
             root,
-            "hew-cabi/include/hew_host.h",
+            "runtime/hew-cabi/include/hew_host.h",
             "#define HEW_OK INT32_C(0)\n#define HEW_INVALID_UTF8 INT32_C(99)\n",
         )
         write(
             root,
-            "hew-std/src/websocket.rs",
+            "runtime/hew-std/src/websocket.rs",
             "const RECV_TEXT: i32 = 0;\nconst WS_TIMED_OUT: i64 = -2;\n",
         )
         write(
@@ -281,7 +282,7 @@ def test_cross_lang_abi_tables_catches_drift() -> None:
         )
         write(
             root,
-            "hew-std/src/tls.rs",
+            "runtime/hew-std/src/tls.rs",
             "const TLS_STATUS_OK: i32 = 0;\nconst TLS_CONNECT_OS: c_int = 3;\n",
         )
         write(
@@ -291,7 +292,7 @@ def test_cross_lang_abi_tables_catches_drift() -> None:
         )
         write(
             root,
-            "hew-runtime/src/stream_error.rs",
+            "runtime/hew-runtime/src/stream_error.rs",
             "pub const IO_ERROR_KIND_TIMED_OUT: i32 = 4;\n"
             "pub const IO_ERROR_KIND_CANCELLED: i32 = 7;\n"
             "pub const IO_ERROR_KIND_CONNECTION_REFUSED: i32 = 8;\n"
@@ -309,7 +310,7 @@ def test_cross_lang_abi_tables_catches_drift() -> None:
         )
         write(
             root,
-            "hew-std/src/quic.rs",
+            "runtime/hew-std/src/quic.rs",
             "pub const HEW_QUIC_ERR_ABSENT_HANDLE: c_int = -3;\n"
             "pub const HEW_QUIC_ERR_CANCELLED: c_int = -4;\n",
         )
@@ -330,7 +331,7 @@ def test_cross_lang_abi_tables_catches_drift() -> None:
 def test_generator_host_access_requires_the_gate() -> None:
     with tempfile.TemporaryDirectory(prefix="hew-arch-generator-") as tmp:
         root = Path(tmp)
-        source = "hew-runtime/src/net.rs"
+        source = "runtime/hew-runtime/src/net.rs"
         gated = """
 pub unsafe extern "C" fn hew_pid() -> i32 { crate::generator::refuse("x"); 1 }
 fn open() { crate::generator::host("use the network", || TcpListener::bind((a(), 0))); }
@@ -343,7 +344,7 @@ mod tests { fn t() { url("http://{"); '{'; TcpListener::bind(x); } }
 mod helpers;
 """
         write(root, source, gated)
-        write(root, "hew-runtime/src/net/helpers.rs", "fn t() { Command::new(x); }")
+        write(root, "runtime/hew-runtime/src/net/helpers.rs", "fn t() { Command::new(x); }")
         write(
             root,
             "wasm-capability-manifest.toml",
@@ -354,12 +355,12 @@ mod helpers;
         write(
             root, source, gated + "fn a() { x(generator::host(1), Command::new(p)); }"
         )
-        write(root, "hew-std/src/dns.rs", "fn a() { (h, 0).to_socket_addrs(); }")
+        write(root, "runtime/hew-std/src/dns.rs", "fn a() { (h, 0).to_socket_addrs(); }")
         errors = mod.check_generator_host_access(root)
         assert len(errors) == 2, errors
 
         write(root, source, gated.replace('crate::generator::refuse("x");', ""))
-        write(root, "hew-std/src/dns.rs", "")
+        write(root, "runtime/hew-std/src/dns.rs", "")
         errors = mod.check_generator_host_access(root)
         assert len(errors) == 1 and "`hew_pid`" in errors[0], errors
 

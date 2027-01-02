@@ -1,6 +1,6 @@
 //! Regression tests for instant arithmetic on an ANNOTATED or param-typed operand.
 //!
-//! Before the fix: `lower_type` (the field-type producer in `hew-hir/src/lower/types.rs`)
+//! Before the fix: `lower_type` (the field-type producer in `compiler/hew-hir/src/lower/types.rs`)
 //! had no `instant` arm, so any binding produced from an annotation (`let t: instant`,
 //! `fn f(t: instant)`, `-> instant`) kept `Named{Instant}` instead of `I64`. The
 //! `binary_ty` helper then hit its wildcard and returned `Named{Instant}`, which

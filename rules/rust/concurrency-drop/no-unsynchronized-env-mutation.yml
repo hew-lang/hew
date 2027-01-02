@@ -3,13 +3,13 @@ language: rust
 severity: error
 message: >-
   `std::env::set_var` / `std::env::remove_var` in `hew-runtime` production code
-  must run inside `ENV_LOCK.access(...)` (`hew-runtime/src/env.rs`).
+  must run inside `ENV_LOCK.access(...)` (`runtime/hew-runtime/src/env.rs`).
 note: >-
   Mutating process environment variables concurrently with readers such as
   `hew_temp_dir` or `std::env::var` is undefined behaviour on POSIX. Wrap every
   environment mutation in `crate::env::ENV_LOCK.access(|()| unsafe { ... })`.
 files:
-  - "hew-runtime/src/**/*.rs"
+  - "runtime/hew-runtime/src/**/*.rs"
 ignores:
   - "**/tests/**"
   - "**/test/**"

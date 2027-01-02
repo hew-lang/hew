@@ -8,7 +8,7 @@ terminal raw C boundary in a separate process.
 
 This experimental, same-build static-link client calls compiled Hew functions,
 edits a copied JSON configuration and inspects owned errors. It uses the opaque
-types and release operations in `hew-cabi/include/hew_host.h`.
+types and release operations in `runtime/hew-cabi/include/hew_host.h`.
 
 ```sh
 hew build tests/host/config_policy.hew --emit-obj \

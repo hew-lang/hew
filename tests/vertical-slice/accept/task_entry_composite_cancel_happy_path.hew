@@ -1,6 +1,6 @@
 // #2437 Validation candidate #2: happy-path non-regression for the
 // TaskEntry adapter's composite-return cancel-exit fix
-// (emit_cancel_trap_or_return, hew-codegen-rs/src/llvm.rs). The fix only
+// (emit_cancel_trap_or_return, compiler/hew-codegen/src/llvm.rs). The fix only
 // touches the cancel_exit arm; a normal, non-cancelled `fork`+`await` over a
 // composite return type must be byte-identical to pre-fix behaviour.
 type Point {

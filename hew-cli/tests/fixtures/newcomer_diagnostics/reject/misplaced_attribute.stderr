@@ -1,4 +1,0 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/reject/misplaced_attribute.hew:1:1: error[E_UNKNOWN_ATTRIBUTE]: attribute `#[test]` is not allowed here
- 1 | #[test]
-   | ^^^^^^^
-  = help: `#[test]` is allowed on a free function

@@ -14,7 +14,7 @@ PR and merge-queue checks.
 
 ## What is proved
 
-Kani checks the actual [RequestDeadline implementation](../../hew-runtime/src/request_deadline.rs)
+Kani checks the actual [RequestDeadline implementation](../../runtime/hew-runtime/src/request_deadline.rs)
 against these contracts for every representable input:
 
 - **Composition:** `earlier` selects the minimum effective expiry and cannot

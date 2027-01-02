@@ -1,0 +1,5 @@
+tools/hew-cli/tests/fixtures/newcomer_diagnostics/reject/return_type_colon.hew:1:18: error[E_SYNTAX]: a return type follows `->`, not `:`
+ 1 | fn double(x: i64): i64 { x * 2 }
+   |                  ^
+  = help: write `fn name(value: Type) -> Type`
+help: run `hew fix tools/hew-cli/tests/fixtures/newcomer_diagnostics/reject/return_type_colon.hew` to apply 1 fix

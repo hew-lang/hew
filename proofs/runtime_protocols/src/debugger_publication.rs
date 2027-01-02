@@ -1,4 +1,4 @@
-#[path = "../../../hew-runtime/src/runtime_sync.rs"]
+#[path = "../../../runtime/hew-runtime/src/runtime_sync.rs"]
 mod production_sync;
 
 use loom::{

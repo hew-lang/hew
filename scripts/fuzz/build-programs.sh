@@ -37,10 +37,11 @@ export RUSTFLAGS
 export HEW_STD="$root/std"
 
 build_cargo_fuzz() {
-    local crate="$1" dir="$out/$1" name names
+    local crate dir="$out/$1" name names
+    crate="$(dirname "$(ls "$root"/*/"$1"/Cargo.toml)")"
     (cd "$crate" && cargo fuzz build -s none -a --codegen-units 1 \
-        --fuzz-dir "$root/$crate/fuzz" --target-dir "$root/target/fuzz-programs")
-    names="$(cd "$crate" && cargo fuzz list --fuzz-dir "$root/$crate/fuzz")"
+        --fuzz-dir "$crate/fuzz" --target-dir "$root/target/fuzz-programs")
+    names="$(cd "$crate" && cargo fuzz list --fuzz-dir "$crate/fuzz")"
     for name in $names; do
         cp "target/fuzz-programs/$target/release/$name" "$dir/"
         # One empty input shows that the program runs and has its coverage.
@@ -53,7 +54,7 @@ build_cargo_fuzz() {
 }
 
 build_oracle() {
-    cargo build -p hew-lib -p hew-cli --profile release-lib --target-dir target/fuzz-oracle
+    cargo build -p hew-native -p hew-cli --profile release-lib --target-dir target/fuzz-oracle
     cp target/fuzz-oracle/release-lib/hew "$out/hew-oracle/hew"
     cp target/fuzz-oracle/release-lib/libhew_native.a "$out/hew-oracle/libhew.a"
     "$out/hew-oracle/hew" --version
@@ -66,13 +67,13 @@ build_native() {
     cp "$out/hew-oracle/libhew.a" "$scratch/sdk/lib/"
     HEW_SANITIZE_ADDRESS=1 "$scratch/sdk/bin/hew" build \
         --emit-obj --opt-level 2 --emit-llvm --export-c fuzz_input=hxfuzz_input \
-        hew-native/fuzz/stdlib_text.hew -o "$scratch/fuzz_stdlib_text.o"
+        runtime/hew-native/fuzz/stdlib_text.hew -o "$scratch/fuzz_stdlib_text.o"
     clang -O1 -g -fno-omit-frame-pointer -Wno-override-module \
         -fsanitize=fuzzer-no-link -c "$scratch/fuzz_stdlib_text.ll" \
         -o "$scratch/fuzz_stdlib_text.fuzz.o"
     clang -std=c11 -O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer,address \
-        -I hew-cabi/include -I "$scratch" \
-        hew-native/fuzz/fuzz_targets/fuzz_stdlib_text.c \
+        -I runtime/hew-cabi/include -I "$scratch" \
+        runtime/hew-native/fuzz/fuzz_targets/fuzz_stdlib_text.c \
         "$scratch/fuzz_stdlib_text.fuzz.o" "$scratch/sdk/lib/libhew.a" \
         -lpthread -lm -ldl -lrt -Wl,--compress-debug-sections=zlib -o "$program"
     (cd "$scratch" && "$program" -runs=1)

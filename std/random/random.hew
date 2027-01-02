@@ -1,7 +1,7 @@
 //! Seedable pseudo-random number generation.
 //!
 //! Backed by a CPython-compatible MT19937 Mersenne Twister implemented in
-//! `hew-runtime/src/random.rs`. State is thread-local — one generator per
+//! `runtime/hew-runtime/src/random.rs`. State is thread-local — one generator per
 //! thread. A fixed seed produces a deterministic, reproducible sequence that
 //! matches CPython's `random` module output for the same seed.
 //!
@@ -137,7 +137,7 @@ pub fn crypto_u64() -> u64 fails hash.RandomError {
 }
 
 // ── FFI bindings ──────────────────────────────────────────────────────
-// Scalar draws delegate to `hew-runtime/src/random.rs` via the C ABI.
+// Scalar draws delegate to `runtime/hew-runtime/src/random.rs` via the C ABI.
 // The runtime entry points are thread-local: each OS thread has its own
 // MT state, seeded from OS entropy at first use.
 /// Seed the PRNG so subsequent calls produce a deterministic sequence.

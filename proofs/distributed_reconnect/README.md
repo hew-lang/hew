@@ -2,7 +2,7 @@
 
 `Reconnect.tla` models remote calls from node A to node B across connection
 loss, reconnection, superseding admissions and restarts of B. It follows
-`hew-runtime/src/connection/` and `hew-runtime/src/hew_node/` as implemented
+`runtime/hew-runtime/src/connection/` and `runtime/hew-runtime/src/hew_node/` as implemented
 today. B keeps its signing key and advances its session journal. A SPIFFE
 replica with an ephemeral signer gets a new node identity on restart, outside
 the same-identity restart model.

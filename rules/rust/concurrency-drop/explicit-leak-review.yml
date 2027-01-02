@@ -8,8 +8,8 @@ message: >-
   shutdown (mailbox drained). If the leak is deliberate, annotate it
   `// JUSTIFIED: <reason>` or pair it with an explicit reclaim.
 files:
-  - 'hew-runtime/**'
-  - 'hew-codegen-rs/**'
+  - 'runtime/hew-runtime/**'
+  - 'compiler/hew-codegen/**'
 ignores:
   - '**/tests/**'
   - '**/*test*.rs'

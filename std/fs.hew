@@ -101,7 +101,7 @@ fn errno_kind(errno: i64) -> i64 {
     }
 }
 
-// Canonical error-kind tags mirrored from `hew-runtime/src/stream_error.rs`.
+// Canonical error-kind tags mirrored from `runtime/hew-runtime/src/stream_error.rs`.
 const IO_ERROR_KIND_NOT_FOUND: i64 = 1;
 
 const IO_ERROR_KIND_PERMISSION_DENIED: i64 = 2;
@@ -117,7 +117,7 @@ const IO_ERROR_KIND_CANCELLED: i64 = 7;
 /// Map a canonical tag to its `IoError` variant, keeping the raw errno as the
 /// payload. A tag without an `IoError` variant yields a message. Keep the
 /// tag values in sync with the `IO_ERROR_KIND_*` constants in
-/// `hew-runtime/src/stream_error.rs`.
+/// `runtime/hew-runtime/src/stream_error.rs`.
 fn io_error_from_tag(tag: i64, errno: i64) -> IoError {
     if tag == IO_ERROR_KIND_NOT_FOUND {
         IoError.NotFound(errno)
@@ -147,7 +147,7 @@ fn io_error_from_tag(tag: i64, errno: i64) -> IoError {
 /// `io_error_from_errno`, which classifies the raw code against the running
 /// target's errno space and keeps platform detail for kinds without a tag
 /// (e.g. `EISDIR`/`ENOTDIR`). Keep the tag values in sync with
-/// the `IO_ERROR_KIND_*` constants in `hew-runtime/src/stream_error.rs`.
+/// the `IO_ERROR_KIND_*` constants in `runtime/hew-runtime/src/stream_error.rs`.
 ///
 /// Public so sibling operations that read the same runtime error channel
 /// classify failures through

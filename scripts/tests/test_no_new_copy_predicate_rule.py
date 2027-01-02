@@ -49,7 +49,7 @@ def main() -> None:
     red = findings(
         "fn is_copy(ty: i32) -> bool { ty == 0 }\n"
         "pub(crate) fn ty_owns_heap<T>(_t: &T) -> bool { false }\n",
-        rel_path="hew-sir/src/sample.rs",
+        rel_path="compiler/hew-sir/src/sample.rs",
     )
     if len(red) != 2:
         raise SystemExit(
@@ -59,7 +59,7 @@ def main() -> None:
     green_hew_types = findings(
         "pub fn is_copy(ty: i32) -> bool { ty == 0 }\n"
         "pub fn owns_heap(ty: i32) -> bool { ty != 0 }\n",
-        rel_path="hew-types/src/sample.rs",
+        rel_path="compiler/hew-types/src/sample.rs",
     )
     if green_hew_types:
         raise SystemExit(
@@ -69,7 +69,7 @@ def main() -> None:
     green_non_bool = findings(
         "fn classify_is_copy(ty: i32) -> i32 { ty }\n"
         "fn check_value(ty: i32) -> bool { ty == 0 }\n",
-        rel_path="hew-mir/src/sample.rs",
+        rel_path="compiler/hew-mir/src/sample.rs",
     )
     if green_non_bool:
         raise SystemExit(

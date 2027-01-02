@@ -25,10 +25,10 @@ flowchart TD
     CHK --> HIR["Typed HIR<br/>(hew-hir)<br/><i>names, scopes, imports, capabilities</i>"]
     HIR --> SIR["Ownership SIR<br/>(hew-sir, semantic SSA)<br/><b>ownership proven; fail-closed gate</b>"]
     SIR --> MIR["Checked physical MIR<br/>(hew-mir)<br/><i>CFG, places, explicit Drop edges; layout and ABI facts</i>"]
-    MIR --> LLVM["LLVM IR<br/>(hew-codegen-rs / Inkwell)<br/><i>direct emission from proven MIR facts</i>"]
+    MIR --> LLVM["LLVM IR<br/>(hew-codegen / Inkwell)<br/><i>direct emission from proven MIR facts</i>"]
     LLVM --> OBJ["Native / WASM object<br/>(LLVM TargetMachine / wasm-ld)<br/><i>target-specific; no Hew decisions remain</i>"]
     OBJ --> LINK["link"]
-    LINK --> EXE["runtime + executable<br/>(hew-runtime, hew-lib)"]
+    LINK --> EXE["runtime + executable<br/>(hew-runtime, hew-native)"]
 ```
 
 **Inspection commands:**
@@ -58,7 +58,7 @@ diagnostic array and the textual dump goes to stderr.
 
 ## 2. Actor Lifecycle State Machine
 
-Governs the lifecycle of each actor instance within the runtime scheduler. Defined in `hew-runtime/src/internal/types.rs` as `HewActorState` (10 states: `Idle(0)`, `Runnable(1)`, `Running(2)`, `Suspended(3)`, `Stopping(4)`, `Crashed(5)`, `Stopped(6)`, `Sleeping(7)`, `Crashing(8)`, `Constructing(9)`). This is distinct from the per-task state machine (§4.1 in the spec).
+Governs the lifecycle of each actor instance within the runtime scheduler. Defined in `runtime/hew-runtime/src/internal/types.rs` as `HewActorState` (10 states: `Idle(0)`, `Runnable(1)`, `Running(2)`, `Suspended(3)`, `Stopping(4)`, `Crashed(5)`, `Stopped(6)`, `Sleeping(7)`, `Crashing(8)`, `Constructing(9)`). This is distinct from the per-task state machine (§4.1 in the spec).
 
 ```mermaid
 stateDiagram-v2
@@ -94,14 +94,14 @@ stateDiagram-v2
 | Compute budget | `SAFEPOINT_BUDGET = 4000` per invocation chain | SIR polls at non-leaf entry and loop headers observe cancellation and yield when other work is runnable |
 | Cooperative yield | Per-continuation                             | LLVM coroutine resumption through `hew_cont_resume`, including `await` of a `fork`-started task |
 
-**Actor dispatch signature** (`HewDispatchFn` in `hew-runtime/src/internal/types.rs`, §9.1.1):
+**Actor dispatch signature** (`HewDispatchFn` in `runtime/hew-runtime/src/internal/types.rs`, §9.1.1):
 
 ```c
 void *(*dispatch)(HewExecutionContext *ctx, void *state, int32_t msg_type,
                   void *data, size_t data_size, int32_t borrow_mode);
 ```
 
-`HewDispatchFn` in `hew-runtime/src/internal/types.rs` is the definition. The
+`HewDispatchFn` in `runtime/hew-runtime/src/internal/types.rs` is the definition. The
 returned pointer is the continuation when the turn suspends.
 
 ---
@@ -155,7 +155,7 @@ sequenceDiagram
     Worker->>Receiver: set state → Idle<br/>(budget exhausted or no messages)
 ```
 
-**Mailbox internals** (`hew-runtime/src/mailbox.rs`):
+**Mailbox internals** (`runtime/hew-runtime/src/mailbox.rs`):
 
 - Separate user and system queues. Which queue a node arrived on IS its
   provenance: a receive returns the node together with an `Origin`, and a
@@ -171,7 +171,7 @@ sequenceDiagram
 
 ## 4. Runtime Architecture
 
-Layered architecture of `libhew_runtime.a` (`hew-runtime/src/`). All layers export C ABI functions via `#[no_mangle] extern "C"`.
+Layered architecture of `libhew_runtime.a` (`runtime/hew-runtime/src/`). All layers export C ABI functions via `#[no_mangle] extern "C"`.
 
 ```mermaid
 block-beta
@@ -245,7 +245,7 @@ block-beta
 ## 5. Distributed Node State Machine
 
 Governs the lifecycle of a `HewNode` in distributed mode
-(`hew-runtime/src/hew_node/mod.rs`). A persistent node advances its session
+(`runtime/hew-runtime/src/hew_node/mod.rs`). A persistent node advances its session
 incarnation on each start. A SPIFFE replica configured with `:ephemeral:`
 starts with a new signing key, a new `NodeId` and incarnation 1.
 
@@ -304,11 +304,11 @@ binds the node's signing proof to the connection. Both peers verify cluster
 enrolment or SPIFFE workload admission before publishing routes.
 
 The Hew runtime encodes inter-node actor messages as CBOR (RFC 8949) frames.
-The structural schemas are `hew-runtime/schemas/envelope.cddl` together with
+The structural schemas are `runtime/hew-runtime/schemas/envelope.cddl` together with
 `node-controls.generated.cddl` (frame container), and
-`hew-runtime/schemas/wire-body.cddl` (per-type message body). Checked internal
+`runtime/hew-runtime/schemas/wire-body.cddl` (per-type message body). Checked internal
 Hew declarations generate the service-offer, registry-gossip, SWIM and terminal-observation structures;
-`hew-runtime/src/envelope.rs` retains domain validation and other frame codecs.
+`runtime/hew-runtime/src/envelope.rs` retains domain validation and other frame codecs.
 
 ### 6.1 Frame structure
 
@@ -376,7 +376,7 @@ types/enums) fails closed at checking/codegen and never reaches the wire.
 
 ## 7. Supervisor State Machine
 
-Supervisors manage child actor lifecycles with configurable restart strategies. Defined in `hew-runtime/src/supervisor/mod.rs`.
+Supervisors manage child actor lifecycles with configurable restart strategies. Defined in `runtime/hew-runtime/src/supervisor/mod.rs`.
 
 ```mermaid
 stateDiagram-v2
@@ -411,7 +411,7 @@ stateDiagram-v2
 | `RESTART_TRANSIENT` | 1     | Restart only on crash (not normal stop) |
 | `RESTART_TEMPORARY` | 2     | Never restart                           |
 
-**System messages** (`HewSysMsg`, `hew-runtime/src/mailbox_header.rs`):
+**System messages** (`HewSysMsg`, `runtime/hew-runtime/src/mailbox_header.rs`):
 
 A supervisor hears of its children directly, not through its mailbox. The
 signals below travel on a mailbox's system queue and are delivered through a dispatch
@@ -434,6 +434,6 @@ producer.
 ## Cross-References
 
 - **Language specification:** [`docs/specs/HEW-SPEC-2026.md`](specs/HEW-SPEC-2026.md) — §8 (Compilation Model), §9 (Runtime Model)
-- **Runtime source:** [`hew-runtime/src/`](../hew-runtime/src/)
-- **Codegen source:** [`hew-codegen-rs/src/`](../hew-codegen-rs/src/)
-- **Wire format doctrine:** [`docs/specs/HEW-WIRE-FORMAT-DOCTRINE.md`](specs/HEW-WIRE-FORMAT-DOCTRINE.md) §1; schemas at [`hew-runtime/schemas/envelope.cddl`](../hew-runtime/schemas/envelope.cddl) and [`hew-runtime/schemas/wire-body.cddl`](../hew-runtime/schemas/wire-body.cddl)
+- **Runtime source:** [`runtime/hew-runtime/src/`](../runtime/hew-runtime/src/)
+- **Codegen source:** [`compiler/hew-codegen/src/`](../compiler/hew-codegen/src/)
+- **Wire format doctrine:** [`docs/specs/HEW-WIRE-FORMAT-DOCTRINE.md`](specs/HEW-WIRE-FORMAT-DOCTRINE.md) §1; schemas at [`runtime/hew-runtime/schemas/envelope.cddl`](../runtime/hew-runtime/schemas/envelope.cddl) and [`runtime/hew-runtime/schemas/wire-body.cddl`](../runtime/hew-runtime/schemas/wire-body.cddl)

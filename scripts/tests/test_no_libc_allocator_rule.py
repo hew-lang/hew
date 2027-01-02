@@ -16,7 +16,7 @@ AST_GREP = ROOT / ".ast-grep/tool/bin/ast-grep"
 
 
 def findings(
-    source: str, rel_path: str = "hew-runtime/src/sample.rs"
+    source: str, rel_path: str = "runtime/hew-runtime/src/sample.rs"
 ) -> list[dict[str, object]]:
     with tempfile.TemporaryDirectory(prefix="hew-no-libc-alloc-") as temp:
         root = Path(temp)
@@ -64,7 +64,7 @@ def main() -> None:
 
     red_std = findings(
         "pub unsafe fn bad() { let _ = libc::malloc(8); }\n",
-        rel_path="hew-std/src/sample.rs",
+        rel_path="runtime/hew-std/src/sample.rs",
     )
     if len(red_std) != 1:
         raise SystemExit(

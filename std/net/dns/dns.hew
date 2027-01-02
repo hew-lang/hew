@@ -28,7 +28,7 @@
 
 import std.net;
 
-// DNS error-kind tags mirrored from `hew-std/src/dns.rs`.
+// DNS error-kind tags mirrored from `runtime/hew-std/src/dns.rs`.
 const DNS_ERR_INVALID_INPUT: i32 = 1;
 
 const DNS_ERR_TIMED_OUT: i32 = 2;

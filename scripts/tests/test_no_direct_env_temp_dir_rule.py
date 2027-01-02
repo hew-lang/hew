@@ -16,7 +16,7 @@ AST_GREP = ROOT / ".ast-grep/tool/bin/ast-grep"
 
 
 def findings(
-    source: str, rel_path: str = "hew-runtime/src/sample.rs"
+    source: str, rel_path: str = "runtime/hew-runtime/src/sample.rs"
 ) -> list[dict[str, object]]:
     with tempfile.TemporaryDirectory(prefix="hew-no-env-temp-dir-") as temp:
         root = Path(temp)
@@ -62,10 +62,10 @@ def main() -> None:
     # The authority file itself is exempt.
     green_env = findings(
         "pub fn hew_temp_dir_impl() -> std::path::PathBuf { std::env::temp_dir() }\n",
-        rel_path="hew-runtime/src/env.rs",
+        rel_path="runtime/hew-runtime/src/env.rs",
     )
     if green_env:
-        raise SystemExit(f"hew-runtime/src/env.rs should be exempt: {green_env}")
+        raise SystemExit(f"runtime/hew-runtime/src/env.rs should be exempt: {green_env}")
 
     # Test modules are exempt.
     green_test = findings(

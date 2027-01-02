@@ -21,7 +21,7 @@ AST_GREP = ROOT / ".ast-grep/tool/bin/ast-grep"
 def findings(source: str) -> list[dict[str, object]]:
     with tempfile.TemporaryDirectory(prefix="hew-string-keyed-map-") as temp:
         root = Path(temp)
-        target = root / "hew-types/src/check/types.rs"
+        target = root / "compiler/hew-types/src/check/types.rs"
         target.parent.mkdir(parents=True)
         target.write_text(source, encoding="utf-8")
         result = subprocess.run(
@@ -31,7 +31,7 @@ def findings(source: str) -> list[dict[str, object]]:
                 "--rule",
                 str(RULE),
                 "--json=stream",
-                "hew-types/src",
+                "compiler/hew-types/src",
             ],
             cwd=root,
             check=False,

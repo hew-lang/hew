@@ -1,9 +1,0 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/reject/assignment_in_arm.hew:5:27: error[E_SYNTAX]: an assignment is a statement, not the value of an arm
- 5 |         .Some(n) => total += n,
-   |                           ^^
-  = help: put it in braces, as in `{ total += 1; }`
-hew-cli/tests/fixtures/newcomer_diagnostics/reject/assignment_in_arm.hew:6:24: error[E_SYNTAX]: an assignment is a statement, not the value of an arm
- 6 |         .None => total = 1,
-   |                        ^
-  = help: put it in braces, as in `{ total += 1; }`
-help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/assignment_in_arm.hew` to apply 2 fixes

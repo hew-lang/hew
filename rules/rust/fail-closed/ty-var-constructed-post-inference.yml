@@ -4,10 +4,10 @@ severity: error
 message: "Constructing `Ty::Var(..)` in a post-inference crate leaks an inference variable past the type checker — codegen must never see an unresolved `Ty::Var` (docs/internal/engineering-invariants.md: One semantic authority)."
 note: "Inference variables are built and unified in `hew-types` only. After checking, an unresolved `Ty::Var` must be turned into a diagnostic by the post-inference validation pass in `check_program`, never fabricated or forwarded here. If a fresh var is genuinely required (e.g. a checker round-trip), annotate the line with `// JUSTIFIED: <reason>`."
 files:
-  - "hew-codegen-rs/**"
-  - "hew-mir/**"
-  - "hew-sir/**"
-  - "hew-hir/**"
+  - "compiler/hew-codegen/**"
+  - "compiler/hew-mir/**"
+  - "compiler/hew-sir/**"
+  - "compiler/hew-hir/**"
 ignores:
   - "**/tests/**"
   - "**/test/**"

@@ -15,13 +15,13 @@ note: >-
 # crates: every path the scan reaches is covered. `hew-types` holds the class
 # table itself.
 ignores:
-  - "hew-types/**"
+  - "compiler/hew-types/**"
   - "**/tests/**"
   - "**/test/**"
   - "**/*_test.rs"
   - "**/*_tests.rs"
   - "**/tests.rs"
-  - "hew-codegen-rs/src/llvm.rs"
+  - "compiler/hew-codegen/src/llvm.rs"
 # Match the function shape rather than a list of spellings: a `pub(crate)`,
 # generic, const or async predicate is the same second authority as a bare one,
 # and enumerating `fn` prefixes left each of those unscanned.

@@ -4,18 +4,18 @@ severity: error
 message: >-
   Do not call `std::env::temp_dir()` directly in runtime/stdlib/C-ABI
   production code — use the platform abstraction `hew_temp_dir()` in
-  `hew-runtime/src/env.rs`.
+  `runtime/hew-runtime/src/env.rs`.
 note: >-
-  `hew-runtime/src/env.rs` is the single authority for runtime temporary-path
+  `runtime/hew-runtime/src/env.rs` is the single authority for runtime temporary-path
   resolution across Linux, macOS, FreeBSD, Windows, and WASM. Direct
   `std::env::temp_dir()` calls bypass the runtime's uniform C-ABI string and
   platform handling.
 files:
-  - "hew-runtime/src/**/*.rs"
-  - "hew-std/src/**/*.rs"
-  - "hew-cabi/src/**/*.rs"
+  - "runtime/hew-runtime/src/**/*.rs"
+  - "runtime/hew-std/src/**/*.rs"
+  - "runtime/hew-cabi/src/**/*.rs"
 ignores:
-  - "hew-runtime/src/env.rs"
+  - "runtime/hew-runtime/src/env.rs"
   - "**/tests/**"
   - "**/test/**"
   - "**/*_test.rs"

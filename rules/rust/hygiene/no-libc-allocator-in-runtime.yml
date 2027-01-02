@@ -12,9 +12,9 @@ note: >-
   also differ on every target, and `ProfilingAllocator` only sees allocations
   made through the global allocator.
 files:
-  - "hew-runtime/src/**/*.rs"
-  - "hew-std/src/**/*.rs"
-  - "hew-cabi/src/**/*.rs"
+  - "runtime/hew-runtime/src/**/*.rs"
+  - "runtime/hew-std/src/**/*.rs"
+  - "runtime/hew-cabi/src/**/*.rs"
 ignores:
   - "**/tests/**"
   - "**/test/**"

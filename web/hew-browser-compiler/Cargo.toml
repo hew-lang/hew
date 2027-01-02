@@ -1,0 +1,39 @@
+[package]
+name = "hew-browser-compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[package.metadata.wasm-pack.profile.release]
+# Use the editor's pass level. It removes the name section and also reduces
+# the compressed code without slowing down compilation in Chromium.
+wasm-opt = ["-O1", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
+
+[dependencies]
+hew-test-runner = { path = "../../tools/hew-test-runner" }
+hew-wasm = { path = "../hew-wasm" }
+hew-codegen = { path = "../../compiler/hew-codegen", default-features = false, features = [
+  "browser",
+] }
+hew-compile = { path = "../../compiler/hew-compile" }
+hew-mir = { path = "../../compiler/hew-mir" }
+hew-hir = { path = "../../compiler/hew-hir" }
+hew-analysis = { path = "../../tools/hew-analysis" }
+hew-types = { path = "../../compiler/hew-types" }
+hew-codec = { path = "../../runtime/hew-codec" }
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen = "0.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dev-dependencies]
+tempfile.workspace = true
+wasmparser = "0.262"
+hew-cabi = { path = "../../runtime/hew-cabi" }

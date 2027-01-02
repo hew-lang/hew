@@ -18,7 +18,7 @@ AST_GREP = ROOT / ".ast-grep/tool/bin/ast-grep"
 def findings(source: str) -> list[dict[str, object]]:
     with tempfile.TemporaryDirectory(prefix="hew-unwinding-c-export-") as temp:
         root = Path(temp)
-        target = root / "hew-runtime/src/lib.rs"
+        target = root / "runtime/hew-runtime/src/lib.rs"
         target.parent.mkdir(parents=True)
         target.write_text(source, encoding="utf-8")
         result = subprocess.run(
@@ -28,7 +28,7 @@ def findings(source: str) -> list[dict[str, object]]:
                 "--rule",
                 str(RULE),
                 "--json=stream",
-                "hew-runtime/src",
+                "runtime/hew-runtime/src",
             ],
             cwd=root,
             check=False,

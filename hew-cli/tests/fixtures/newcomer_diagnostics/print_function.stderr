@@ -1,4 +1,0 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/print_function.hew:4:13: error[E_TRAIT_BOUND]: `math.pi` is a function that returns `f64`
- 4 |     println(math.pi);
-   |             ^^^^^^^
-  = help: call it with `math.pi()` to get its result

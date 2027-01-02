@@ -4,10 +4,10 @@
 *.hew text eol=lf
 *.sh text eol=lf
 /scripts/wasi-sdk-files.txt text eol=lf
-/hew-cli/tests/fixtures/publication/*.c text eol=lf
-/hew-cli/tests/fixtures/test_ffi_package/Cargo.toml text eol=lf
-/hew-cli/tests/fixtures/test_ffi_package/hew.toml text eol=lf
-/hew-cli/tests/fixtures/test_ffi_package/src/*.rs text eol=lf
+/tools/hew-cli/tests/fixtures/publication/*.c text eol=lf
+/tools/hew-cli/tests/fixtures/test_ffi_package/Cargo.toml text eol=lf
+/tools/hew-cli/tests/fixtures/test_ffi_package/hew.toml text eol=lf
+/tools/hew-cli/tests/fixtures/test_ffi_package/src/*.rs text eol=lf
 *.md text eol=lf
 # MIR goldens (checked-in `--dump-mir` baselines, e.g.
 # tests/mir-baselines/**/*.mir) preserve the compiler's byte-exact dump,
@@ -25,7 +25,7 @@
 # comparison code itself); pin them to LF so a Windows checkout can't
 # introduce a false "stale" or a missed test mutation.
 /wasm-capability-manifest.toml text eol=lf
-/hew-types/src/wasm_capabilities_generated.rs text eol=lf
+/compiler/hew-types/src/wasm_capabilities_generated.rs text eol=lf
 /examples/playground/wasm-capabilities.json text eol=lf
 # The native Unicode generator compares this checked-in table byte-for-byte.
 
@@ -57,4 +57,4 @@
 llvm-version.env text eol=lf
 
 # Newcomer diagnostic snapshots are compared byte-for-byte with LF output.
-/hew-cli/tests/fixtures/newcomer_diagnostics/**/*.stderr text eol=lf
+/tools/hew-cli/tests/fixtures/newcomer_diagnostics/**/*.stderr text eol=lf

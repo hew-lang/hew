@@ -135,7 +135,7 @@ either cursor parameter after validating the mismatch envelope.
 
 ## Generated outputs
 
-- Rust crate: `hew-observe-protocol/src/generated.rs`
+- Rust crate: `runtime/hew-observe-protocol/src/generated.rs`
 - Swift: `v1/generated/ObserveProtocolV1.swift`
 - TypeScript: `v1/generated/observe-protocol-v1.ts`
 

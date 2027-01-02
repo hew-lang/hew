@@ -1,7 +1,7 @@
 //! Runs the production targeted turn-wake handshake (`turn_wake_handshake.rs`)
 //! under Loom. The host supplies only the inbox ticket vector and the parker
 //! mutex/condvar; every order-sensitive atomic store, fence, load, and
-//! locked drain comes directly from `hew-runtime/src/turn_wake_handshake.rs`.
+//! locked drain comes directly from `runtime/hew-runtime/src/turn_wake_handshake.rs`.
 
 use crate::models::{model, run};
 use crate::turn_wake_handshake as handshake;

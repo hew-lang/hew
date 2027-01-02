@@ -12,8 +12,8 @@ then = "hew_cabi::sink::SinkState"
 reason = "A sink over another sink locks its own state first, and a sink cannot be built over itself."
 
 [[order]]
-held = "static hew_runtime::link::LinkShard at hew-runtime/src/link.rs"
-then = "static hew_runtime::link::LinkShard at hew-runtime/src/link.rs"
+held = "static hew_runtime::link::LinkShard at runtime/hew-runtime/src/link.rs"
+then = "static hew_runtime::link::LinkShard at runtime/hew-runtime/src/link.rs"
 reason = "Two shards are always locked in the order of their index."
 
 [[order]]
@@ -22,6 +22,6 @@ then = "Option<hew_runtime::lifetime::local_handles::SupervisorStopConstraint>"
 reason = "A child supervisor asks its parent, never the other way round."
 
 [[order]]
-held = "static () at hew-runtime/src/timer_periodic.rs"
+held = "static () at runtime/hew-runtime/src/timer_periodic.rs"
 then = "hew_runtime::timer_actor::Request"
 reason = "The timer is new: no other thread can hold its request yet."

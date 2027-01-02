@@ -14,7 +14,7 @@ fn main() {
     } else {
         let root = package.join("../../..");
         (
-            root.join("hew-wasm-host/src"),
+            root.join("web/hew-wasm-host/src"),
             root.join("target/wasm32-wasip1/release"),
         )
     };

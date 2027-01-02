@@ -1,7 +1,7 @@
 # Hew failure-detection philosophy
 
 > Status: living document. Scope: the cluster substrate
-> (`hew-runtime/src/cluster.rs`) and the per-peer reachability decision
+> (`runtime/hew-runtime/src/cluster.rs`) and the per-peer reachability decision
 > that triggers `HEW_MEMBERSHIP_EVENT_NODE_SUSPECT`.
 
 ## Tenet recap
@@ -62,7 +62,7 @@ the observed silence is benign jitter). Phi only ever delays suspicion; it
 never raises it on its own.
 
 The math, including the closed-form normal-survival approximation, is
-documented in `hew-runtime/src/phi_accrual.rs`. The module is exposed as
+documented in `runtime/hew-runtime/src/phi_accrual.rs`. The module is exposed as
 `hew_runtime::phi_accrual::PhiAccrualDetector`.
 
 ### Why phi-accrual over a fixed timeout?

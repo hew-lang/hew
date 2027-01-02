@@ -17,7 +17,7 @@ import std.restart;
 // `a_group_restart_absorbs_a_fired_restart_in_the_mailbox`,
 // `..._behind_a_construction` and
 // `a_group_restart_absorbs_a_restart_that_fires_while_it_stops_a_sibling` in
-// `hew-runtime/src/supervisor/native.rs` force the same orders directly.
+// `runtime/hew-runtime/src/supervisor/native.rs` force the same orders directly.
 actor Tally {
     var starts: i64 = 0;
     receive fn started() { starts += 1; }

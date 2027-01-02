@@ -211,7 +211,7 @@ fn private() {}
 #[no_mangle]
 pub extern "C" fn hew_after_private() {}
 """
-    sources = ((ROOT / "hew-runtime/src/lib.rs", source),)
+    sources = ((ROOT / "runtime/hew-runtime/src/lib.rs", source),)
     with patch.object(generator, "source_files", return_value=sources):
         exports = generator.function_source()
     assert set(exports["native"]) == {

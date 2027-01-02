@@ -1,0 +1,129 @@
+// Forked tasks that wait in helper functions keep the same cancellation,
+// deadline, defer, close, child-failure and #[max_heap] behaviour as ordinary
+// waits.
+import std.stream;
+
+#[resource]
+type Lease {
+    label: string;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println(f"close {self.label}");
+    }
+}
+
+fn parked_helper(ready: stream.Sink<i64>, gate: stream.Stream<i64>) -> i64 {
+    let lease = Lease { label: "helper" };
+    defer println("defer helper");
+    ready.send(1).expect("ready");
+    let _ = gate.recv();
+    lease.label.len()
+}
+
+fn outer_waiter(ready: stream.Sink<i64>, gate: stream.Stream<i64>) -> i64 {
+    let lease = Lease { label: "outer" };
+    defer println("defer outer");
+    parked_helper(ready, gate) + lease.label.len()
+}
+
+fn fail_after_ready(ready: stream.Stream<i64>) -> i64 {
+    let _ = ready.recv();
+    panic("sibling boom")
+}
+
+fn sleep_long_helper() -> i64 {
+    let lease = Lease { label: "deadline" };
+    defer println("defer deadline");
+    sleep(1h);
+    lease.label.len()
+}
+
+actor CancelRunner {
+    receive fn run_cancel() -> i64 {
+        let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+        let (ready_tx, ready_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("ready");
+        scope {
+            let w = fork outer_waiter(ready_tx, gate);
+            let f = fork fail_after_ready(ready_rx);
+            await w + await f
+        }
+    }
+
+    receive fn run_deadline() -> i64 {
+        let begun = instant.now();
+        let out = scope within 50ms {
+            let t = fork sleep_long_helper();
+            await t
+        } handle _ {
+            println(f"deadline fast: {begun.elapsed() < 1h}");
+            42
+        };
+        out
+    }
+}
+
+fn sleep_step(x: i64) -> i64 {
+    sleep(1ms);
+    x % 5
+}
+
+fn blow_budget() -> string {
+    sleep(1ms);
+    "x".repeat(4096)
+}
+
+#[max_heap(4096)]
+actor Budgeted {
+    receive fn run_rounds(rounds: i64) -> i64 {
+        var total = 0;
+        var i = 0;
+        while i < rounds {
+            let t = fork sleep_step(i);
+            total += await t;
+            i += 1;
+        }
+        total
+    }
+}
+
+#[max_heap(512)]
+actor TightBudget {
+    receive fn over_limit() -> i64 {
+        let t = fork blow_budget();
+        let s = await t;
+        s.len()
+    }
+}
+
+supervisor Runners {
+    child cancel: CancelRunner;
+    child tight: TightBudget;
+}
+
+fn main() {
+    let group = spawn Runners;
+    match group.cancel.run_cancel() {
+        .Err(.Trapped(info)) => println(f"cancel caught: {info.message}"),
+        _ => panic("expected sibling failure"),
+    }
+    restarted(group.cancel);
+    let dl = group.cancel.run_deadline().expect("deadline handled");
+    println(f"deadline result: {dl}");
+    let budgeted = spawn Budgeted;
+    let sum = budgeted.run_rounds(50).expect("settled waiting forks fit budget");
+    println(f"budget rounds: {sum}");
+    stop(budgeted);
+    stopped(budgeted);
+    match group.tight.over_limit() {
+        .Err(.Trapped(info)) => {
+            assert(info.trap == .Some(TrapKind.HeapExceeded));
+            println("budget exceeded");
+        }
+        _ => panic("expected HeapExceeded"),
+    }
+    restarted(group.tight);
+    stop(group);
+    stopped(group);
+}

@@ -24,7 +24,8 @@ mod imp;
 
 #[cfg(hew_stack_switch)]
 pub(crate) use imp::{
-    can_park, can_yield, current_run, is_stack_base, park, parked_stack, ParkedTurn, Turn,
+    can_park, can_yield, current_run, is_stack_base, park, parked_stack, trim_pool, ParkedTurn,
+    Turn,
 };
 
 /// Passed to the body of a turn, which runs at the base of its stack with only

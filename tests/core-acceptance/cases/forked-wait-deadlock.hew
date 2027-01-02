@@ -1,0 +1,41 @@
+// A wait cycle closed through a forked waiting helper produces the same
+// deadlock report as a direct ask, naming the cycle members in order.
+actor Producer {
+    receive gen fn values() -> i64 {
+        yield 7;
+    }
+
+    receive fn ping() {}
+}
+
+fn ask_producer(producer: Producer) {
+    producer.ping().expect("the producer cannot answer while its turn is held");
+}
+
+actor Consumer {
+    receive fn run(producer: Producer) {
+        let values = producer.values();
+        assert(values.recv().expect("first").expect("item") == 7);
+        let task = fork ask_producer(producer);
+        await task;
+        values.close();
+    }
+}
+
+supervisor Group {
+    child consumer: Consumer;
+}
+
+fn main() {
+    let producer = spawn Producer;
+    let group = spawn Group;
+    match group.consumer.run(producer) {
+        .Err(.Trapped(info)) => println(info.message),
+        _ => panic("expected wait cycle"),
+    }
+    restarted(group.consumer);
+    stop(group);
+    stopped(group);
+    stop(producer);
+    stopped(producer);
+}

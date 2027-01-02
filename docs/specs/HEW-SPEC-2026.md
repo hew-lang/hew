@@ -10394,7 +10394,10 @@ wait is woken or cancelled, and a spent poll budget parks the same way.
 Generator bodies, and code that a runtime callback or a runtime-run release
 reaches, keep coroutine suspension so that a selection can still abandon
 them. So does code that a generator's tasks reach, because only a coroutine can
-move to another actor while it waits. WebAssembly keeps coroutine suspension
+move to another actor while it waits. A function that only tasks reach, and not
+through a loop, recursion, a function value or a C export, suspends as a
+coroutine too unless it has a loop that can go round without waiting, so that a
+waiting task holds a small frame instead of a stack. WebAssembly keeps coroutine suspension
 throughout. The observable behaviour, including cancellation (§4.5), deadlines
 and the program-end reports, is the same either way.
 Message traffic between other actors never starves a runnable actor: the

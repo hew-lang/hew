@@ -1,0 +1,19 @@
+[[case]]
+id = "actor-call-transfer-boundaries"
+intent = "Transfer-inert unbudgeted calls preserve value semantics, COW isolation, cancellation, and max_heap refusal across every actor budget boundary."
+source = "cases/actor-call-transfer-boundaries.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+workers = [2]
+
+[case.expected]
+stdout = """
+u2u-ok
+u2b-ok
+from-bud:plain|2|2|b2p+p|15
+b2b:bud|2|2|b2b+b|30
+refused true true true reply true small true
+cancel true true
+"""
+exit = 0

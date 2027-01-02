@@ -1,0 +1,394 @@
+// Values of plain data keep their contents and their accounting in every
+// pairing of actors with and without a heap limit: as requests, as replies,
+// shared with the caller, in an ask that is given up, and refused by a limit.
+import std.stream;
+
+type Node {
+    name: string;
+    kids: HashMap<string, Node>;
+}
+
+fn make_node(label: string) -> Node {
+    let leaf_kids: HashMap<string, Node> = HashMap.new();
+    let leaf = Node { name: f"{label}-leaf", kids: leaf_kids };
+    var root_kids: HashMap<string, Node> = HashMap.new();
+    root_kids.insert("child", leaf);
+    Node { name: label, kids: root_kids }
+}
+
+fn bump_node(n: Node, suffix: string) -> Node {
+    var kids = n.kids;
+    let empty: HashMap<string, Node> = HashMap.new();
+    kids.insert(suffix, Node { name: f"{n.name}-{suffix}", kids: empty });
+    Node { name: f"{n.name}+{suffix}", kids: kids }
+}
+
+fn held_rc_task(seed: i64, consume ready: stream.Sink<i64>, consume gate: stream.Stream<i64>) -> i64 {
+    let cell = Rc.new(seed);
+    ready.send(1).expect("rc allocated");
+    ready.close();
+    let _ = gate.recv();
+    gate.close();
+    let alias = cell.clone();
+    let weak = cell.downgrade();
+    assert(alias.get() == seed);
+    cell.set(seed + 10);
+    let upgraded = weak.upgrade().expect("rc live after owner transfer");
+    assert(alias.get() == seed + 10);
+    upgraded.get()
+}
+
+gen fn rc_gen(seed: i64, consume ready: stream.Sink<i64>, consume gate: stream.Stream<i64>) -> i64 {
+    scope {
+        let child = fork held_rc_task(seed, ready, gate);
+        yield seed;
+        yield await child;
+    }
+}
+
+actor PlainPeer {
+    receive fn echo_str(s: string) -> string {
+        f"{s}:plain"
+    }
+
+    receive fn echo_opt(o: Option<string>) -> Option<string> {
+        match o {
+            .Some(s) => .Some(f"{s}:plain"),
+            .None => .None,
+        }
+    }
+
+    receive fn echo_vec(v: Vec<string>) -> Vec<string> {
+        var out = v;
+        out.push("plain");
+        out
+    }
+
+    receive fn echo_map(m: HashMap<string, Vec<string>>) -> HashMap<string, Vec<string>> {
+        var out = m;
+        var extra: Vec<string> = Vec.new();
+        extra.push("p1");
+        extra.push("p2");
+        out.insert("added", extra);
+        out
+    }
+
+    receive fn echo_node(n: Node) -> Node {
+        bump_node(n, "p")
+    }
+
+    receive fn drain_rc_gen(consume g: Generator<i64, ()>, consume release: stream.Sink<i64>) -> i64 {
+        release.send(1).expect("release rc task");
+        release.close();
+        var sum = 0;
+        for v in g {
+            sum += v;
+        }
+        sum
+    }
+
+    receive fn make_stream_reply(tag: string) -> stream.Stream<string> {
+        let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = stream.pipe(2).expect("pipe");
+        tx.send(f"{tag}:plain-stream").expect("send");
+        tx.close();
+        rx
+    }
+
+    receive fn slow_reply(v: Vec<string>, consume gate: stream.Stream<i64>) -> Option<string> {
+        let _ = gate.recv();
+        .Some(f"late-{v.len()}")
+    }
+
+    receive fn make_big_vec() -> Vec<string> {
+        var out: Vec<string> = Vec.new();
+        for i in 0..40 {
+            out.push(f"reply-payload-element-{i}-padding-text");
+        }
+        out
+    }
+}
+
+#[max_heap(65536)]
+actor BudgetedPeer {
+    receive fn echo_str(s: string) -> string {
+        f"{s}:bud"
+    }
+
+    receive fn echo_opt(o: Option<string>) -> Option<string> {
+        match o {
+            .Some(s) => .Some(f"{s}:bud"),
+            .None => .None,
+        }
+    }
+
+    receive fn echo_vec(v: Vec<string>) -> Vec<string> {
+        var out = v;
+        out.push("bud");
+        out
+    }
+
+    receive fn echo_map(m: HashMap<string, Vec<string>>) -> HashMap<string, Vec<string>> {
+        var out = m;
+        var extra: Vec<string> = Vec.new();
+        extra.push("b1");
+        out.insert("bud", extra);
+        out
+    }
+
+    receive fn echo_node(n: Node) -> Node {
+        bump_node(n, "b")
+    }
+
+    receive fn drain_rc_gen(consume g: Generator<i64, ()>, consume release: stream.Sink<i64>) -> i64 {
+        release.send(1).expect("release rc task");
+        release.close();
+        var sum = 0;
+        for v in g {
+            sum += v;
+        }
+        sum
+    }
+
+    receive fn make_stream_reply(tag: string) -> stream.Stream<string> {
+        let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = stream.pipe(2).expect("pipe");
+        tx.send(f"{tag}:bud-stream").expect("send");
+        tx.close();
+        rx
+    }
+
+    // Budgeted -> Unbudgeted (requests and replies for every type)
+    receive fn relay_to_plain(peer: PlainPeer) -> string {
+        let s = peer.echo_str("from-bud").expect("str");
+        let o1 = peer.echo_opt(.Some("opt")).expect("opt some");
+        let o2 = peer.echo_opt(.None).expect("opt none");
+        assert(o1 == .Some("opt:plain"));
+        assert(o2.is_none());
+        var v: Vec<string> = Vec.new();
+        v.push("x");
+        let vr = peer.echo_vec(v).expect("vec");
+        assert(vr.len() == 2);
+        var m: HashMap<string, Vec<string>> = HashMap.new();
+        var mv: Vec<string> = Vec.new();
+        mv.push("a");
+        m.insert("k", mv);
+        let mr = peer.echo_map(m).expect("map");
+        assert(mr.len() == 2);
+        let nr = peer.echo_node(make_node("b2p")).expect("node");
+        assert(nr.name == "b2p+p");
+        assert(nr.kids.len() == 2);
+        let (ready, started): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("ready");
+        let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+        let g_req = rc_gen(5, ready, gate);
+        assert(g_req.next() == .Some(5));
+        let _ = started.recv();
+        started.close();
+        let rc_req_sum = peer.drain_rc_gen(g_req, release).expect("rc gen req");
+        assert(rc_req_sum == 15);
+        let rx = peer.make_stream_reply("b2p").expect("stream reply");
+        assert(rx.recv() == .Some("b2p:plain-stream"));
+        rx.close();
+        f"{s}|{vr.len()}|{mr.len()}|{nr.name}|{rc_req_sum}"
+    }
+
+    // Budgeted -> Budgeted (requests and replies for every type)
+    receive fn relay_to_budgeted(peer: BudgetedPeer) -> string {
+        let s = peer.echo_str("b2b").expect("str");
+        let o1 = peer.echo_opt(.Some("ok")).expect("opt some");
+        assert(o1 == .Some("ok:bud"));
+        var v: Vec<string> = Vec.new();
+        v.push("v1");
+        let vr = peer.echo_vec(v).expect("vec");
+        assert(vr.len() == 2);
+        var m: HashMap<string, Vec<string>> = HashMap.new();
+        var mv: Vec<string> = Vec.new();
+        mv.push("m1");
+        m.insert("k", mv);
+        let mr = peer.echo_map(m).expect("map");
+        assert(mr.len() == 2);
+        let nr = peer.echo_node(make_node("b2b")).expect("node");
+        assert(nr.name == "b2b+b");
+        assert(nr.kids.len() == 2);
+        let (ready, started): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("ready");
+        let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+        let g_req = rc_gen(20, ready, gate);
+        assert(g_req.next() == .Some(20));
+        let _ = started.recv();
+        started.close();
+        let rc_req_sum = peer.drain_rc_gen(g_req, release).expect("rc gen req");
+        assert(rc_req_sum == 30);
+        let rx = peer.make_stream_reply("b2b").expect("stream reply");
+        assert(rx.recv() == .Some("b2b:bud-stream"));
+        rx.close();
+        f"{s}|{vr.len()}|{mr.len()}|{nr.name}|{rc_req_sum}"
+    }
+}
+
+#[max_heap(320)]
+actor TightPeer {
+    receive fn accept_vec(v: Vec<string>) -> i64 {
+        v.len()
+    }
+
+    receive fn accept_map(m: HashMap<string, Vec<string>>) -> i64 {
+        m.len()
+    }
+
+    receive fn accept_node(n: Node) -> string {
+        n.name
+    }
+
+    receive fn accept_small(s: string) -> string {
+        s
+    }
+
+    receive fn fetch_big_reply(plain: PlainPeer) -> i64 {
+        let big = plain.make_big_vec().expect("big vec reply");
+        big.len()
+    }
+}
+
+supervisor TightPool {
+    intensity: 10 within 60s;
+    child peer: TightPeer;
+}
+
+fn is_heap_exceeded<T, Req>(result: Result<T, ActorError<Never, Req>>) -> bool {
+    match result {
+        .Err(.Trapped(info)) => match info.kind {
+            .HeapExceeded => true,
+            _ => false,
+        }
+        _ => false,
+    }
+}
+
+fn check_unbudgeted_to_unbudgeted(plain: PlainPeer) {
+    assert(plain.echo_str("u2u").expect("str") == "u2u:plain");
+    assert(plain.echo_opt(.Some("u")).expect("opt") == .Some("u:plain"));
+    assert(plain.echo_opt(.None).expect("none").is_none());
+
+    // Keep COW snapshots live in caller while sending to unbudgeted actor.
+    var v: Vec<string> = Vec.new();
+    v.push("alpha");
+    let v_snap = v;
+    let vr = plain.echo_vec(v).expect("vec");
+    assert(v_snap.len() == 1);
+    assert(v_snap[0] == "alpha");
+    assert(vr.len() == 2);
+    assert(vr[1] == "plain");
+    var m: HashMap<string, Vec<string>> = HashMap.new();
+    var mv: Vec<string> = Vec.new();
+    mv.push("one");
+    m.insert("k", mv);
+    let m_snap = m;
+    let mr = plain.echo_map(m).expect("map");
+    assert(m_snap.len() == 1);
+    assert(mr.len() == 2);
+    let nr = plain.echo_node(make_node("u2u")).expect("node");
+    assert(nr.name == "u2u+p");
+    assert(nr.kids.len() == 2);
+    let (ready, started): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("ready");
+    let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+    let g = rc_gen(3, ready, gate);
+    assert(g.next() == .Some(3));
+    let _ = started.recv();
+    started.close();
+    assert(plain.drain_rc_gen(g, release).expect("rc gen") == 13);
+    let rx = plain.make_stream_reply("u2u").expect("stream reply");
+    assert(rx.recv() == .Some("u2u:plain-stream"));
+    rx.close();
+    println("u2u-ok");
+}
+
+fn check_unbudgeted_to_budgeted(bud: BudgetedPeer) {
+    assert(bud.echo_str("u2b").expect("str") == "u2b:bud");
+    assert(bud.echo_opt(.Some("u")).expect("opt") == .Some("u:bud"));
+    assert(bud.echo_opt(.None).expect("none").is_none());
+    var v: Vec<string> = Vec.new();
+    v.push("item");
+    let vr = bud.echo_vec(v).expect("vec");
+    assert(vr.len() == 2);
+    var m: HashMap<string, Vec<string>> = HashMap.new();
+    var mv: Vec<string> = Vec.new();
+    mv.push("v");
+    m.insert("k", mv);
+    let mr = bud.echo_map(m).expect("map");
+    assert(mr.len() == 2);
+    let nr = bud.echo_node(make_node("u2b")).expect("node");
+    assert(nr.name == "u2b+b");
+    assert(nr.kids.len() == 2);
+    let (ready, started): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("ready");
+    let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+    let g = rc_gen(8, ready, gate);
+    assert(g.next() == .Some(8));
+    let _ = started.recv();
+    started.close();
+    assert(bud.drain_rc_gen(g, release).expect("rc gen") == 18);
+    let rx = bud.make_stream_reply("u2b").expect("stream reply");
+    assert(rx.recv() == .Some("u2b:bud-stream"));
+    rx.close();
+    println("u2b-ok");
+}
+
+fn check_tight_budget_refusals(plain: PlainPeer) {
+    let pool = spawn TightPool;
+    var big_v: Vec<string> = Vec.new();
+    for i in 0..40 {
+        big_v.push(f"payload-element-{i}-padding-text");
+    }
+    let v_refused = is_heap_exceeded(pool.peer.accept_vec(big_v));
+    restarted(pool.peer);
+    var big_m: HashMap<string, Vec<string>> = HashMap.new();
+    for i in 0..20 {
+        var row: Vec<string> = Vec.new();
+        row.push(f"map-row-{i}-padding-text");
+        big_m.insert(f"key-{i}", row);
+    }
+    let m_refused = is_heap_exceeded(pool.peer.accept_map(big_m));
+    restarted(pool.peer);
+    var big_kids: HashMap<string, Node> = HashMap.new();
+    for i in 0..15 {
+        big_kids.insert(f"kid-{i}", make_node(f"deep-node-{i}-padding"));
+    }
+    let big_node = Node { name: "root", kids: big_kids };
+    let n_refused = is_heap_exceeded(pool.peer.accept_node(big_node));
+    restarted(pool.peer);
+    let reply_refused = is_heap_exceeded(pool.peer.fetch_big_reply(plain));
+    restarted(pool.peer);
+    let small_ok = pool.peer.accept_small("hi").expect("small string fits") == "hi";
+    stop(pool);
+    stopped(pool);
+    println(f"refused {v_refused} {m_refused} {n_refused} reply {reply_refused} small {small_ok}");
+}
+
+fn check_cancelled_ask(plain: PlainPeer) {
+    let (open, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+    var v: Vec<string> = Vec.new();
+    v.push("cancel-item-1");
+    v.push("cancel-item-2");
+    let timed_out = select {
+        _reply from plain.slow_reply(v, gate) => false,
+        after 10ms => true,
+    };
+    open.close();
+    let after_ok = plain.echo_str("after-cancel").expect("after cancel") == "after-cancel:plain";
+    println(f"cancel {timed_out} {after_ok}");
+}
+
+fn main() {
+    let plain = spawn PlainPeer;
+    let bud_a = spawn BudgetedPeer;
+    let bud_b = spawn BudgetedPeer;
+    check_unbudgeted_to_unbudgeted(plain);
+    check_unbudgeted_to_budgeted(bud_a);
+    println(bud_a.relay_to_plain(plain).expect("b2p"));
+    println(bud_a.relay_to_budgeted(bud_b).expect("b2b"));
+    check_tight_budget_refusals(plain);
+    check_cancelled_ask(plain);
+    stop(bud_b);
+    stopped(bud_b);
+    stop(bud_a);
+    stopped(bud_a);
+    stop(plain);
+    stopped(plain);
+}

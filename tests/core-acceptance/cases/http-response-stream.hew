@@ -7,8 +7,10 @@ import std.stream;
 /// 12 MiB in pieces, more than a response holds as one value.
 const PIECES: i64 = 192;
 
+const NOT_TEXT: bytes = b"\x00\xff";
+
 /// Send a head, then each part of the body once the client asks for it.
-fn serve(consume server: http.Server, consume go: Stream<string>) -> string fails net.NetError {
+fn serve(consume server: http.Server, consume go: Stream<bytes>) -> string fails net.NetError {
     let held = server.accept()?;
     let parts = held.respond_stream(200)?;
     for part in go {
@@ -48,7 +50,7 @@ actor Counter {
     }
 }
 
-fn read(base: string, consume go: Sink<string>) fails client.HttpError {
+fn read(base: string, consume go: Sink<bytes>) fails client.HttpError {
     let held = client.get(base)?;
     println(f"head: {held.status()}");
     match held.body(timeout: 50ms) {
@@ -56,7 +58,7 @@ fn read(base: string, consume go: Sink<string>) fails client.HttpError {
         .Err(.TimedOut(_)) => println("no body yet"),
         .Err(error) => println(f"body: {error}"),
     }
-    go.send("first").expect("ask");
+    go.send(b"first").expect("ask");
     let chunks = held.body_stream()?;
     if let .Some(chunk) = chunks.recv() {
         println(f"first: {chunk.expect("a chunk") == b"first"}");
@@ -69,10 +71,10 @@ fn read(base: string, consume go: Sink<string>) fails client.HttpError {
         .Ok(_) => println("the body was taken twice"),
         .Err(error) => println(f"stream: {error}"),
     }
-    go.send("second").expect("ask");
+    go.send(NOT_TEXT).expect("ask");
     go.close();
     for chunk in chunks {
-        println(f"second: {chunk.expect("a chunk") == b"second"}");
+        println(f"second: {chunk.expect("a chunk") == NOT_TEXT}");
     }
     let long = client.get(base)?;
     match long.body() {

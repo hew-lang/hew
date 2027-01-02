@@ -2,6 +2,7 @@ use super::*;
 use crate::http::headers_vec::HewStringPair;
 use crate::test_operation::Pending;
 use crate::test_string::{ManagedBytes, ManagedString};
+use hew_cabi::sink::HewSink;
 use hew_cabi::string::string_release;
 use std::io::{Read as _, Write as _};
 use std::net::{Shutdown, TcpStream};
@@ -218,9 +219,14 @@ impl AcceptedRequest {
     fn respond_stream(&self) -> *mut HewSink {
         let content_type = ManagedString::new("text/plain");
         // SAFETY: the request and the string are live.
-        let sink = unsafe { hew_http_respond_stream(self.0, 200, content_type.as_ptr()) };
-        assert!(!sink.is_null());
-        sink
+        let half = unsafe { hew_http_respond_stream(self.0, 200, content_type.as_ptr()) };
+        assert!(!half.is_null());
+        // SAFETY: the pair is live, and is released once without its sink.
+        unsafe {
+            let sink = std::mem::replace(&mut (*half).sink, std::ptr::null_mut());
+            hew_runtime::stream::hew_stream_pair_free(half);
+            sink
+        }
     }
 }
 

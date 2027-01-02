@@ -1,6 +1,8 @@
 //! Report a failed HTTP operation on the caller.
 
+use hew_cabi::sink::HewSink;
 use hew_runtime::async_io::{AsyncIoStatus, HewAsyncIo};
+use hew_runtime::stream::HewStreamPair;
 use hew_runtime::stream_error::{IO_ERROR_KIND_CANCELLED, IO_ERROR_KIND_TIMED_OUT};
 
 use super::client::{
@@ -28,4 +30,12 @@ pub(super) unsafe fn record_failure(operation: *const HewAsyncIo, call: &str) ->
     let detail = format!("{call}: {detail}");
     set_http_last_error_classified(kind, 0, i64::from(errno), detail.clone());
     Some(detail)
+}
+
+/// A pair with a sink alone, for `stream.pair_sink` to give its item type.
+pub(super) fn sink_pair(sink: *mut HewSink) -> *mut HewStreamPair {
+    Box::into_raw(Box::new(HewStreamPair {
+        sink,
+        stream: std::ptr::null_mut(),
+    }))
 }

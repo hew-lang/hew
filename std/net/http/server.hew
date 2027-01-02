@@ -294,6 +294,8 @@ impl Request {
     }
 
     /// Consume this request and return a `Sink` for chunked response output.
+    /// What the program sends, text or `bytes`, decides the sink's item type;
+    /// write it at the binding when nothing else does.
     ///
     /// Each `sink.send(chunk)` sends data to the client immediately. Call
     /// `sink.finish()` or `sink.close()` to end the response, which waits until
@@ -322,17 +324,17 @@ impl Request {
     /// }
     /// ```
     #[io_timeout]
-    pub fn respond_stream(consume self, status: i64, content_type: mime.ContentType = .Text) -> Sink<string> fails net.NetError {
+    pub fn respond_stream<T: Chunk>(consume self, status: i64, content_type: mime.ContentType = .Text) -> Sink<T> fails net.NetError {
         if !valid_response_status(status) {
             return error net.NetError.InvalidArgument(f"HTTP response status {status} must be in 100..=599");
         }
-        let sink = unsafe {
+        let half = unsafe {
             hew_http_respond_stream(self, status as i32, f"{content_type}")
         };
         if unsafe {
-            hew_sink_is_valid(sink) != 0
+            hew_stream_pair_is_valid(half)
         } {
-            sink
+            T.sink_of(half)
         } else {
             if unsafe {
                 hew_http_last_listen_errno() != 0
@@ -343,6 +345,28 @@ impl Request {
                 hew_stream_last_error()
             });
         }
+    }
+}
+
+/// What a streamed response sends: text or `bytes`.
+pub trait Chunk {
+    /// Take the write half of a response.
+    fn sink_of(consume half: stream.StreamPair) -> Sink<Self>;
+}
+
+impl Chunk for string {
+    fn sink_of(consume half: stream.StreamPair) -> Sink<string> {
+        let sink = stream.pair_sink(half);
+        half.close();
+        sink
+    }
+}
+
+impl Chunk for bytes {
+    fn sink_of(consume half: stream.StreamPair) -> Sink<bytes> {
+        let sink = stream.pair_sink(half);
+        half.close();
+        sink
     }
 }
 
@@ -453,9 +477,9 @@ extern "C" {
     fn hew_http_request_header(req: Request, name: string) -> string;
     fn hew_http_request_headers(req: Request) -> Vec<(string, string)>;
     fn hew_http_respond(req: Request, status: i32, content_type: string, body: bytes) -> i32;
-    fn hew_http_respond_stream(req: Request, status: i32, content_type: string) -> Sink<string>;
+    fn hew_http_respond_stream(req: Request, status: i32, content_type: string) -> stream.StreamPair;
     fn hew_http_server_close(consume server: Server);
     fn hew_http_request_free(consume req: Request);
-    fn hew_sink_is_valid(sink: Sink<string>) -> i32;
+    fn hew_stream_pair_is_valid(pair: stream.StreamPair) -> bool;
     fn hew_stream_last_error() -> string;
 }

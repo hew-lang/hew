@@ -11168,8 +11168,8 @@
         "result": "fresh"
       },
       "signature": {
-        "native": "fn hew_http_respond_stream( *mut HewHttpRequest, i32, *const HewString, ) -> *mut HewSink",
-        "wasm32-wasip1": "fn hew_http_respond_stream( *mut HewHttpRequest, i32, *const HewString, ) -> *mut HewSink"
+        "native": "fn hew_http_respond_stream( *mut HewHttpRequest, i32, *const HewString, ) -> *mut HewStreamPair",
+        "wasm32-wasip1": "fn hew_http_respond_stream( *mut HewHttpRequest, i32, *const HewString, ) -> *mut HewStreamPair"
       },
       "symbol": "hew_http_respond_stream"
     },

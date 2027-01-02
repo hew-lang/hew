@@ -4037,9 +4037,9 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_http_respond_stream",
      "{\"native\": \"fn hew_http_respond_stream( *mut HewHttpRequest, i32, "
-     "*const HewString, ) -> *mut HewSink\", \"wasm32-wasip1\": \"fn "
+     "*const HewString, ) -> *mut HewStreamPair\", \"wasm32-wasip1\": \"fn "
      "hew_http_respond_stream( *mut HewHttpRequest, i32, *const HewString, ) "
-     "-> *mut HewSink\"}",
+     "-> *mut HewStreamPair\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_sink_close"},
     {"hew_http_response_free",

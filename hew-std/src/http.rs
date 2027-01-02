@@ -15,6 +15,7 @@ mod host;
 #[cfg(target_family = "wasm")]
 mod host_client;
 
+mod response_body;
 mod runtime;
 
 // Producer-specific R1/R2/R3 ownership proofs for the seven HTTP string

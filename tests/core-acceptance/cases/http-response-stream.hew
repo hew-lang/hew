@@ -1,0 +1,108 @@
+// A response is here once its head is, and its body is read as it arrives.
+import std.net;
+import std.net.http.client;
+import std.net.http.server as http;
+import std.stream;
+
+/// 12 MiB in pieces, more than a response holds as one value.
+const PIECES: i64 = 192;
+
+/// Send a head, then each part of the body once the client asks for it.
+fn serve(consume server: http.Server, consume go: Stream<string>) -> string fails net.NetError {
+    let held = server.accept()?;
+    let parts = held.respond_stream(200)?;
+    for part in go {
+        parts.send(part).expect("send a part");
+    }
+    parts.close();
+    let piece = "x".repeat(65536);
+    for _ in 0..2 {
+        let long = server.accept()?;
+        let pieces = long.respond_stream(200)?;
+        for _ in 0..PIECES {
+            pieces.send(piece).expect("send a piece");
+        }
+        pieces.close();
+    }
+    let left = server.accept()?;
+    let endless = left.respond_stream(200)?;
+    loop {
+        if endless.send(piece).is_err() {
+            return "server: the client left";
+        }
+        // In a page, sending alone never lets the client run.
+        sleep(1ms);
+    }
+}
+
+/// Reads a body twelve times its own heap.
+#[max_heap(1048576)]
+actor Counter {
+    receive fn count(url: string) -> i64 fails client.HttpError {
+        let response = client.get(url)?;
+        var size = 0;
+        for chunk in response.body_stream()? {
+            size += chunk.expect("a chunk").len();
+        }
+        size
+    }
+}
+
+fn read(base: string, consume go: Sink<string>) fails client.HttpError {
+    let held = client.get(base)?;
+    println(f"head: {held.status()}");
+    match held.body(timeout: 50ms) {
+        .Ok(_) => println("the body came before it was sent"),
+        .Err(.TimedOut(_)) => println("no body yet"),
+        .Err(error) => println(f"body: {error}"),
+    }
+    go.send("first").expect("ask");
+    let chunks = held.body_stream()?;
+    if let .Some(chunk) = chunks.recv() {
+        println(f"first: {chunk.expect("a chunk") == b"first"}");
+    }
+    match held.body() {
+        .Ok(_) => println("the body was read twice"),
+        .Err(error) => println(f"body: {error}"),
+    }
+    match held.body_stream() {
+        .Ok(_) => println("the body was taken twice"),
+        .Err(error) => println(f"stream: {error}"),
+    }
+    go.send("second").expect("ask");
+    go.close();
+    for chunk in chunks {
+        println(f"second: {chunk.expect("a chunk") == b"second"}");
+    }
+    let long = client.get(base)?;
+    match long.body() {
+        .Ok(text) => println(f"held {text.len()} bytes"),
+        .Err(error) => println(f"body: {error}"),
+    }
+    var size = 0;
+    for chunk in long.body_stream()? {
+        size += chunk.expect("a chunk").len();
+    }
+    println(f"stream: {size} bytes");
+    let counter = spawn Counter;
+    match counter.count(base) {
+        .Ok(counted) => println(f"bounded actor: {counted} bytes"),
+        .Err(error) => println(f"bounded actor: {error}"),
+    }
+    let left = client.get(base)?;
+    for chunk in left.body_stream()? {
+        println(f"left after a chunk: {chunk.is_ok()}");
+        break;
+    }
+}
+
+fn main() fails net.NetError {
+    let server = http.listen("127.0.0.1:0")?;
+    let base = f"http://127.0.0.1:{server.port()}/";
+    let (go, asked) = stream.pipe(1).expect("a pipe");
+    scope {
+        let served = fork serve(server, asked);
+        read(base, go).expect("read the responses");
+        println((await served)?);
+    }
+}

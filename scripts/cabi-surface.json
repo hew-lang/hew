@@ -20846,6 +20846,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_supervisor_member_cleanup_fault( *mut HewMemberStart, ) -> *mut HewFault",
+        "wasm32-wasip1": "fn hew_supervisor_member_cleanup_fault( *mut HewMemberStart, ) -> *mut HewFault"
+      },
+      "symbol": "hew_supervisor_member_cleanup_fault"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_supervisor_member_free( *mut HewMemberStart)",
         "wasm32-wasip1": "fn hew_supervisor_member_free( *mut HewMemberStart)"
       },

@@ -1409,6 +1409,7 @@ non-declarable = [
   "hew_string_to_bytes_owned",
   "hew_supervisor_children_len",
   "hew_supervisor_handoff_poll",
+  "hew_supervisor_member_cleanup_fault",
   "hew_supervisor_member_free",
   "hew_supervisor_member_new",
   "hew_supervisor_member_poll",

@@ -59,6 +59,15 @@ enum Registration {
     Member(u64),
 }
 
+/// A child that was not made.
+pub(super) struct Unmade {
+    /// The code it points into belongs to the child's config.
+    pub(super) fault: Box<HewFault>,
+    /// The child failed, itself or in the cleanup of its cancelled start.
+    /// Otherwise it was only cancelled.
+    pub(super) failed: bool,
+}
+
 impl NativeInvocation {
     /// The supervisor retains config until this invocation has been drained.
     /// The child the callback constructs takes its first turn only once
@@ -160,7 +169,7 @@ impl NativeInvocation {
     pub(super) unsafe fn poll(
         &mut self,
         through: Option<&crate::turn_poll::ParkThrough>,
-    ) -> Option<Result<HewLocalPidId, *mut HewFault>> {
+    ) -> Option<Result<HewLocalPidId, Unmade>> {
         // SAFETY: This execution owner serializes the live invocation frame, state, result and fault slots through final cleanup.
         unsafe {
             // Each resume may run on another worker or the teardown owner.
@@ -237,7 +246,10 @@ impl NativeInvocation {
                             private
                         });
                     }
-                    Some(Err(std::mem::replace(&mut self.fault, ptr::null_mut())))
+                    let fault = std::mem::replace(&mut self.fault, ptr::null_mut());
+                    let mut fault = Box::from_raw(fault);
+                    let failed = fault.keep_failures();
+                    Some(Err(Unmade { fault, failed }))
                 }
             })
         }
@@ -603,14 +615,12 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
                     }
                     op.next += 1;
                 }
-                Err(fault) => {
+                Err(Unmade { fault, failed }) => {
                     // A child can fail on its own after this construction was
                     // cancelled, and that failure is the one to report.
-                    if op.fault.is_null() || (*fault).code() != crate::fault::HEW_FAULT_CANCELLED {
+                    if op.fault.is_null() || failed {
                         crate::fault::hew_fault_drop(op.fault);
-                        op.fault = fault;
-                    } else {
-                        crate::fault::hew_fault_drop(fault);
+                        op.fault = Box::into_raw(fault);
                     }
                     break;
                 }

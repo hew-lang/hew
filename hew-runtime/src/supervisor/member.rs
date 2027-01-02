@@ -82,6 +82,9 @@ pub struct HewMemberStart {
     built: Option<HewLocalPidId>,
     result: HewLocalPidId,
     failure: Option<Arc<FailureSnapshot>>,
+    /// How the member failed, if the code that waits for the start was
+    /// cancelled and so takes no outcome.
+    cleanup_fault: Option<Box<crate::fault::HewFault>>,
     outcome: Option<Outcome>,
 }
 
@@ -186,6 +189,7 @@ pub unsafe extern "C" fn hew_supervisor_member_new(
         built: None,
         result: HewLocalPidId::INVALID,
         failure: None,
+        cleanup_fault: None,
         outcome: None,
     }))
 }
@@ -419,9 +423,9 @@ impl HewMemberStart {
             // SAFETY: this poll exclusively owns the boxed invocation and config.
             match unsafe { invocation.poll(Some(through)) }? {
                 Ok(token) => self.built = Some(token),
-                Err(fault) => {
+                Err(unmade) => {
                     self.invocation.take();
-                    return Some(self.init_faulted(sup, fault, caller, cancellation));
+                    return Some(self.init_faulted(sup, unmade, caller, cancellation));
                 }
             }
         }
@@ -462,18 +466,16 @@ impl HewMemberStart {
     fn init_faulted(
         &mut self,
         sup: &HewSupervisor,
-        fault: *mut crate::fault::HewFault,
+        native::Unmade { fault, failed }: native::Unmade,
         caller: *mut crate::cancel_token::HewCancellationToken,
         cancellation: i32,
     ) -> Outcome {
         let cancelled = start_cancelled(cancellation, caller);
-        // SAFETY: the invocation transferred its owned fault, while the
-        // config still retains the diagnostic's code image.
-        let fault = unsafe { Box::from_raw(fault) };
         if cancelled {
+            self.cleanup_fault = failed.then_some(fault);
             return Outcome::Cancelled;
         }
-        if refuses_starts(sup) {
+        if !failed && refuses_starts(sup) {
             return self.stopped_during_init(&sup.roster.lock_or_recover());
         }
         // SAFETY: the defining image is retained until cleanup.
@@ -554,6 +556,26 @@ pub unsafe extern "C" fn hew_supervisor_member_take(
                 .map_or(ptr::null(), |info| ptr::from_ref(info).cast()),
         );
         start.outcome.unwrap_or_else(|| std::process::abort()) as i32
+    }
+}
+
+/// Transfer the failure of a member whose start was cancelled, or null.
+///
+/// # Safety
+/// The caller exclusively owns a final operation.
+#[no_mangle]
+pub unsafe extern "C" fn hew_supervisor_member_cleanup_fault(
+    op: *mut HewMemberStart,
+) -> *mut crate::fault::HewFault {
+    // SAFETY: the caller exclusively owns a final operation, whose config
+    // retains the fault's code image.
+    unsafe {
+        let fault = (*op)
+            .cleanup_fault
+            .take()
+            .map_or(ptr::null_mut(), Box::into_raw);
+        crate::fault::hew_fault_rethrow_construction(fault);
+        fault
     }
 }
 

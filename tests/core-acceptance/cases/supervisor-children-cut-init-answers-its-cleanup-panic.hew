@@ -1,0 +1,67 @@
+// The supervisor ends while a member's `init` waits. Cut alone, the start
+// answers `Stopping`. If the `init` panics in its cleanup as well, the member
+// failed, and the start says so.
+
+actor Gate {
+    var open: bool = false;
+
+    receive fn enter() {
+        open = true;
+    }
+
+    receive fn entered() -> bool {
+        open
+    }
+}
+
+actor Worker {
+    init(gate: Gate, fails: bool) {
+        defer {
+            if fails {
+                panic("cleanup fails");
+            }
+        }
+        gate.enter().expect("the gate answers");
+        sleep(1h);
+    }
+}
+
+supervisor Pool {
+    children workers: Worker;
+}
+
+actor Starter {
+    receive fn start(pool: Pool, gate: Gate, fails: bool) -> string {
+        match spawn pool.workers { gate: gate, fails: fails } {
+            .Ok(_) => "started",
+            .Err(.Stopping(_)) => "stopping",
+            .Err(.Faulted(info)) => f"faulted: {info.message}",
+            .Err(_) => "full",
+        }
+    }
+}
+
+fn cut(fails: bool, at_once: bool) {
+    let gate = spawn Gate;
+    let pool = spawn Pool;
+    let starter = spawn Starter;
+    scope {
+        let answer = fork starter.start(pool, gate, fails);
+        while !gate.entered().expect("the gate answers") {
+            sleep(1ms);
+        }
+        if at_once {
+            terminate(pool);
+        } else {
+            stop(pool);
+        }
+        println((await answer).expect("the starter answers"));
+    }
+}
+
+fn main() {
+    cut(false, false);
+    cut(false, true);
+    cut(true, false);
+    cut(true, true);
+}

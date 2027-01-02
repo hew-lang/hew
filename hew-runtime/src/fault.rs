@@ -493,6 +493,20 @@ impl HewFault {
         }
     }
 
+    /// Drop the cancellation and other completion markers a failure came with
+    /// (HEW-SPEC-2026 §3.7.8.4). False leaves a fault without a failure as it is.
+    pub(crate) fn keep_failures(&mut self) -> bool {
+        if self.failure_code().is_none() {
+            return false;
+        }
+        self.secondary
+            .retain(|diagnostic| is_failure(diagnostic.code));
+        if !is_failure(self.code()) {
+            self.primary = self.secondary.remove(0);
+        }
+        true
+    }
+
     /// A cancellation edge may observe a trap the runtime already raised.
     /// An ordinary failure with the same number is a distinct diagnostic.
     pub(crate) fn cancellation(code: i32, retained: Option<&Self>) -> Self {

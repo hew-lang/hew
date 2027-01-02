@@ -317,7 +317,7 @@ fn finish(
     sup: &HewSupervisor,
     (recovery, role): Wanted,
     active: Active,
-    built: Result<HewLocalPidId, *mut crate::fault::HewFault>,
+    built: Result<HewLocalPidId, native::Unmade>,
 ) {
     let Active {
         berth,
@@ -340,15 +340,11 @@ fn finish(
             invocation.release_member();
             orders.carry_out();
         }
-        Err(fault) => {
-            // SAFETY: the invocation handed over its owned fault, and the
-            // supervisor keeps the code it points into.
-            let fault = unsafe { Box::from_raw(fault) };
+        Err(native::Unmade { fault, failed }) => {
             // A cancelled construction did not fail. One that failed on its
             // own is a crash of the role (spec 5.5), which nothing else tells,
             // even when a stop had overtaken it.
-            let failed = fault.code() != crate::fault::HEW_FAULT_CANCELLED
-                || sup.book.tree.read(|forest| forest.builds(recovery, role));
+            let failed = failed || sup.book.tree.read(|forest| forest.builds(recovery, role));
             let built = if failed {
                 let mut label = lifecycle::role_label(ptr::from_ref(sup).cast_mut(), berth.slot);
                 let node = sup.book.node;

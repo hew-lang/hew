@@ -1518,6 +1518,30 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         self.construct_active_fault(constructor, &[state.into(), code.into()], code)
     }
 
+    /// Add `cleanup`, which may be null, behind the fault that unwinds.
+    pub(super) fn append_active_fault(&self, cleanup: BasicValueEnum<'ctx>) -> CodegenResult<()> {
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let primary = self
+            .builder
+            .build_load(ptr, self.active_fault, "original.fault")
+            .llvm_ctx("retain the original fault")?;
+        let combine = get_or_declare_external(
+            self.llvm,
+            "hew_fault_combine",
+            ptr.fn_type(&[ptr.into(), ptr.into()], false),
+        )?;
+        let combined = super::suspend::call_value(
+            &self.builder,
+            combine,
+            &[primary.into(), cleanup.into()],
+            "combined.fault",
+        )?;
+        self.builder
+            .build_store(self.active_fault, combined)
+            .llvm_ctx("append cleanup diagnostics")?;
+        Ok(())
+    }
+
     pub(super) fn initialize_active_fault_value(&self, code: IntValue<'ctx>) -> CodegenResult<()> {
         let constructor = external_fault_new(self.ctx, self.llvm)?;
         let Some(site) = self.fault_site.get() else {

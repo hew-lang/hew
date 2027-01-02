@@ -1,0 +1,63 @@
+// `terminate` cuts the start hook of a replacement, and its `defer` panics. That
+// is the only crash, and nothing recovers it.
+
+actor Gate {
+    var starts: i64 = 0;
+    var open: bool = false;
+
+    receive fn start() -> i64 {
+        starts += 1;
+        starts
+    }
+
+    receive fn enter() {
+        open = true;
+    }
+
+    receive fn entered() -> bool {
+        open
+    }
+}
+
+fn wait_to_be_cut(gate: Gate) {
+    defer {
+        panic("cleanup fails");
+    }
+    gate.enter().expect("the gate answers");
+    sleep(1h);
+}
+
+fn until_entered(gate: Gate) {
+    while !gate.entered().expect("the gate answers") {
+        sleep(1ms);
+    }
+}
+
+actor Worker {
+    let gate: Gate;
+
+    init(g: Gate) {
+        gate = g;
+    }
+
+    #[on(start)]
+    fn started() {
+        if gate.start().expect("the gate answers") > 1 {
+            wait_to_be_cut(gate);
+        }
+    }
+}
+
+supervisor Tree(gate: Gate) {
+    child worker: Worker { g: gate };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let tree = spawn Tree { gate: gate };
+    terminate(tree.worker);
+    until_entered(gate);
+    terminate(tree);
+    stopped(tree);
+    println("main is done");
+}

@@ -599,24 +599,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             "actor.close.fault",
         )?;
         if mandatory_cleanup {
-            let primary = self
-                .builder
-                .build_load(ptr, self.active_fault, "spawn.original.fault")
-                .llvm_ctx("retain the construction fault")?;
-            let combine = get_or_declare_external(
-                self.llvm,
-                "hew_fault_combine",
-                ptr.fn_type(&[ptr.into(), ptr.into()], false),
-            )?;
-            let combined = call_value(
-                &self.builder,
-                combine,
-                &[primary.into(), fault.into()],
-                "spawn.combined.fault",
-            )?;
-            self.builder
-                .build_store(self.active_fault, combined)
-                .llvm_ctx("append construction cleanup diagnostics")?;
+            self.append_active_fault(fault)?;
             self.builder
                 .build_unconditional_branch(complete)
                 .llvm_ctx("finish construction cleanup")?;

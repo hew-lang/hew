@@ -1376,8 +1376,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(done)
             .llvm_ctx("return start result")?;
         self.builder.position_at_end(cancelled);
+        let take_fault = get_or_declare_external(
+            self.llvm,
+            "hew_supervisor_member_cleanup_fault",
+            ptr.fn_type(&[ptr.into()], false),
+        )?;
+        let cleanup = call_value(&self.builder, take_fault, &[op.into()], "start.cleanup")?;
         self.free_handle("hew_supervisor_member_free", op)?;
         self.initialize_cancellation_fault()?;
+        self.append_active_fault(cleanup)?;
         let status = self
             .builder
             .build_load(int, self.active_status, "cancel.status")

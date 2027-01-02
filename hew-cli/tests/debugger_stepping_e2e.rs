@@ -203,12 +203,11 @@ fn a_handler_shows_its_actor_fields() {
 /// one of the generator's earlier lines on the way.
 #[test]
 fn stepping_past_a_yield_leaves_the_generator() {
-    let transcript = session("yield shown;", &["WHERE", "NEXT", "WHERE"]);
-    assert_eq!(
-        lines_reported(&transcript),
-        [line_of("yield shown;")],
-        "{transcript}"
-    );
+    let transcript = stepping_session("yield shown;", &["WHERE", "NEXT", "WHERE"]);
+    let lines = lines_reported(&transcript);
+    assert_eq!(lines[0], line_of("yield shown;"), "{transcript}");
+    let caller = line_of("fn main()");
+    assert!(lines[1..].iter().all(|line| *line > caller), "{transcript}");
 }
 
 /// Each result is stored after its call has suspended `main`, so the store

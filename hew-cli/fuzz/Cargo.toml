@@ -40,5 +40,11 @@ path = "fuzz_targets/fuzz_encoding_codegen.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_host_admission"
+path = "fuzz_targets/fuzz_host_admission.rs"
+test = false
+doc = false
+
 [patch.crates-io]
 pulldown-cmark = { path = "../../vendor/pulldown-cmark" }

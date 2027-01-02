@@ -559,6 +559,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_hashmap_cursor_next_layout", Some(Abi::Scalar("plppppb", "")), Some(Abi::Scalar("plppppb", ""))),
     ("hew_hashmap_entries_layout", Some(Abi::Scalar("pplp", "")), Some(Abi::Scalar("pplp", ""))),
     ("hew_hashmap_entries_layout_checked", Some(Abi::Scalar("pplppp", "")), Some(Abi::Scalar("pplppp", ""))),
+    ("hew_hashmap_find", Some(Abi::Scalar("ppip", "r")), Some(Abi::Scalar("ppip", "r"))),
     ("hew_hashmap_free_layout", Some(Abi::Scalar("pv", "u")), Some(Abi::Scalar("pv", "u"))),
     ("hew_hashmap_free_layout_walk", Some(Abi::Scalar("pv", "u")), Some(Abi::Scalar("pv", "u"))),
     ("hew_hashmap_get_layout", Some(Abi::Scalar("ppppi", "")), Some(Abi::Scalar("ppppi", ""))),

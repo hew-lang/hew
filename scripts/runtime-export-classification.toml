@@ -1173,6 +1173,7 @@ non-declarable = [
   "hew_hashmap_clone_layout_checked",
   "hew_hashmap_cursor_next_layout",
   "hew_hashmap_entries_layout_checked",
+  "hew_hashmap_find",
   "hew_hashmap_keys_layout_checked",
   "hew_hashmap_new_with_layout_checked",
   "hew_hashmap_probe_begin",

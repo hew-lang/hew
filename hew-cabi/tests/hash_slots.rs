@@ -95,3 +95,25 @@ fn slots_are_fixed() {
         .map(|hash| [16, 4096].map(|cap| home_slot(HASH_STATE, hash, cap)));
     assert_eq!(slots, [[0, 2793], [12, 2654], [0, 2645], [2, 3671]]);
 }
+
+/// Programs see a map's order, so the hash of a key may not change with how
+/// its bytes are read.
+#[test]
+fn a_hash_mixes_the_length_and_then_each_padded_word() {
+    let bytes: Vec<u8> = (0..64)
+        .map(|at: u8| at.wrapping_mul(37).wrapping_add(129))
+        .collect();
+    for start in 0..8 {
+        for len in 0..40 {
+            let key = &bytes[start..start + len];
+            let expected = key
+                .chunks(8)
+                .fold(mix(HASH_STATE, len as u64), |state, chunk| {
+                    let mut word = [0; 8];
+                    word[..chunk.len()].copy_from_slice(chunk);
+                    mix(state, u64::from_le_bytes(word))
+                });
+            assert_eq!(hash_bytes(HASH_STATE, key), expected, "{key:?}");
+        }
+    }
+}

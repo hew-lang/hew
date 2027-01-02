@@ -4,8 +4,8 @@
 
 use super::{
     abort_layout_clone, alloc_layout_entries, clone_layout_blob, copy_slot_bytes,
-    dealloc_layout_entries, key_eq, key_hash, slot_key, slot_state, slot_val, try_clone_blob,
-    HewLayoutHashMap, EMPTY, OCCUPIED, TOMBSTONE,
+    dealloc_layout_entries, hash_tag, key_eq, key_hash, occupy, slot_key, slot_state, slot_tag,
+    slot_val, try_clone_blob, HewLayoutHashMap, EMPTY, OCCUPIED, TOMBSTONE,
 };
 use crate::owned_value_budget::copying::{abandon_value, copying};
 use crate::owned_value_budget::{self, BackingChange, DetachPermit, ManagedStorage, ValueOwner};
@@ -53,7 +53,7 @@ trait ProbeOps {
     fn next_slot(&mut self);
     unsafe fn crowds(&self, slot: usize) -> bool;
     fn rehash_in_secret(&mut self);
-    unsafe fn accept_rehash_slot(&mut self, old_slot: usize, index: usize);
+    unsafe fn accept_rehash_slot(&mut self, old_slot: usize, index: usize, tag: u8);
     unsafe fn accept_hash(&mut self, hash: u64);
     fn require_ready(&self);
     unsafe fn value(&self) -> *mut u8;
@@ -200,7 +200,7 @@ impl ProbeOps for HewLayoutMapProbe {
 
     #[cold]
     #[inline(never)]
-    unsafe fn accept_rehash_slot(&mut self, old_slot: usize, index: usize) {
+    unsafe fn accept_rehash_slot(&mut self, old_slot: usize, index: usize, tag: u8) {
         // SAFETY: rehashing only copies borrowed slot bits into fresh,
         // larger storage. The old map still owns every copied value.
         unsafe {
@@ -225,7 +225,7 @@ impl ProbeOps for HewLayoutMapProbe {
                     map.val_layout.size,
                 );
             }
-            *slot_state(self.entries, destination, map.stride) = OCCUPIED;
+            occupy(self.entries, destination, map.stride, map.key_offset, tag);
         }
         self.phase = PHASE_REHASH;
     }
@@ -237,8 +237,9 @@ impl ProbeOps for HewLayoutMapProbe {
         if self.has_old_slot != 0 {
             let old_slot = self.old_slot;
             // SAFETY: caller upholds the borrowed rehash contract.
-            unsafe { self.accept_rehash_slot(old_slot, index) };
+            unsafe { self.accept_rehash_slot(old_slot, index, hash_tag(hash)) };
         } else {
+            self.tag = hash_tag(hash);
             self.index = index;
             self.start = index;
             self.phase = PHASE_SCAN;
@@ -370,6 +371,7 @@ unsafe fn probe_init(
             found: 0,
             has_tombstone: 0,
             has_old_slot: 0,
+            tag: 0,
         });
     }
 }
@@ -391,6 +393,10 @@ const fn direct_key_size(kind: HewMapDirectKeyKind) -> usize {
 trait DirectKey {
     /// Pre-fetched query operand valid across the probe loop.
     type Prepared: Copy;
+
+    /// Whether comparing two keys reads memory outside the slot, so that a
+    /// search looks at the slot's hash tag first.
+    const TAGGED: bool = false;
 
     /// Extract the query operand once before scanning.
     ///
@@ -527,6 +533,7 @@ impl DirectKey for Scalar8Key {
 struct StringKey;
 impl DirectKey for StringKey {
     type Prepared = (*const hew_cabi::string::HewString, *const u8, usize);
+    const TAGGED: bool = true;
     #[inline]
     unsafe fn prepare(key: *const c_void) -> Self::Prepared {
         // SAFETY: caller guarantees `key` holds a live managed string handle.
@@ -567,6 +574,7 @@ impl DirectKey for StringKey {
 struct BytesKey;
 impl DirectKey for BytesKey {
     type Prepared = crate::bytes::BytesTriple;
+    const TAGGED: bool = true;
     #[inline]
     unsafe fn prepare(key: *const c_void) -> Self::Prepared {
         // SAFETY: caller guarantees `key` holds a live `BytesTriple`.
@@ -714,33 +722,30 @@ unsafe fn probe_ready_slow<K: DirectKey>(
     }
 }
 
+/// Write a ready probe field by field, without staging a 128-byte temporary.
+///
+/// # Safety
+/// `probe` is writable and `map` is live.
 #[inline]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "initializes HewLayoutMapProbe directly in place without staging a 128-byte temporary"
-)]
 unsafe fn write_ready_probe(
     probe: *mut HewLayoutMapProbe,
     map: *mut HewLayoutHashMap,
     key: *const c_void,
-    entries: *mut u8,
-    cap: usize,
-    stride: usize,
-    alignment: usize,
-    hash_state: u64,
     index: usize,
+    tag: u8,
     inserting: bool,
     found: bool,
 ) {
-    // SAFETY: caller guarantees `probe` is non-null and writable.
+    // SAFETY: the caller guarantees a writable `probe` and a live `map`.
     unsafe {
-        (*probe).hash_state = hash_state;
+        let m = &*map;
+        (*probe).hash_state = m.hash_state;
         (*probe).map = map.cast();
         (*probe).key = key;
-        (*probe).entries = entries;
-        (*probe).cap = cap;
-        (*probe).stride = stride;
-        (*probe).alignment = alignment;
+        (*probe).entries = m.entries;
+        (*probe).cap = m.cap;
+        (*probe).stride = m.stride;
+        (*probe).alignment = m.key_layout.value.align.max(m.val_layout.align);
         (*probe).rehash_next = 0;
         (*probe).start = index;
         (*probe).index = index;
@@ -752,6 +757,102 @@ unsafe fn write_ready_probe(
         (*probe).found = u8::from(found);
         (*probe).has_tombstone = 0;
         (*probe).has_old_slot = 0;
+        (*probe).tag = tag;
+    }
+}
+
+/// Whether an occupied slot holds the prepared key, whose hash tag is `tag`.
+///
+/// # Safety
+/// `index` names an occupied slot of `map`, whose keys match `K`.
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "keeps key equality inside the hot loops of find_direct and probe_ready_direct"
+)]
+unsafe fn slot_holds<K: DirectKey>(
+    map: &HewLayoutHashMap,
+    index: usize,
+    tag: u8,
+    prepared: K::Prepared,
+) -> bool {
+    // SAFETY: the caller guarantees an occupied slot, and a `string` or
+    // `bytes` key's alignment leaves room for its tag.
+    unsafe {
+        (!K::TAGGED || *slot_tag(map.entries, index, map.stride) == tag)
+            && K::eq_prepared(
+                slot_key(map.entries, index, map.stride, map.key_offset).cast(),
+                prepared,
+            )
+    }
+}
+
+/// The slot that holds `key`, if the map has it.
+///
+/// # Safety
+/// `map` and `key` are live values matching `K`.
+#[inline]
+unsafe fn find_direct<K: DirectKey>(map: &HewLayoutHashMap, key: *const c_void) -> Option<usize> {
+    if map.len == 0 {
+        return None;
+    }
+    // SAFETY: the caller guarantees a live map and key matching `K`.
+    unsafe {
+        let prepared = K::prepare(key);
+        let hash = K::hash_prepared(map.hash_state, prepared);
+        let start = home_slot(map.hash_state, hash, map.cap);
+        let mut index = start;
+        loop {
+            match *slot_state(map.entries, index, map.stride) {
+                EMPTY => return None,
+                OCCUPIED if slot_holds::<K>(map, index, hash_tag(hash), prepared) => {
+                    return Some(index);
+                }
+                _ => {}
+            }
+            index = next_slot(index, map.cap);
+            if index == start {
+                return None;
+            }
+        }
+    }
+}
+
+/// Borrow the value stored for a built-in synchronous key, or null when the
+/// map lacks the key. A set answers with an address that only says the key is
+/// there.
+///
+/// # Safety
+/// `map` is null or live, and `key` is a live value matching the map's key
+/// descriptor and `kind`. The result is borrowed until the map changes.
+#[no_mangle]
+pub unsafe extern "C" fn hew_hashmap_find(
+    map: *const HewLayoutHashMap,
+    key: *const c_void,
+    kind: i32,
+) -> *const c_void {
+    // SAFETY: the caller guarantees a null or live map and a matching key.
+    unsafe {
+        let Some(map) = map.as_ref() else {
+            return ptr::null();
+        };
+        let Some(kind) = HewMapDirectKeyKind::from_i32(kind) else {
+            std::process::abort();
+        };
+        let found = match kind {
+            HewMapDirectKeyKind::Bool => find_direct::<BoolKey>(map, key),
+            HewMapDirectKeyKind::Scalar1 => find_direct::<Scalar1Key>(map, key),
+            HewMapDirectKeyKind::Scalar2 => find_direct::<Scalar2Key>(map, key),
+            HewMapDirectKeyKind::Scalar4 => find_direct::<Scalar4Key>(map, key),
+            HewMapDirectKeyKind::Scalar8 => find_direct::<Scalar8Key>(map, key),
+            HewMapDirectKeyKind::String => find_direct::<StringKey>(map, key),
+            HewMapDirectKeyKind::Bytes => find_direct::<BytesKey>(map, key),
+        };
+        found.map_or(ptr::null(), |index| {
+            slot_val(map.entries, index, map.stride, map.val_offset)
+                .cast_const()
+                .cast()
+        })
     }
 }
 
@@ -768,92 +869,65 @@ unsafe fn probe_ready_direct<K: DirectKey>(
     // SAFETY: caller guarantees live `map` and `key` matching `K`, and writable `probe`.
     unsafe {
         let m = &*map;
-        let entries = m.entries;
-        let cap = m.cap;
-        let len = m.len;
-        let stride = m.stride;
-        let key_offset = m.key_offset;
-        let alignment = m.key_layout.value.align.max(m.val_layout.align);
-        let hash_state = m.hash_state;
-
-        if !inserting && len == 0 {
+        if !inserting {
+            let found = find_direct::<K>(m, key);
             write_ready_probe(
-                probe, map, key, entries, cap, stride, alignment, hash_state, 0, false, false,
+                probe,
+                map,
+                key,
+                found.unwrap_or(0),
+                0,
+                false,
+                found.is_some(),
             );
             return;
         }
 
-        if inserting {
-            match insertion_plan(cap, len, m.tombstones) {
-                Some(InsertionPlan::Keep) => {}
-                Some(InsertionPlan::Rehash(_)) | None => {
-                    probe_ready_slow::<K>(probe, map, key, false);
-                    return;
-                }
+        let cap = m.cap;
+        match insertion_plan(cap, m.len, m.tombstones) {
+            Some(InsertionPlan::Keep) => {}
+            Some(InsertionPlan::Rehash(_)) | None => {
+                probe_ready_slow::<K>(probe, map, key, false);
+                return;
             }
         }
 
         let prepared = K::prepare(key);
-        let hash = K::hash_prepared(hash_state, prepared);
-        let start = home_slot(hash_state, hash, cap);
+        let hash = K::hash_prepared(m.hash_state, prepared);
+        let tag = hash_tag(hash);
+        let start = home_slot(m.hash_state, hash, cap);
         let mut index = start;
-        let mut has_tombstone = false;
-        let mut tombstone = 0usize;
+        let mut tombstone = None;
         loop {
-            match *slot_state(entries, index, stride) {
+            match *slot_state(m.entries, index, m.stride) {
                 EMPTY => {
-                    if inserting
-                        && !has_tombstone
+                    if tombstone.is_none()
                         && cap > CROWDED
-                        && hash_state == HASH_STATE
-                        && crowds_scan_entries(entries, cap, stride, index)
+                        && m.hash_state == HASH_STATE
+                        && crowds_scan_entries(m.entries, cap, m.stride, index)
                     {
                         probe_ready_slow::<K>(probe, map, key, true);
                         return;
                     }
-                    let final_index = if has_tombstone { tombstone } else { index };
-                    write_ready_probe(
-                        probe,
-                        map,
-                        key,
-                        entries,
-                        cap,
-                        stride,
-                        alignment,
-                        hash_state,
-                        final_index,
-                        inserting,
-                        false,
-                    );
+                    let index = tombstone.unwrap_or(index);
+                    write_ready_probe(probe, map, key, index, tag, true, false);
                     return;
                 }
                 OCCUPIED => {
-                    if K::eq_prepared(
-                        slot_key(entries, index, stride, key_offset).cast(),
-                        prepared,
-                    ) {
-                        write_ready_probe(
-                            probe, map, key, entries, cap, stride, alignment, hash_state, index,
-                            inserting, true,
-                        );
+                    if slot_holds::<K>(m, index, tag, prepared) {
+                        write_ready_probe(probe, map, key, index, tag, true, true);
                         return;
                     }
                 }
                 TOMBSTONE => {
-                    if !has_tombstone {
-                        has_tombstone = true;
-                        tombstone = index;
-                    }
+                    tombstone.get_or_insert(index);
                 }
                 _ => unreachable!("map probe encountered an invalid slot state"),
             }
             index = next_slot(index, cap);
             if index == start {
-                assert!(has_tombstone, "a full probe must contain a tombstone");
-                write_ready_probe(
-                    probe, map, key, entries, cap, stride, alignment, hash_state, tombstone,
-                    inserting, false,
-                );
+                let index = tombstone.expect("a full probe must contain a tombstone");
+                write_ready_probe(probe, map, key, index, tag, true, false);
                 return;
             }
         }
@@ -1916,7 +1990,7 @@ unsafe fn insert_prepared(
             if *state == TOMBSTONE {
                 map.tombstones -= 1;
             }
-            *state = OCCUPIED;
+            occupy(map.entries, probe.index, stride, key_offset, probe.tag);
             map.len += 1;
             if value_layout.size > 0 {
                 copy_slot_bytes(val, destination_value, value_layout.size);
@@ -1986,7 +2060,7 @@ unsafe fn insert_in_place_unbudgeted(
             if *state == TOMBSTONE {
                 map.tombstones -= 1;
             }
-            *state = OCCUPIED;
+            occupy(entries, idx, stride, key_offset, p.tag);
             map.len += 1;
             p.disarm();
             return true;

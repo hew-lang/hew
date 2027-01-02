@@ -1590,19 +1590,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 self.store(result, len)?;
             }
             PhysicalMapOp::ContainsKey => {
-                let (contains, _) = self.emit_collection_probe(
-                    CollectionProbe {
-                        key: &self.module.map_glue[glue.0 as usize].key.ty,
-                        begin: "hew_hashmap_probe_begin",
-                        receiver: map,
-                        input: self.slots[source(1)?.0 as usize],
-                        inserting: false,
-                        commit: "hew_hashmap_probe_contains",
-                        commit_args: &[],
-                        releases: false,
-                        budget_checked: false,
-                        copies: false,
-                    },
+                let contains = self.emit_contains(
+                    &self.module.map_glue[glue.0 as usize].key.ty,
+                    "hew_hashmap_probe_begin",
+                    map,
+                    self.slots[source(1)?.0 as usize],
                     failure,
                 )?;
                 self.store(result, contains.into())?;
@@ -1745,6 +1737,27 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         } else {
             None
         };
+        let removing = matches!(operation, PhysicalMapOp::Remove { .. });
+        let opening = matches!(
+            operation,
+            PhysicalMapOp::OpenSlot { .. } | PhysicalMapOp::TryOpenSlot { .. }
+        );
+        // A borrowed read and a read of a plain value take the value's bits
+        // from the entry. Nothing is copied or charged, so nothing can fail.
+        let reads_bits = match operation {
+            PhysicalMapOp::GetBorrow { .. } | PhysicalMapOp::IndexBorrow => true,
+            PhysicalMapOp::Get { .. } | PhysicalMapOp::Index => {
+                glue.value.clone == Some(CloneAction::Bitwise) && glue.value.destroy.is_none()
+            }
+            _ => false,
+        };
+        let map = self.load(receiver, "map.lookup.receiver")?;
+        let input = self.slots[key.0 as usize];
+        let entry = if reads_bits {
+            values.find_entry(&glue.key.ty, map, input)?
+        } else {
+            None
+        };
         // A borrowed read aliases the value the map still owns; the owning
         // read hands back a fresh owner and the removal moves one out.
         let symbol = match operation {
@@ -1757,11 +1770,6 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             }
             _ => "hew_hashmap_probe_get_clone_checked",
         };
-        let removing = matches!(operation, PhysicalMapOp::Remove { .. });
-        let opening = matches!(
-            operation,
-            PhysicalMapOp::OpenSlot { .. } | PhysicalMapOp::TryOpenSlot { .. }
-        );
         let mut outputs = Vec::new();
         if removing || opening {
             outputs.push(self.slots[receiver.0 as usize].into());
@@ -1777,32 +1785,41 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         } else {
             outputs.push(output.into());
         }
-        let (found, cursor) = self.emit_collection_probe(
-            CollectionProbe {
-                key: &glue.key.ty,
-                begin: "hew_hashmap_probe_begin",
-                receiver: self.load(receiver, "map.lookup.receiver")?,
-                input: self.slots[key.0 as usize],
-                inserting: false,
-                commit: symbol,
-                commit_args: &outputs,
-                releases: removing,
-                budget_checked: opening
-                    || removing
-                    || matches!(operation, PhysicalMapOp::Get { .. } | PhysicalMapOp::Index),
-                copies: self.recipes_call_clone(&[&glue.key, &glue.value]),
-            },
-            failure,
-        )?;
-        let found = self
-            .builder
-            .build_int_compare(
-                IntPredicate::NE,
-                found,
-                self.ctx.i8_type().const_zero(),
-                "map.lookup.found",
-            )
-            .llvm_ctx("normalize map lookup presence")?;
+        let (found, cursor) = if let Some(entry) = entry {
+            let found = self
+                .builder
+                .build_is_not_null(entry, "map.lookup.found")
+                .llvm_ctx("test map lookup presence")?;
+            (found, None)
+        } else {
+            let (found, cursor) = self.emit_collection_probe(
+                CollectionProbe {
+                    key: &glue.key.ty,
+                    begin: "hew_hashmap_probe_begin",
+                    receiver: map,
+                    input,
+                    inserting: false,
+                    commit: symbol,
+                    commit_args: &outputs,
+                    releases: removing,
+                    budget_checked: opening
+                        || removing
+                        || matches!(operation, PhysicalMapOp::Get { .. } | PhysicalMapOp::Index),
+                    copies: self.recipes_call_clone(&[&glue.key, &glue.value]),
+                },
+                failure,
+            )?;
+            let found = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    found,
+                    self.ctx.i8_type().const_zero(),
+                    "map.lookup.found",
+                )
+                .llvm_ctx("normalize map lookup presence")?;
+            (found, cursor)
+        };
         let present = self
             .ctx
             .append_basic_block(self.value, "map.lookup.present");
@@ -1827,6 +1844,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             })?)?;
         }
         self.builder.position_at_end(present);
+        if let Some(entry) = entry {
+            self.copy_slot(output, entry, self.layout(payload)?)?;
+        }
         if let (Some(option), Some(slot)) = (option, option_slot) {
             let value = self
                 .builder
@@ -1918,16 +1938,23 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let len = self.runtime_call_value(function, &[set.into()], "set.length")?;
                 self.store(result, len)?;
             }
-            PhysicalSetOp::Contains
-            | PhysicalSetOp::Insert { .. }
-            | PhysicalSetOp::Remove { .. } => {
+            PhysicalSetOp::Contains => {
+                let contains = self.emit_contains(
+                    &self.module.set_glue[glue.0 as usize].element.ty,
+                    "hew_hashset_probe_begin",
+                    set,
+                    self.slots[source(1)?.0 as usize],
+                    failure,
+                )?;
+                self.store(result, contains.into())?;
+            }
+            PhysicalSetOp::Insert { .. } | PhysicalSetOp::Remove { .. } => {
                 // An adopted element transfers into the set; a borrowed one is
                 // cloned. The take entry consumes the caller's element on the
                 // duplicate path too, so nothing is left for the caller to
                 // release either way.
                 let moved = matches!(transfers.get(1), Some(ArgumentTransfer::Move(_)));
                 let symbol = match operation {
-                    PhysicalSetOp::Contains => "hew_hashmap_probe_contains",
                     PhysicalSetOp::Insert { .. } if moved => {
                         "hew_hashset_probe_insert_take_checked"
                     }
@@ -1944,25 +1971,17 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         input: self.slots[source(1)?.0 as usize],
                         inserting: matches!(operation, PhysicalSetOp::Insert { .. }),
                         commit: symbol,
-                        commit_args: if operation == PhysicalSetOp::Contains {
-                            &[]
-                        } else {
-                            &slot
-                        },
-                        releases: operation != PhysicalSetOp::Contains,
-                        budget_checked: operation != PhysicalSetOp::Contains,
-                        copies: copies && operation != PhysicalSetOp::Contains,
+                        commit_args: &slot,
+                        releases: true,
+                        budget_checked: true,
+                        copies,
                     },
                     failure,
                 )?;
                 if matches!(operation, PhysicalSetOp::Insert { .. }) && moved {
                     self.clear_owned(source(1)?)?;
                 }
-                if operation == PhysicalSetOp::Contains {
-                    self.store(result, present.into())?;
-                } else {
-                    self.store_receiver_pair(result, receiver, present.into())?;
-                }
+                self.store_receiver_pair(result, receiver, present.into())?;
                 if let Some(cursor) = cursor {
                     release::drain(
                         &self.value_emitter(),

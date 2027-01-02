@@ -593,6 +593,7 @@ pub mod map_probe {
         ("found", FieldKind::U8),
         ("has_tombstone", FieldKind::U8),
         ("has_old_slot", FieldKind::U8),
+        ("tag", FieldKind::U8),
     ]);
 
     /// Index of `hash_state`.
@@ -631,6 +632,8 @@ pub mod map_probe {
     pub const HAS_TOMBSTONE: u32 = 16;
     /// Index of `has_old_slot`.
     pub const HAS_OLD_SLOT: u32 = 17;
+    /// Index of `tag`.
+    pub const TAG: u32 = 18;
 }
 
 /// Runtime `HewNativeChildSpec` record.

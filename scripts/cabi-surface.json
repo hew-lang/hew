@@ -9387,6 +9387,21 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_hashmap_find( *const HewLayoutHashMap, *const c_void, i32, ) -> *const c_void",
+        "wasm32-wasip1": "fn hew_hashmap_find( *const HewLayoutHashMap, *const c_void, i32, ) -> *const c_void"
+      },
+      "symbol": "hew_hashmap_find"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",

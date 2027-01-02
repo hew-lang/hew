@@ -372,6 +372,7 @@ source.hew → Lexer → Parser → Macro expansion → Type Checker → HIR →
 
 Full documentation at **[hew.sh/docs](https://hew.sh/docs)**
 
+- Roadmap: [`docs/roadmap.md`](docs/roadmap.md)
 - Observability guide: [`docs/observe.md`](docs/observe.md)
 - Local troubleshooting guide: [`docs/troubleshooting.md`](docs/troubleshooting.md)
 - Questions and documentation feedback: **[GitHub Discussions](https://github.com/orgs/hew-lang/discussions)**

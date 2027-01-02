@@ -383,7 +383,10 @@ impl StreamAsyncIo {
 pub(crate) struct StreamIoFields {
     pub(crate) transport: bool,
     pub(super) yields: ReadYield,
-    pub(super) write_prefix: usize,
+    /// Signed offset applied to the async operation's committed byte count on
+    /// timeout: negative when draining a prior `try_send` prefix, positive when
+    /// continuing after a partial direct write of this item.
+    pub(super) committed_offset: isize,
     pub(super) content: Option<crate::async_io::content::ContentView>,
     pub(super) read_content: Option<Arc<crate::async_io::content::Content>>,
 }
@@ -395,14 +398,14 @@ impl StreamIoFields {
     pub(crate) const EMPTY: Self = Self {
         transport: false,
         yields: ReadYield::Content,
-        write_prefix: 0,
+        committed_offset: 0,
         content: None,
         read_content: None,
     };
 
     #[inline]
-    pub(crate) fn write_prefix(&self) -> usize {
-        self.write_prefix
+    pub(crate) fn committed_offset(&self) -> isize {
+        self.committed_offset
     }
 
     #[inline]
@@ -565,6 +568,18 @@ pub(crate) unsafe fn try_nonblocking_stream_write(
     unsafe { imp::host_io::try_nonblocking_stream_write(sink, data, layout, parent) }
 }
 
+/// Try to send a `<= 64 KiB` TCP `bytes` write directly on the caller's turn.
+#[inline]
+pub(crate) unsafe fn try_direct_tcp_write(
+    sink: *mut crate::stream::HewSink,
+    data: *mut c_void,
+    layout: HewValueLayout,
+    parent: *const crate::coro_state::HewCoroState,
+) -> bool {
+    // SAFETY: forwarded from caller contract.
+    unsafe { imp::host_io::try_direct_tcp_write(sink, data, layout, parent) }
+}
+
 /// Attempt to start a reactor-backed write on an open legacy content sink.
 ///
 /// Returns `None` when the sink is closed, pipe-backed, or running on `wasm32`.
@@ -579,9 +594,10 @@ pub(crate) unsafe fn try_start_sink_reactor_write(
     data: *mut c_void,
     layout: HewValueLayout,
     parent: *const crate::coro_state::HewCoroState,
+    direct: hew_cabi::sink::DirectWriteAttempt,
 ) -> Option<Result<(StreamAsyncIo, StreamIoFields), i32>> {
     // SAFETY: forwarded from caller contract.
-    unsafe { imp::host_io::try_start_sink_reactor_write(sink, waker, data, layout, parent) }
+    unsafe { imp::host_io::try_start_sink_reactor_write(sink, waker, data, layout, parent, direct) }
 }
 
 /// Fail-closed abort when a stream operation unexpectedly lacks a pipe backing.

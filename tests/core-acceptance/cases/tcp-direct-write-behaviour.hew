@@ -1,0 +1,403 @@
+import std.encoding.utf8;
+import std.net;
+import std.stream;
+
+actor DirectWriter {
+    let tx: stream.Sink<bytes>;
+
+    receive fn send_chunk(chunk: bytes) {
+        tx.send(chunk).expect("direct actor send");
+    }
+
+    receive fn flood(n: i64, chunk: bytes) -> i64 {
+        var i = 0;
+        while i < n {
+            tx.send(chunk).expect("flood send");
+            i += 1;
+        }
+        i
+    }
+}
+
+actor DeadlineFlooder {
+    let tx: stream.Sink<bytes>;
+    var ok: i64 = 0;
+    var saw_timeout: bool = false;
+
+    receive fn fill() {
+        let chunk = "a".repeat(65536).to_bytes();
+        var i = 0;
+        while i < 1000 {
+            match tx.send(chunk) {
+                .Ok(_) => { ok += chunk.len(); }
+                .Err(SendError.WriteTimedOut(n)) => {
+                    ok += n;
+                    saw_timeout = true;
+                    return;
+                }
+                .Err(other) => panic(f"unexpected send error: {other}"),
+            }
+            i += 1;
+        }
+    }
+
+    receive fn report() -> (i64, bool) {
+        (ok, saw_timeout)
+    }
+}
+
+#[max_heap(70000)]
+actor HeapLimitedWriter {
+    let tx: stream.Sink<bytes>;
+
+    receive fn fill_until_fault() -> i64 {
+        var ok = 0;
+        var i = 0;
+        while i < 200 {
+            let good = scope {
+                var b = bytes.new();
+                var k = 0;
+                while k < 65536 {
+                    b.push(65);
+                    k += 1;
+                }
+                tx.send(b).expect("heap-limited send");
+                true
+            } handle failure {
+                match failure {
+                    .Deadline { .. } => false,
+                    .Fault { .. } => false,
+                }
+            };
+            if !good {
+                return ok;
+            }
+            ok += 1;
+            i += 1;
+        }
+        ok
+    }
+
+    receive fn send_end() {
+        tx.send("[END]".to_bytes()).expect("send end after heap recovery");
+    }
+}
+
+actor SiblingCounter {
+    var ticks: i64 = 0;
+
+    receive fn ping() -> i64 {
+        ticks += 1;
+        ticks
+    }
+}
+
+actor SharedHolder {
+    let tag: string;
+    let tx: stream.Sink<bytes>;
+
+    receive fn send_burst(count: i64, body_len: i64) -> i64 {
+        let payload = tag.repeat(body_len);
+        let frame = (f"{tag}:{payload}\n").to_bytes();
+        var i = 0;
+        while i < count {
+            tx.send(frame).expect("shared holder send");
+            i += 1;
+        }
+        count
+    }
+}
+
+// Send <= 64 KiB items to a slow reader so partial direct writes and async
+// remainder handoffs actually occur, verifying every byte and caller slice.
+fn test_direct_partial_handoff_under_64kib() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let addr = f"127.0.0.1:{listener.local_port()}";
+    let client = net.connect(addr).expect("connect");
+    let peer = listener.accept().expect("accept");
+    let (c_in, c_out) = client.split();
+    c_in.close();
+    let (p_in, p_out) = peer.split();
+    p_out.close();
+
+    let writer = spawn DirectWriter { tx: c_out };
+    let rounds = 80;
+    let chunk_size = 65536;
+    let expected_total = rounds * chunk_size;
+    scope {
+        let reader = fork {
+            sleep(40ms);
+            var total = 0;
+            var chunks_read = 0;
+            var ok = true;
+            for item in p_in {
+                let data = item.expect("read partial direct");
+                chunks_read += 1;
+                if chunks_read % 8 == 0 {
+                    sleep(5ms);
+                }
+                var k = 0;
+                while k < data.len() {
+                    let round = (total + k) / chunk_size;
+                    let expected = (((round * 37 + 11) % 251) + 1) as u8;
+                    if data[k] != expected {
+                        ok = false;
+                    }
+                    k += 1;
+                }
+                total += data.len();
+            }
+            assert(ok);
+            assert(total == expected_total);
+        };
+        var r = 0;
+        while r < rounds {
+            let bval = (((r * 37 + 11) % 251) + 1) as u8;
+            var chunk = bytes.new();
+            var k = 0;
+            while k < chunk_size {
+                chunk.push(bval);
+                k += 1;
+            }
+            let keep = chunk;
+            writer.send_chunk(chunk).expect("send 64 KiB chunk");
+            assert(keep.len() == chunk_size);
+            assert(keep[0] == bval && keep[chunk_size - 1] == bval);
+            r += 1;
+        }
+        stop(writer);
+        stopped(writer);
+        await reader;
+    };
+    listener.close();
+}
+
+// A deadline firing mid-flood must report exact committed bytes and never leak
+// an unwritten tail onto later reads.
+fn test_deadline_partial_committed_exact() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let addr = f"127.0.0.1:{listener.local_port()}";
+    let client = net.connect(addr).expect("connect");
+    let peer = listener.accept().expect("accept");
+    let (c_in, c_out) = client.split();
+    c_in.close();
+    let (p_in, p_out) = peer.split();
+    p_out.close();
+
+    let w = spawn DeadlineFlooder { tx: c_out };
+    scope within 120ms {
+        let _ = w.fill();
+    } handle failure {
+        match failure {
+            .Deadline { .. } => {}
+            .Fault { message } => panic(message),
+        }
+    };
+    let (ok, _saw) = w.report().expect("report");
+    stop(w);
+    stopped(w);
+    var received = 0;
+    for item in p_in {
+        received += item.expect("read deadline peer").len();
+    }
+    assert(received == ok);
+    listener.close();
+}
+
+// A heap-limited actor always takes the ordinary path so a recovered quota
+// fault never leaves a partial item or unwritten tail on the sink.
+fn test_heap_limited_actor_recovery() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let addr = f"127.0.0.1:{listener.local_port()}";
+    let client = net.connect(addr).expect("connect");
+    let peer = listener.accept().expect("accept");
+    let (c_in, c_out) = client.split();
+    c_in.close();
+    let (p_in, p_out) = peer.split();
+    p_out.close();
+
+    let a = spawn HeapLimitedWriter { tx: c_out };
+    let accepted = a.fill_until_fault().expect("fill_until_fault");
+    scope {
+        let reader = fork {
+            var total = 0;
+            var count_a = 0;
+            for item in p_in {
+                let b = item.expect("read heap peer");
+                total += b.len();
+                var k = 0;
+                while k < b.len() {
+                    if b[k] == 65 {
+                        count_a += 1;
+                    }
+                    k += 1;
+                }
+            }
+            assert(count_a == accepted * 65536);
+            assert(total - count_a == 5);
+        };
+        sleep(30ms);
+        a.send_end().expect("send_end");
+        stop(a);
+        stopped(a);
+        await reader;
+    };
+    listener.close();
+}
+
+fn test_multi_holder_order() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let addr = f"127.0.0.1:{listener.local_port()}";
+    let client = net.connect(addr).expect("connect");
+    let peer = listener.accept().expect("accept");
+    let (c_in, c_out) = client.split();
+    c_in.close();
+    let (p_in, p_out) = peer.split();
+    p_out.close();
+
+    let a = spawn SharedHolder { tag: "A", tx: c_out.clone() };
+    let b = spawn SharedHolder { tag: "B", tx: c_out };
+
+    let per_holder = 60;
+    let body_len = 4096;
+    scope {
+        let reader = fork {
+            var buf = "";
+            var count_a = 0;
+            var count_b = 0;
+            for item in p_in {
+                let chunk = item.expect("read multi");
+                buf = buf + utf8.decode_lossy(chunk);
+                while let .Some(nl) = buf.find("\n") {
+                    let line = buf[0..nl];
+                    buf = buf[nl + 1..buf.len()];
+                    assert(line.len() == body_len + 2);
+                    if line.starts_with("A:") {
+                        assert(line == f"A:{"A".repeat(body_len)}");
+                        count_a += 1;
+                    } else if line.starts_with("B:") {
+                        assert(line == f"B:{"B".repeat(body_len)}");
+                        count_b += 1;
+                    } else {
+                        panic("interleaved frame");
+                    }
+                }
+            }
+            assert(buf.is_empty());
+            assert(count_a == per_holder);
+            assert(count_b == per_holder);
+        };
+        let fa = fork a.send_burst(per_holder, body_len).expect("burst a");
+        let fb = fork b.send_burst(per_holder, body_len).expect("burst b");
+        assert(await fa == per_holder);
+        assert(await fb == per_holder);
+        stop(a);
+        stop(b);
+        await reader;
+    };
+    listener.close();
+}
+
+fn test_expired_deadline_and_closed_peer() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let addr = f"127.0.0.1:{listener.local_port()}";
+    let client = net.connect(addr).expect("connect");
+    let peer = listener.accept().expect("accept");
+    let (c_in, c_out) = client.split();
+    c_in.close();
+    let (p_in, p_out) = peer.split();
+    p_out.close();
+
+    // Expired deadline must not deliver bytes and must report WriteTimedOut(0) or Deadline.
+    let timed_out = scope within 5ms {
+        sleep(15ms);
+        match c_out.send("never-deliver".to_bytes()) {
+            .Ok(_) => false,
+            .Err(SendError.WriteTimedOut(n)) => n == 0,
+            .Err(other) => panic(f"expected WriteTimedOut(0), got {other}"),
+        }
+    } handle failure {
+        match failure {
+            .Deadline { .. } => true,
+            .Fault { message } => panic(message),
+        }
+    };
+    assert(timed_out);
+    c_out.close();
+    var saw = 0;
+    for item in p_in {
+        let chunk = item.expect("read expired");
+        saw += chunk.len();
+    }
+    assert(saw == 0);
+
+    // Closed peer must return exact SendError.Closed.
+    let client2 = net.connect(addr).expect("connect2");
+    let peer2 = listener.accept().expect("accept2");
+    peer2.close();
+    let (c2_in, c2_out) = client2.split();
+    c2_in.close();
+    let probe = "x".repeat(65536).to_bytes();
+    var closed = false;
+    var attempts = 0;
+    while attempts < 200 {
+        match c2_out.send(probe) {
+            .Ok(_) => {}
+            .Err(SendError.Closed) => {
+                closed = true;
+                break;
+            }
+            .Err(other) => panic(f"expected SendError.Closed, got {other}"),
+        }
+        sleep(2ms);
+        attempts += 1;
+    }
+    assert(closed);
+    c2_out.close();
+    listener.close();
+}
+
+fn test_single_worker_fairness() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let addr = f"127.0.0.1:{listener.local_port()}";
+    let client = net.connect(addr).expect("connect");
+    let peer = listener.accept().expect("accept");
+    let (c_in, c_out) = client.split();
+    c_in.close();
+    let (p_in, p_out) = peer.split();
+    p_out.close();
+
+    let writer = spawn DirectWriter { tx: c_out };
+    let sibling = spawn SiblingCounter;
+    let count = 12000;
+    let chunk = "fairness-line\n".to_bytes();
+
+    scope {
+        let drainer = fork {
+            var total = 0;
+            for item in p_in {
+                total += item.expect("drain fairness").len();
+            }
+            assert(total == count * chunk.len());
+        };
+        let flooding = fork writer.flood(count, chunk).expect("flood");
+        let p1 = sibling.ping().expect("ping 1");
+        let p2 = sibling.ping().expect("ping 2");
+        assert(p1 == 1 && p2 == 2);
+        assert(await flooding == count);
+        stop(writer);
+        stop(sibling);
+        await drainer;
+    };
+    listener.close();
+}
+
+fn main() {
+    test_direct_partial_handoff_under_64kib();
+    test_deadline_partial_committed_exact();
+    test_heap_limited_actor_recovery();
+    test_multi_holder_order();
+    test_expired_deadline_and_closed_peer();
+    test_single_worker_fairness();
+    println("direct tcp write behaviour ok");
+}

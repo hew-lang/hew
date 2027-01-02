@@ -1,0 +1,15 @@
+[[case]]
+id = "tcp-direct-write-behaviour"
+intent = "Direct TCP writes preserve partial-write handoff, multi-holder framing order, expired-deadline rejection, closed-peer errors, and single-worker fairness."
+source = "cases/tcp-direct-write-behaviour.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_WORKERS = "1"
+HEW_SPIN = "0"
+HEW_IO_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "direct tcp write behaviour ok\n"
+exit = 0

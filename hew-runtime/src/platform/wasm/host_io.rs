@@ -316,7 +316,7 @@ impl StreamAsyncIo {
         missing_stream_pipe_backing("write")
     }
 
-    pub(crate) unsafe fn timed_out_committed(&self, _write_prefix: usize) -> i64 {
+    pub(crate) unsafe fn timed_out_committed(&self, _committed_offset: isize) -> i64 {
         missing_stream_pipe_backing("write")
     }
 }
@@ -432,12 +432,23 @@ pub(crate) unsafe fn try_nonblocking_stream_write(
 }
 
 #[inline]
+pub(crate) unsafe fn try_direct_tcp_write(
+    _sink: *mut crate::stream::HewSink,
+    _data: *mut c_void,
+    _layout: HewValueLayout,
+    _parent: *const crate::coro_state::HewCoroState,
+) -> bool {
+    false
+}
+
+#[inline]
 pub(crate) unsafe fn try_start_sink_reactor_write(
     _sink: *mut crate::stream::HewSink,
     _waker: *const HewWaker,
     _data: *mut c_void,
     _layout: HewValueLayout,
     _parent: *const crate::coro_state::HewCoroState,
+    _direct: hew_cabi::sink::DirectWriteAttempt,
 ) -> Option<Result<(StreamAsyncIo, StreamIoFields), i32>> {
     None
 }

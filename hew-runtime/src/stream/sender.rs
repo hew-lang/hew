@@ -306,6 +306,7 @@ pub(super) struct SharedWrite {
     claimed: bool,
     ticket: Option<u64>,
     budget: super::native::WriteBudget,
+    direct: hew_cabi::sink::DirectWriteAttempt,
     input: Option<(*mut c_void, std::alloc::Layout, bool)>,
     value_owner: Option<crate::owned_value_budget::ValueOwner>,
     input_slot_bytes: u64,
@@ -414,6 +415,12 @@ impl SharedWrite {
                 bytes: input_slot_bytes,
             }]);
         }
+        let direct = if park && owner.encoder.is_none() && owner.channel.is_none() {
+            // SAFETY: `owner` retains its underlying sink across construction.
+            unsafe { (*owner.sink).take_direct_write() }
+        } else {
+            hew_cabi::sink::DirectWriteAttempt::default()
+        };
         Ok(Self {
             value_owner,
             input_slot_bytes,
@@ -423,6 +430,7 @@ impl SharedWrite {
             budget: super::native::WriteBudget::capture(
                 park && owner.channel.as_ref().is_none_or(|core| core.is_delivery()),
             ),
+            direct,
             owner,
             input: Some((slot, allocation, true)),
             fault: std::ptr::null_mut(),
@@ -446,7 +454,7 @@ impl SharedWrite {
             return 3;
         }
         if !self.claimed {
-            if self.budget.expired() {
+            if self.direct.error.is_none() && self.budget.expired() {
                 self.withdraw();
                 return 4;
             }
@@ -513,6 +521,7 @@ impl SharedWrite {
                     item_layout,
                     self.parent,
                     self.park,
+                    Some(std::mem::take(&mut self.direct)),
                 )
             };
             self.child = match child {
@@ -576,7 +585,7 @@ impl SharedWrite {
 
     pub(super) unsafe fn committed(&self) -> i64 {
         if self.child.is_null() {
-            return 0;
+            return i64::try_from(self.direct.prefix).unwrap_or(i64::MAX);
         }
         // SAFETY: the retained child reported the timeout whose byte count is requested.
         unsafe { super::native::hew_stream_write_committed_native(self.child) }
@@ -876,14 +885,17 @@ pub(super) unsafe fn shared(sink: *mut HewSink) -> Option<Arc<SharedSender>> {
     }
 }
 
-/// Complete an immediately ready typed pipe write on either a raw sink or an
-/// already-wrapped unencoded `SharedSender`. Leaves `data` untouched and
-/// returns `false` whenever backpressure, encoder invocation, closure,
-/// contention, or budget refusal requires the parked write path.
+/// Complete an immediately ready typed pipe or TCP write on either a raw sink
+/// or an already-wrapped unencoded `SharedSender`. Returns `false` whenever
+/// backpressure, encoder invocation, closure, contention, or budget refusal
+/// requires the parked write path. A pipe then leaves `data` untouched. A TCP
+/// socket may have taken the front of the bytes: `data` is what remains, and
+/// the sink keeps the count for the parked write.
 ///
 /// # Safety
 /// `sink` is borrowed live, `data` holds one owned element matching `layout`,
-/// and `parent` is the caller's live resumable invocation frame.
+/// and `parent` is null or the caller's live resumable invocation frame. After
+/// `false` the next operation on `sink` is the parked write of `data`.
 pub(super) unsafe fn try_write_typed_ready(
     sink: *mut HewSink,
     data: *mut c_void,
@@ -895,12 +907,12 @@ pub(super) unsafe fn try_write_typed_ready(
         if owner.encoder.is_some() {
             return false;
         }
-        let Some(core) = owner.channel.as_ref() else {
-            return false;
+        let pipe = match owner.channel.as_ref() {
+            Some(core) if !parent.is_null() && core.is_typed() => Some(core),
+            // Single-holder TCP sink: partial writes stay ordered before `start_native`.
+            None if owner.endpoints.load(Ordering::Acquire) == 1 => None,
+            Some(_) | None => return false,
         };
-        if !core.is_typed() {
-            return false;
-        }
         // SAFETY: `shared(sink)` already observed a non-null adapter, so
         // `with_shared` only inspects the endpoint lock and never installs.
         let claimed = unsafe {
@@ -925,13 +937,28 @@ pub(super) unsafe fn try_write_typed_ready(
             return false;
         }
         // SAFETY: the gate serializes this write; operands stay live through the call.
-        let accepted = unsafe { send_ready(core, data, layout, parent) };
+        let accepted = unsafe {
+            match pipe {
+                Some(core) => send_ready(core, data, layout, parent),
+                None => {
+                    crate::platform::host_io::try_direct_tcp_write(owner.sink, data, layout, parent)
+                }
+            }
+        };
         owner.release();
         return accepted;
     }
+    // SAFETY: the caller borrows a live sink endpoint or passes null.
+    let piped = unsafe { sink.as_ref() }.is_some_and(|sink| !sink.channel_core_ptr().is_null());
+    if piped && parent.is_null() {
+        return false;
+    }
     // SAFETY: the caller borrows a live unwrapped sink endpoint.
     let Some(core) = (unsafe { super::clone_sink_channel_core(sink) }) else {
-        return false;
+        // SAFETY: unwrapped single-holder sink; try a direct non-blocking TCP write.
+        return unsafe {
+            crate::platform::host_io::try_direct_tcp_write(sink, data, layout, parent)
+        };
     };
     if !core.is_typed() {
         return false;

@@ -498,6 +498,13 @@ impl Drop for PendingFinish {
     }
 }
 
+/// Outcome of a direct TCP write probe for the following async write start.
+#[derive(Debug, Default)]
+pub struct DirectWriteAttempt {
+    pub prefix: usize,
+    pub error: Option<std::io::Error>,
+}
+
 struct SinkState {
     inner: Option<Box<dyn SinkOps>>,
     finished: bool,
@@ -510,6 +517,7 @@ struct SinkState {
     channel_core: *const std::ffi::c_void,
     /// Borrowed transport handle owned by a TCP backing, cleared on close.
     native_connection: Option<i32>,
+    direct_write: DirectWriteAttempt,
     #[cfg(windows)]
     native_pipe_handle: Option<usize>,
 }
@@ -524,6 +532,7 @@ impl SinkState {
             finished: true,
             channel_core: core::ptr::null(),
             native_connection: None,
+            direct_write: DirectWriteAttempt::default(),
             #[cfg(windows)]
             native_pipe_handle: None,
         }
@@ -632,6 +641,28 @@ impl HewSink {
         state.native_connection
     }
 
+    #[must_use]
+    pub fn begin_direct_tcp_write(&self) -> Option<i32> {
+        let mut state = self.state();
+        state.direct_write = DirectWriteAttempt::default();
+        let has_pending = state
+            .inner
+            .as_ref()
+            .is_some_and(|inner| !inner.pending_content().is_empty());
+        (!state.finished && state.channel_core.is_null() && !has_pending)
+            .then_some(state.native_connection)
+            .flatten()
+    }
+
+    pub fn record_direct_write(&self, prefix: usize, error: Option<std::io::Error>) {
+        self.state().direct_write = DirectWriteAttempt { prefix, error };
+    }
+
+    #[must_use]
+    pub fn take_direct_write(&self) -> DirectWriteAttempt {
+        std::mem::take(&mut self.state().direct_write)
+    }
+
     /// Copy pending content for transactional native write preparation.
     #[must_use]
     pub fn pending_content(&self) -> Vec<u8> {
@@ -722,6 +753,7 @@ impl HewSink {
             return;
         };
         inner.flush();
+        state.direct_write = DirectWriteAttempt::default();
     }
 
     /// Retire this producer, draining its backing outside the endpoint lock.
@@ -802,6 +834,7 @@ pub unsafe fn into_owned_sink_ptr<T: Send + 'static>(
             finished,
             channel_core: core::ptr::null(),
             native_connection: None,
+            direct_write: DirectWriteAttempt::default(),
             #[cfg(windows)]
             native_pipe_handle: None,
         },
@@ -834,6 +867,7 @@ pub fn into_sink_ptr<T: Send + 'static>(
             finished: false,
             channel_core: std::ptr::null(),
             native_connection: None,
+            direct_write: DirectWriteAttempt::default(),
             #[cfg(windows)]
             native_pipe_handle: None,
         },
@@ -863,6 +897,7 @@ pub fn into_nonblocking_sink_ptr<T: Send + 'static>(
             finished: false,
             channel_core: std::ptr::null(),
             native_connection: None,
+            direct_write: DirectWriteAttempt::default(),
             #[cfg(windows)]
             native_pipe_handle: None,
         },
@@ -907,6 +942,7 @@ pub fn into_write_sink_ptr(backing: impl Write + Send + 'static) -> *mut HewSink
             finished: false,
             channel_core: std::ptr::null(),
             native_connection: None,
+            direct_write: DirectWriteAttempt::default(),
             #[cfg(windows)]
             native_pipe_handle: None,
         },
@@ -972,6 +1008,7 @@ pub fn into_channel_sink_ptr(tx: std::sync::mpsc::SyncSender<Vec<u8>>) -> *mut H
             finished: false,
             channel_core: std::ptr::null(),
             native_connection: None,
+            direct_write: DirectWriteAttempt::default(),
             #[cfg(windows)]
             native_pipe_handle: None,
         },

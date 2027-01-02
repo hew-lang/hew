@@ -402,10 +402,11 @@ pub unsafe extern "C" fn hew_stream_read_start_native(
     }
 }
 
-/// Complete an immediately ready typed pipe write without creating a parked
-/// operation. Returns 1 when ownership of `data` moved into the pipe, or 0
-/// (leaving `data` untouched) when the caller must proceed through
-/// [`hew_stream_write_start_native`].
+/// Complete an immediately ready typed pipe or TCP write without creating a
+/// parked operation. Returns 1 when the whole value was taken, or 0 when the
+/// caller must go on to [`hew_stream_write_start_native`] with the same `data`.
+/// A TCP socket may then have sent the front of the bytes already: `data` holds
+/// what remains, so it must not be dropped or sent again as a whole.
 ///
 /// # Safety
 /// `sink` is borrowed live, `layout` is its static element witness, `data`
@@ -418,7 +419,7 @@ pub unsafe extern "C" fn hew_stream_write_ready_native(
     layout: *const HewValueLayout,
     parent: *const crate::coro_state::HewCoroState,
 ) -> i32 {
-    cabi_guard!(sink.is_null() || layout.is_null() || parent.is_null(), 0);
+    cabi_guard!(sink.is_null() || layout.is_null(), 0);
     // SAFETY: `layout` was verified non-null above.
     if data.is_null() && unsafe { crate::vec::layout_needs_slot(&*layout) } {
         return 0;
@@ -473,7 +474,7 @@ pub unsafe extern "C" fn hew_stream_write_start_native(
     unsafe { super::sender::retain(sink, sink_layout, false) };
     // SAFETY: the installed owner serializes every underlying write through terminal cleanup.
     unsafe {
-        match start_underlying(sink, waker, data, layout, parent, park) {
+        match start_underlying(sink, waker, data, layout, parent, park, None) {
             Ok(operation) => operation,
             Err(status) => {
                 out_status.write(status);
@@ -496,6 +497,7 @@ pub(super) unsafe fn start_underlying(
     layout: *const HewValueLayout,
     parent: *const crate::coro_state::HewCoroState,
     park: bool,
+    direct: Option<hew_cabi::sink::DirectWriteAttempt>,
 ) -> Result<*mut HewNativeStream, i32> {
     // SAFETY: the compiler provides a static descriptor and a live owned value.
     let layout = unsafe { *move_elem_layout_witness(layout, "native stream write") };
@@ -561,6 +563,8 @@ pub(super) unsafe fn start_underlying(
         });
     }
     if !park {
+        // SAFETY: `try_send` clears any leftover probe state before running.
+        let _ = unsafe { (*sink).take_direct_write() };
         // SAFETY: legacy content backings perform one nonparking capacity attempt.
         let (immediate, io) =
             unsafe { platform::host_io::try_nonblocking_stream_write(sink, data, layout, parent) }?;
@@ -579,10 +583,14 @@ pub(super) unsafe fn start_underlying(
             unsafe { HewNativeStream::new(waker, state) }
         });
     }
+    // SAFETY: caller holds exclusive sink loan; take probe outcome once for start.
+    let direct = direct.unwrap_or_else(|| unsafe { (*sink).take_direct_write() });
     if let Some(started) =
         // SAFETY: caller holds exclusive sink loan and live operands through reactor start.
         unsafe {
-            platform::host_io::try_start_sink_reactor_write(sink, waker, data, layout, parent)
+            platform::host_io::try_start_sink_reactor_write(
+                sink, waker, data, layout, parent, direct,
+            )
         }
     {
         let (reactor_io, io) = started?;
@@ -934,7 +942,7 @@ pub unsafe extern "C" fn hew_stream_write_committed_native(operation: *mut HewNa
     // SAFETY: the caller lends the live operation.
     match &state.backing {
         // SAFETY: the operation owns this live async request.
-        Backing::Io(io) => unsafe { io.timed_out_committed(state.io.write_prefix()) },
+        Backing::Io(io) => unsafe { io.timed_out_committed(state.io.committed_offset()) },
         // SAFETY: this retained write reported the timeout being observed.
         Backing::Shared(write) => unsafe { write.committed() },
         _ => 0,
@@ -1371,6 +1379,7 @@ mod tests {
                 &raw const layout,
                 std::ptr::null(),
                 true,
+                None,
             )
             .unwrap();
             assert_eq!(hew_stream_write_poll_native(write), 1);
@@ -1513,6 +1522,7 @@ mod tests {
                 &raw const layout,
                 std::ptr::null(),
                 true,
+                None,
             );
             let first_op = first_op.unwrap();
             assert_eq!(hew_stream_write_poll_native(first_op), 1);
@@ -1525,6 +1535,7 @@ mod tests {
                 &raw const layout,
                 std::ptr::null(),
                 true,
+                None,
             );
             let second_op = second_op.unwrap();
             assert_eq!(hew_stream_write_poll_native(second_op), 0);
@@ -1907,6 +1918,7 @@ mod tests {
                 layout,
                 state,
                 true,
+                None,
             )
             .unwrap();
             started.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -2631,5 +2643,384 @@ mod tests {
             super::super::hew_stream_close(stream);
             crate::coro_state::hew_coro_state_free(state);
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn make_bytes_triple(data: &[u8]) -> crate::bytes::BytesTriple {
+        let len = u32::try_from(data.len()).expect("test slice fits u32");
+        let ptr = crate::bytes::hew_bytes_new(len);
+        if !data.is_empty() {
+            // SAFETY: `hew_bytes_new(len)` returns a uniquely owned writable buffer of `len` bytes.
+            unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len()) };
+        }
+        crate::bytes::BytesTriple {
+            ptr,
+            len,
+            offset: 0,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn tcp_sink_pair() -> (*mut HewSink, *mut HewStream, std::net::TcpStream) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let client = std::net::TcpStream::connect(addr).expect("connect loopback");
+        let (peer, _) = listener.accept().expect("accept loopback");
+        let conn = crate::reactor::register(crate::reactor::IoObject::TcpStream(
+            client,
+            crate::reactor::SocketTimeouts::none(),
+        ));
+        // SAFETY: `conn` is a freshly registered live TCP reactor handle.
+        let pair = unsafe { super::super::hew_tcp_stream_from_conn(conn) };
+        assert!(!pair.is_null());
+        // SAFETY: extract each half once and free the pair wrapper.
+        unsafe {
+            let sink = super::super::hew_stream_pair_sink(pair);
+            let stream = super::super::hew_stream_pair_stream(pair);
+            super::super::hew_stream_pair_free(pair);
+            (sink, stream, peer)
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn direct_tcp_write_completes_on_ready_path_and_counts_bytes() {
+        use std::io::Read as _;
+
+        let _runtime = crate::runtime_test_guard();
+        crate::reactor::reactor_shutdown();
+        crate::reactor::reset_listener_admission();
+        let (sink, stream, mut peer) = tcp_sink_pair();
+        let before = crate::transport::tcp_counters_snapshot().bytes_written;
+        let payload = b"direct-tcp-ready-payload\0ok";
+        let mut value = make_bytes_triple(payload);
+        let bytes_layout = super::super::sender::BYTES;
+
+        // SAFETY: live unwrapped TCP sink, valid BytesTriple, null stackful parent.
+        unsafe {
+            assert_eq!(
+                hew_stream_write_ready_native(
+                    sink,
+                    (&raw mut value).cast(),
+                    &raw const bytes_layout,
+                    std::ptr::null(),
+                ),
+                1
+            );
+            super::super::hew_sink_close(sink);
+            super::super::hew_stream_close(stream);
+        }
+
+        let after = crate::transport::tcp_counters_snapshot().bytes_written;
+        assert!(after >= before + payload.len() as u64);
+
+        let mut received = Vec::new();
+        peer.read_to_end(&mut received).expect("read peer");
+        assert_eq!(received, payload);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn test_sink_layout() -> HewValueLayout {
+        HewValueLayout {
+            size: size_of::<*mut HewSink>(),
+            align: align_of::<*mut HewSink>(),
+            ownership_kind: crate::vec::HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
+            clone_fn: None,
+            drop_fn: Some(drop_sink),
+            release_start: None,
+            code_owner: std::ptr::null(),
+            managed: &hew_cabi::managed::HewManagedValueDescriptor {
+                slot_bytes: 8,
+                visit: Some(super::super::sender::hew_managed_visit_sink),
+            },
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn direct_tcp_write_defers_values_over_64kib_and_hands_off_partial_tail() {
+        use std::io::Read as _;
+
+        let _runtime = crate::runtime_test_guard();
+        crate::reactor::reactor_shutdown();
+        crate::reactor::reset_listener_admission();
+        let sink_layout = test_sink_layout();
+        let bytes_layout = super::super::sender::BYTES;
+
+        // Values over 64 KiB skip the direct probe completely with zero copies.
+        let (sink_big, stream_big, mut peer_big) = tcp_sink_pair();
+        let big_payload = vec![b'B'; 128 * 1024];
+        let mut big_val = make_bytes_triple(&big_payload);
+        // SAFETY: live TCP sink and valid BytesTriple.
+        unsafe {
+            assert_eq!(
+                hew_stream_write_ready_native(
+                    sink_big,
+                    (&raw mut big_val).cast(),
+                    &raw const bytes_layout,
+                    std::ptr::null(),
+                ),
+                0
+            );
+            assert!((*sink_big).pending_content().is_empty());
+            assert_eq!(big_val.len as usize, big_payload.len());
+            assert_eq!(big_val.offset, 0);
+            crate::bytes::hew_bytes_drop(big_val.ptr);
+            super::super::hew_sink_close(sink_big);
+            super::super::hew_stream_close(stream_big);
+        }
+        let mut got_big = Vec::new();
+        peer_big.read_to_end(&mut got_big).expect("read peer_big");
+        assert!(got_big.is_empty());
+
+        // Fill the loopback send buffer with 64 KiB direct sends until a partial
+        // direct send occurs (or WouldBlock), then drain every byte in order.
+        let (sink, stream, mut peer) = tcp_sink_pair();
+        let chunk_len = 64 * 1024;
+        let mut expected = Vec::new();
+        let mut staged_val = None;
+        for round in 0..512usize {
+            let byte = u8::try_from((round * 37 + 11) & 0xff).expect("masked byte");
+            let chunk = vec![byte; chunk_len];
+            let mut value = make_bytes_triple(&chunk);
+            // SAFETY: live TCP sink and valid BytesTriple.
+            let done = unsafe {
+                hew_stream_write_ready_native(
+                    sink,
+                    (&raw mut value).cast(),
+                    &raw const bytes_layout,
+                    std::ptr::null(),
+                )
+            };
+            expected.extend_from_slice(&chunk);
+            if done == 0 {
+                // SAFETY: caller exclusively borrows `sink`; tail stays in `value`, not sink.
+                assert!(unsafe { (*sink).pending_content() }.is_empty());
+                assert_eq!(value.offset as usize + value.len as usize, chunk_len);
+                staged_val = Some(value);
+                break;
+            }
+        }
+        let mut value = staged_val.expect("loopback send buffer should eventually backpressure");
+        let (ready, waker) = crate::wake::blocking::Readiness::new();
+        let descriptor = std::ptr::from_ref(waker.descriptor());
+        let expected_len = expected.len();
+        let reader = std::thread::spawn(move || {
+            let mut got = Vec::with_capacity(expected_len);
+            peer.read_to_end(&mut got).expect("drain peer");
+            got
+        });
+        // SAFETY: live TCP sink, valid BytesTriple, borrowed waker.
+        unsafe {
+            let mut status = 0_i32;
+            let op = hew_stream_write_start_native(
+                sink,
+                descriptor,
+                (&raw mut value).cast(),
+                &raw const bytes_layout,
+                std::ptr::null(),
+                true,
+                &raw const sink_layout,
+                &raw mut status,
+            );
+            assert!(!op.is_null() && status == 0);
+            loop {
+                match hew_stream_write_poll_native(op) {
+                    0 => ready.wait(),
+                    1 => break,
+                    other => panic!("unexpected handoff poll status: {other}"),
+                }
+            }
+            while hew_stream_cleanup_status_native(op, descriptor) == 0 {
+                ready.wait();
+            }
+            crate::release_walker::hew_release_sync(hew_stream_operation_release_begin(op));
+            assert!((*sink).pending_content().is_empty());
+            super::super::hew_sink_close(sink);
+            super::super::hew_stream_close(stream);
+        }
+        assert_eq!(reader.join().expect("reader thread"), expected);
+        crate::reactor::reactor_shutdown();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn direct_tcp_write_expired_deadline_writes_nothing() {
+        use std::io::Read as _;
+
+        let _runtime = crate::runtime_test_guard();
+        crate::reactor::reactor_shutdown();
+        crate::reactor::reset_listener_admission();
+        let bytes_layout = super::super::sender::BYTES;
+
+        let (sink, stream, mut peer) = tcp_sink_pair();
+        let mut expired_value = make_bytes_triple(b"must-not-send");
+        let (_ready, waker) = crate::wake::blocking::Readiness::new();
+        let descriptor = std::ptr::from_ref(waker.descriptor());
+        // SAFETY: live sink, valid BytesTriple, and published invocation under an expired deadline.
+        unsafe {
+            let state = crate::coro_state::hew_coro_state_new(descriptor, std::ptr::null_mut());
+            let prev_inv = crate::turn_poll::publish_invocation(state);
+            let prev = crate::io_deadline::hew_io_deadline_enter(0);
+            assert_eq!(
+                hew_stream_write_ready_native(
+                    sink,
+                    (&raw mut expired_value).cast(),
+                    &raw const bytes_layout,
+                    std::ptr::null(),
+                ),
+                0
+            );
+            assert!((*sink).pending_content().is_empty());
+            crate::io_deadline::hew_io_deadline_leave(prev);
+            let _ = crate::turn_poll::publish_invocation(prev_inv);
+            crate::coro_state::hew_coro_state_free(state);
+            crate::bytes::hew_bytes_drop(expired_value.ptr);
+            super::super::hew_sink_close(sink);
+            super::super::hew_stream_close(stream);
+        }
+        let mut received = Vec::new();
+        peer.read_to_end(&mut received).expect("read peer");
+        assert!(received.is_empty());
+        crate::reactor::reactor_shutdown();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn direct_tcp_write_preserves_prefix_and_os_error_for_async_start() {
+        use std::time::{Duration, Instant};
+
+        let _runtime = crate::runtime_test_guard();
+        crate::reactor::reactor_shutdown();
+        crate::reactor::reset_listener_admission();
+        let sink_layout = test_sink_layout();
+        let bytes_layout = super::super::sender::BYTES;
+        let (ready, waker) = crate::wake::blocking::Readiness::new();
+        let descriptor = std::ptr::from_ref(waker.descriptor());
+
+        // Recorded partial prefix + shifted tail reports committed >= 4096 on timeout.
+        let (sink, stream, _paused_peer) = tcp_sink_pair();
+        // SAFETY: live sink, valid BytesTriple, and published invocation under a short deadline.
+        unsafe {
+            (*sink).record_direct_write(4096, None);
+            let mut tail_val = make_bytes_triple(&vec![b'z'; 16 * 1024 * 1024]);
+            let state = crate::coro_state::hew_coro_state_new(descriptor, std::ptr::null_mut());
+            let prev_inv = crate::turn_poll::publish_invocation(state);
+            let prev = crate::io_deadline::hew_io_deadline_enter(60_000_000);
+            let mut status = 0_i32;
+            let op = hew_stream_write_start_native(
+                sink,
+                descriptor,
+                (&raw mut tail_val).cast(),
+                &raw const bytes_layout,
+                std::ptr::null(),
+                true,
+                &raw const sink_layout,
+                &raw mut status,
+            );
+            assert!(!op.is_null() && status == 0);
+            let start = Instant::now();
+            loop {
+                match hew_stream_write_poll_native(op) {
+                    0 => {
+                        assert!(start.elapsed() < Duration::from_secs(5));
+                        ready.wait();
+                    }
+                    4 => break,
+                    other => panic!("expected timeout status 4, got {other}"),
+                }
+            }
+            assert!(hew_stream_write_committed_native(op) >= 4096);
+            while hew_stream_cleanup_status_native(op, descriptor) == 0 {
+                ready.wait();
+            }
+            crate::release_walker::hew_release_sync(hew_stream_operation_release_begin(op));
+            crate::io_deadline::hew_io_deadline_leave(prev);
+            let _ = crate::turn_poll::publish_invocation(prev_inv);
+            crate::coro_state::hew_coro_state_free(state);
+            super::super::hew_sink_close(sink);
+            super::super::hew_stream_close(stream);
+        }
+        crate::reactor::reactor_shutdown();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn direct_tcp_write_preserves_os_errors_and_pre_child_deadline_prefix() {
+        let _runtime = crate::runtime_test_guard();
+        crate::reactor::reactor_shutdown();
+        crate::reactor::reset_listener_admission();
+        let sink_layout = test_sink_layout();
+        let bytes_layout = super::super::sender::BYTES;
+        let (ready, waker) = crate::wake::blocking::Readiness::new();
+        let descriptor = std::ptr::from_ref(waker.descriptor());
+        // SAFETY: live sinks, valid BytesTriple, and borrowed waker descriptor.
+        unsafe {
+            // Recorded ETIMEDOUT completes as status 4 (WriteTimedOut(0)), and
+            // EHOSTUNREACH completes as status 3 (trap fault), not Closed.
+            for (errno, expected) in [(libc::ETIMEDOUT, 4), (libc::EHOSTUNREACH, 3)] {
+                let (err_sink, err_stream, _err_peer) = tcp_sink_pair();
+                (*err_sink).record_direct_write(0, Some(std::io::Error::from_raw_os_error(errno)));
+                let mut val = make_bytes_triple(b"hello");
+                let mut st = 0_i32;
+                let op = hew_stream_write_start_native(
+                    err_sink,
+                    descriptor,
+                    (&raw mut val).cast(),
+                    &raw const bytes_layout,
+                    std::ptr::null(),
+                    true,
+                    &raw const sink_layout,
+                    &raw mut st,
+                );
+                assert!(!op.is_null() && st == 0);
+                assert_eq!(hew_stream_write_poll_native(op), expected);
+                if expected == 4 {
+                    assert_eq!(hew_stream_write_committed_native(op), 0);
+                } else {
+                    let fault = hew_stream_operation_fault_native(op);
+                    assert!(!fault.is_null());
+                    crate::fault::hew_fault_drop(fault);
+                }
+                while hew_stream_cleanup_status_native(op, descriptor) == 0 {
+                    ready.wait();
+                }
+                crate::release_walker::hew_release_sync(hew_stream_operation_release_begin(op));
+                super::super::hew_sink_close(err_sink);
+                super::super::hew_stream_close(err_stream);
+            }
+            // Expired deadline before first poll reports the direct prefix without a child.
+            let (dl_sink, dl_stream, _dl_peer) = tcp_sink_pair();
+            (*dl_sink).record_direct_write(3333, None);
+            let mut dl_val = make_bytes_triple(b"tail");
+            let dl_state = crate::coro_state::hew_coro_state_new(descriptor, std::ptr::null_mut());
+            let prev_inv = crate::turn_poll::publish_invocation(dl_state);
+            let prev = crate::io_deadline::hew_io_deadline_enter(0);
+            let mut st = 0_i32;
+            let op = hew_stream_write_start_native(
+                dl_sink,
+                descriptor,
+                (&raw mut dl_val).cast(),
+                &raw const bytes_layout,
+                std::ptr::null(),
+                true,
+                &raw const sink_layout,
+                &raw mut st,
+            );
+            assert!(!op.is_null() && st == 0);
+            assert_eq!(hew_stream_write_poll_native(op), 4);
+            assert_eq!(hew_stream_write_committed_native(op), 3333);
+            while hew_stream_cleanup_status_native(op, descriptor) == 0 {
+                ready.wait();
+            }
+            crate::release_walker::hew_release_sync(hew_stream_operation_release_begin(op));
+            crate::io_deadline::hew_io_deadline_leave(prev);
+            let _ = crate::turn_poll::publish_invocation(prev_inv);
+            crate::coro_state::hew_coro_state_free(dl_state);
+            super::super::hew_sink_close(dl_sink);
+            super::super::hew_stream_close(dl_stream);
+        }
+        crate::reactor::reactor_shutdown();
     }
 }

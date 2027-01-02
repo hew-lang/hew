@@ -872,8 +872,12 @@ pub fn last_fault_ptr() -> *const FailureRecord {
 // ── Origin capture ───────────────────────────────────────────────────────
 
 /// Name each captured frame from the compiler's symbol table. Frames outside
-/// Hew code keep a null name and collapse in the report. Async-signal-safe.
-pub fn name_frames(record: &mut FailureRecord) {
+/// Hew code keep a null name and collapse in the report. This is as
+/// async-signal-safe as `function_at`, which finds the function at an address.
+pub(crate) fn name_frames(
+    record: &mut FailureRecord,
+    function_at: impl Fn(usize) -> Option<crate::symtab_abi::HewFunction>,
+) {
     let count = (record.frame_count as usize).min(MAX_FRAMES);
     let fault = record.signal.signal != 0;
     for (index, frame) in record.frames[..count].iter_mut().enumerate() {
@@ -884,7 +888,7 @@ pub fn name_frames(record: &mut FailureRecord) {
         } else {
             frame.pc.saturating_sub(1)
         };
-        if let Some(function) = crate::symtab_abi::function_at(lookup) {
+        if let Some(function) = function_at(lookup) {
             frame.hew_fn = function.name;
             if let Some(position) = function.position {
                 frame.file = position.file;

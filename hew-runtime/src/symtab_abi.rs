@@ -272,6 +272,33 @@ pub fn function_at(pc: usize) -> Option<HewFunction> {
     unsafe { function_at_in(image::file_table(), image::symtab(), pc) }
 }
 
+/// [`function_at`] for a failure outside a signal handler. See
+/// [`function_at_in_sorted`].
+pub(crate) fn function_at_sorted(pc: usize) -> Option<HewFunction> {
+    // SAFETY: executable tables remain loaded for the process lifetime.
+    unsafe { function_at_in_sorted(image::file_table(), image::symtab(), pc) }
+}
+
+/// [`function_at_in`] for a failure outside a signal handler.
+///
+/// Many frames of a failure are runtime code, which no entry covers and
+/// no cached answer can name. [`generated_at`] turns those away without a
+/// scan of the executable's whole table.
+///
+/// # Safety
+/// As [`function_at_in`].
+pub(crate) unsafe fn function_at_in_sorted(
+    files: *const u8,
+    base: *const u8,
+    pc: usize,
+) -> Option<HewFunction> {
+    if base == image::symtab() && !generated_at(pc) {
+        return None;
+    }
+    // SAFETY: as this function's contract.
+    unsafe { function_at_in(files, base, pc) }
+}
+
 /// Whether `pc` lies in code the compiler generated for the executable,
 /// authored or not.
 ///
@@ -280,7 +307,6 @@ pub fn function_at(pc: usize) -> Option<HewFunction> {
 /// would read the whole table per frame. Outside a fault handler sorting is
 /// allowed: each thread keeps the table's ranges sorted and merged, and
 /// answers by binary search.
-#[cfg(unix)]
 pub(crate) fn generated_at(pc: usize) -> bool {
     use std::cell::RefCell;
 
@@ -309,7 +335,6 @@ pub(crate) fn generated_at(pc: usize) -> bool {
 
 /// The code ranges of every entry in the symtab at `base`, sorted by start
 /// and merged where they touch or overlap.
-#[cfg(unix)]
 fn generated_ranges(base: *const u8) -> Vec<(usize, usize)> {
     let Some(symtab) = table(base, TableKind::Symtab) else {
         return Vec::new();
@@ -636,7 +661,6 @@ mod tests {
         .is_some());
     }
 
-    #[cfg(unix)]
     #[test]
     fn generated_ranges_are_sorted_and_merged() {
         let symbol = SymbolRecord {

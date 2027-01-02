@@ -7,6 +7,7 @@ mod compiler_package;
 mod core_acceptance;
 mod diagnostic_codes;
 mod diagnostics_docs;
+mod layout;
 mod lock_order;
 mod node_protocol;
 mod package_copy;
@@ -38,6 +39,7 @@ fn run() -> Result<()> {
         Some("changes") => changes::run(&args[1..]),
         Some("ratchet") => ratchet::run(&args[1..]),
         Some("core-acceptance") => core_acceptance::run(&args[1..]),
+        Some("layout") => layout::run(&workspace_root()?, &args[1..]),
         Some("lock-order") => lock_order::run(&args[1..]),
         Some("test-schedules") => test_schedules::run(&args[1..]),
         Some("stage-packages") => package_copy::run(&workspace_root()?, &args[1..]),
@@ -94,6 +96,7 @@ fn usage() -> String {
         "  changes           check the entries in changes/, or move them into CHANGELOG.md and BREAKING.md",
         "  ratchet           check|issues against the unified expected-failure ledger",
         "  core-acceptance   run audited native cases at O0 and O2",
+        "  layout apply      move the crates into their directories and correct what refers to them",
         "  lock-order        look for locks taken in both orders in a directory of recordings",
         "  test-schedules    repeat nextest tests under seeded schedules",
         "  stage-packages    copy the packages enclosing sources, so checking them leaves the tree alone",

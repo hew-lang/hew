@@ -1575,3 +1575,51 @@ fn historical_descriptive_name_does_not_relax_signed_package_boundaries() {
         );
     }
 }
+
+#[test]
+fn info_names_the_newest_version_for_this_compiler() {
+    let server = FixtureServer::new();
+    let entry = |version: &str, hew: &str| {
+        serde_json::json!({
+            "name": "alice.router", "vers": version, "cksum": "sha256:00",
+            "sig": "", "key_fp": "", "hew": hew,
+        })
+    };
+    let serve = |versions: &[serde_json::Value]| {
+        server.reply(
+            "/api/v1/packages/alice.router",
+            200,
+            serde_json::json!({ "versions": versions })
+                .to_string()
+                .into_bytes(),
+        );
+    };
+    let profile = Profile::new();
+    profile.configure("", &[]);
+    let project = profile.project("reader", "", &[]);
+    let info = |args: &[&str]| {
+        let output = profile.run(&project, args, Some(&server));
+        assert_success(&output);
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let newer = entry("0.2.0", ">=900.0.0");
+    serve(&[entry("0.1.1", ">=0.1.0"), newer.clone()]);
+    let text = info(&["info", "alice.router"]);
+    assert!(text.contains("alice.router@0.2.0"), "{text}");
+    assert!(text.contains("  hew: >=900.0.0"), "{text}");
+    assert!(
+        text.contains("the newest version for it is 0.1.1"),
+        "{text}"
+    );
+    let json = info(&["info", "alice.router", "--format", "json"]);
+    assert!(json.contains(r#""newest_supported":"0.1.1""#), "{json}");
+
+    serve(&[newer]);
+    let text = info(&["info", "alice.router"]);
+    assert!(text.contains("no version supports it"), "{text}");
+
+    serve(&[entry("0.1.1", ">=0.1.0")]);
+    let text = info(&["info", "alice.router"]);
+    assert!(!text.contains("note:"), "{text}");
+}

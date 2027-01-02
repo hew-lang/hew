@@ -12,7 +12,7 @@ actor Worker {
 }
 
 supervisor App {
-    child worker: Worker { first: true } restart: transient backoff: restart.exponential(initial: 50ms, maximum: 1s);
+    child worker: Worker { first: true } restart: transient backoff: restart.exponential(initial: 500ms, maximum: 1s);
 }
 
 fn main() {

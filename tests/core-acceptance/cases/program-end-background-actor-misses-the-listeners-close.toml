@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-background-actor-misses-the-listeners-close"
+intent = "When a program ends by itself, a #[background] actor that accepts clients is terminated there and does not see its listener close."
+source = "cases/program-end-background-actor-misses-the-listeners-close.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver"]
+
+[case.expected]
+stdout = "work done\nwork stopped\n"
+exit = 0
+reports = ""

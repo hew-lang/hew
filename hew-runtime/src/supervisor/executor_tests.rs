@@ -1011,6 +1011,59 @@ fn a_background_restart_is_no_work_unless_it_takes_another_child() {
     }
 }
 
+unsafe extern "C-unwind" fn spawn_background(
+    owner: HewLocalPidId,
+    _config: *const c_void,
+    result: *mut HewLocalPidId,
+    _fault: *mut *mut HewFault,
+    state: *mut HewCoroState,
+) -> *mut c_void {
+    // SAFETY: these are the constructor's own live arguments.
+    unsafe {
+        let token = build_native(state, background_dispatch, keep_nothing, |_| {});
+        let token = token.expect("nothing cancels this build");
+        finish_construction(owner, token, result, state)
+    }
+}
+
+/// A program ends by itself. By the time a wait for the shutdown wakes, each
+/// `#[background]` actor is terminated, for good, so none that waits for it
+/// runs on (HEW-SPEC-2026 §5.9.1).
+#[test]
+fn a_program_that_ends_terminates_background_actors_before_it_closes() {
+    let background = HewNativeChildSpec {
+        dispatch: Some(background_dispatch),
+        ..role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 0, spawn_background)
+    };
+    let plain = role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 1, spawn_plain);
+    crate::actor_names::register_background_addr(background_dispatch as *const () as usize);
+    with_idle_tree(&[background, plain], |sup| {
+        let ends = [0, 1].map(|index| {
+            // SAFETY: the test keeps the tree and its idle children live.
+            unsafe {
+                let child = (*sup).roster.lock_or_recover().children[index];
+                Arc::clone((*child).native_completion().expect("it was spawned"))
+            }
+        });
+        let woken = Arc::new(Mutex::new(None));
+        let observer = crate::program_end::CloseObserver::new({
+            let (ends, woken) = (ends.clone(), Arc::clone(&woken));
+            move || *woken.lock_or_recover() = Some(ends.each_ref().map(|end| end.cause()))
+        });
+        crate::program_end::settle();
+        drop(observer);
+        assert_eq!(
+            *woken.lock_or_recover(),
+            Some([Some(EndCause::Terminate), None])
+        );
+        wait_until(|| ends[0].is_finished() && nothing_moves());
+        // SAFETY: as above.
+        let now = unsafe { (*sup).roster.lock_or_recover().children[0] };
+        assert!(now.is_null(), "nothing restarts it");
+    });
+    crate::program_end::reset();
+}
+
 unsafe extern "C-unwind" fn background_dispatch(
     _context: *mut crate::execution_context::HewExecutionContext,
     _state: *mut c_void,

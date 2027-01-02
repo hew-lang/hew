@@ -62,7 +62,7 @@ pub fn test_identity(test: &discovery::TestCase, root: &Path) -> String {
     let relative = file.strip_prefix(root).unwrap_or(file);
     format!(
         "{}::{}",
-        relative.to_string_lossy().replace('\\', "/"),
+        hew_compile::display_path(relative).replace('\\', "/"),
         test.name
     )
 }

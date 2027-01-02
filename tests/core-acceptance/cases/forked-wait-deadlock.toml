@@ -1,0 +1,11 @@
+[[case]]
+id = "forked-wait-deadlock"
+intent = "A wait cycle closed by a forked helper waiting on an actor ask produces the same deadlock report as a direct ask."
+source = "cases/forked-wait-deadlock.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "local actor wait cycle at ask: 2 -> 1 -> 2\n"
+exit = 0

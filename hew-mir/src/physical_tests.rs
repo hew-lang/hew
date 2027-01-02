@@ -651,6 +651,65 @@ fn resumable_cleanup_checks_the_stack_before_recursive_release() {
     ));
 }
 
+/// A function that only tasks run waits in a small frame. One that other code
+/// can call, or that computes in a loop, keeps its speed on a stack.
+#[test]
+fn only_functions_that_tasks_alone_run_wait_in_a_coroutine() {
+    let semantic = lower_source(
+        r"
+fn task(n: i64) -> i64 { sleep(1ms); n }
+fn receives(n: i64) -> i64 { for _ in 0..n { sleep(1ms); } n }
+fn computes(n: i64) -> i64 {
+    sleep(1ms);
+    var total = 0;
+    for i in 0..n { total += i; }
+    total
+}
+fn mixes(n: i64) -> i64 {
+    var total = 0;
+    for _ in 0..n {
+        sleep(1ms);
+        for i in 0..n { total += i; }
+    }
+    total
+}
+fn called(n: i64) -> i64 { sleep(1ms); n }
+fn value(n: i64) -> i64 { sleep(1ms); n }
+fn main() {
+    let a = fork task(1);
+    let b = fork receives(1);
+    let c = fork computes(1);
+    let d = fork mixes(1);
+    let e = fork called(1);
+    let f = fork value(1);
+    let table: Vec<fn[clone, send, suspends](i64) -> i64> = [value];
+    let g = table[0];
+    println(await a + await b + await c + await d + await e + await f + called(1) + g(1));
+}
+",
+    );
+    let target = target_for_inventory(&semantic);
+    assert!(target.stackful_polls());
+    let physical = lower_physical_module(&semantic, target)
+        .unwrap()
+        .into_unverified();
+    for (name, resumable) in [
+        ("task", true),
+        ("receives", true),
+        ("computes", false),
+        ("mixes", false),
+        ("called", false),
+        ("value", false),
+    ] {
+        let callable = physical
+            .callables
+            .iter()
+            .find(|callable| physical.defs.path(callable.declaration) == name)
+            .unwrap();
+        assert_eq!(callable.is_resumable, resumable, "{name}");
+    }
+}
+
 #[test]
 fn finite_calls_use_direct_abi_without_losing_recursive_or_cleanup_polls() {
     let semantic = lower_source(

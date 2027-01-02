@@ -1,0 +1,23 @@
+[[case]]
+id = "forked-wait-lifecycle"
+intent = "Forked tasks that wait in helpers preserve cancellation, LIFO defer and close order, deadlines, child failure propagation and #[max_heap] charges."
+source = "cases/forked-wait-lifecycle.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = """
+defer helper
+close helper
+defer outer
+close outer
+cancel caught: sibling boom
+defer deadline
+close deadline
+deadline fast: true
+deadline result: 42
+budget rounds: 100
+budget exceeded
+"""
+exit = 0

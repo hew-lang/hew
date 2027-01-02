@@ -1,0 +1,63 @@
+// A failure inside a waiting helper called by a forked task still carries the
+// source site and a backtrace naming both the helper and its caller.
+import std.stream;
+
+fn inner_wait_and_fault(rx: stream.Stream<i64>) -> i64 {
+    let _ = rx.recv();
+    panic("forked helper boom")
+}
+
+fn outer_wait_caller(rx: stream.Stream<i64>) -> i64 {
+    inner_wait_and_fault(rx) + 1
+}
+
+actor Faulty {
+    receive fn go() -> i64 {
+        let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+        scope {
+            let t = fork outer_wait_caller(rx);
+            tx.send(1).expect("send");
+            tx.close();
+            await t
+        }
+    }
+}
+
+supervisor Group {
+    child target: Faulty;
+}
+
+fn main() {
+    let g = spawn Group;
+    match g.target.go() {
+        .Err(.Trapped(info)) => {
+            assert(info.message == "forked helper boom");
+            match info.site {
+                .Some(_) => println("site ok"),
+                .None => panic("missing site"),
+            }
+            match info.trace {
+                .Some(frames) => {
+                    var saw_inner = false;
+                    var saw_outer = false;
+                    for frame in frames {
+                        if frame.function == "inner_wait_and_fault" {
+                            saw_inner = true;
+                        }
+                        if frame.function == "outer_wait_caller" {
+                            saw_outer = true;
+                        }
+                    }
+                    assert(saw_inner);
+                    assert(saw_outer);
+                    println("trace ok");
+                }
+                .None => panic("missing trace"),
+            }
+        }
+        _ => panic("expected failure"),
+    }
+    restarted(g.target);
+    stop(g);
+    stopped(g);
+}

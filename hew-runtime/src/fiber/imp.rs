@@ -275,11 +275,29 @@ fn take_shared() -> Stack {
     Stack::carve(base)
 }
 
+/// Return a stack nothing runs on. The pool keeps the memory of one deep run,
+/// for programs that recurse in turn after turn; a further deep stack gives
+/// its memory back here.
 fn give(stack: Stack) {
     POOL.with(|pool| {
         let mut pool = pool.borrow_mut();
         if pool.len() < POOL_DEPTH {
+            #[cfg(not(hew_asan))]
+            if stack.is_deep() && pool.iter().any(Stack::is_deep) {
+                trim_stack_below(&stack, stack.high());
+            }
             pool.push(stack);
+        }
+    });
+}
+
+/// Give back the memory that deep runs left on this thread's pooled stacks.
+/// No frame lives on those, so each keeps only its top page.
+pub(crate) fn trim_pool() {
+    #[cfg(not(hew_asan))]
+    POOL.with(|pool| {
+        for stack in pool.borrow().iter().filter(|stack| stack.is_deep()) {
+            trim_stack_below(stack, stack.high());
         }
     });
 }
@@ -566,7 +584,7 @@ impl<'a> ParkedTurn<'a> {
         {
             // SAFETY: `self.header` lives at the top of `self.stack` while parked.
             let sp = unsafe { (*self.header).sp as usize };
-            trim_parked_stack(&self.stack, sp);
+            trim_stack_below(&self.stack, sp);
         }
     }
 
@@ -584,12 +602,13 @@ pub(crate) enum Turn<'a> {
     Parked(ParkedTurn<'a>),
 }
 
-/// Discard physical pages strictly below a parked fiber's live stack pointer,
-/// leaving a redzone margin and the page containing `sp` untouched.
+/// Discard physical pages strictly below `sp`, the lowest live address of a
+/// stack nothing runs on, leaving a redzone margin and the page containing
+/// `sp` untouched.
 ///
-/// Must only be called on the driver stack while the fiber is parked.
+/// Must only be called on the driver stack while the fiber is parked or done.
 #[cfg(not(hew_asan))]
-fn trim_parked_stack(stack: &Stack, sp: usize) {
+fn trim_stack_below(stack: &Stack, sp: usize) {
     const REDZONE: usize = 256;
     let low = stack.low();
     let page = page_size();
@@ -600,7 +619,7 @@ fn trim_parked_stack(stack: &Stack, sp: usize) {
     );
     let discard_end = sp.min(stack.high()).saturating_sub(REDZONE) & !(page - 1);
     if discard_end > low {
-        // SAFETY: This executes on the driver stack while the fiber is parked.
+        // SAFETY: This executes on the driver stack while nothing runs here.
         // Every live frame and the ABI redzone sit at or above `discard_end`,
         // and `[low, discard_end)` lies strictly within the stack's usable
         // mapping above its moat and guard page.
@@ -1497,6 +1516,31 @@ mod park_tests {
         };
         assert!(finished(&parked.resume()));
         assert!(resumed_ok.get());
+    }
+
+    /// A thread keeps the memory of one deep run for its next turn, and none
+    /// once it goes idle.
+    #[cfg(not(hew_asan))]
+    #[test]
+    fn a_pool_keeps_the_memory_of_one_deep_run() {
+        fn nest(levels: usize) -> bool {
+            let shallow = stack_limit::thread_slot_value();
+            assert_eq!(stack_limit::trip_thread_slot(shallow - 64), 0);
+            levels == 0 || on_pooled_stack(|| nest(levels - 1))
+        }
+        fn deep_stacks() -> usize {
+            POOL.with(|pool| pool.borrow().iter().filter(|stack| stack.is_deep()).count())
+        }
+
+        std::thread::spawn(|| {
+            thread_stack::register_current_thread(thread_stack::ThreadLabel::Other);
+            assert!(on_pooled_stack(|| nest(3)));
+            assert_eq!(deep_stacks(), 1);
+            trim_pool();
+            assert_eq!(deep_stacks(), 0);
+        })
+        .join()
+        .expect("the thread ran");
     }
 
     #[test]

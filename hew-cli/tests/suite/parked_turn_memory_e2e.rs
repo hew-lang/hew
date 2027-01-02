@@ -51,7 +51,11 @@ fn release_scope(consume gate: semaphore.Semaphore) {
     panic("release parked turns");
 }
 
-fn park_stackful(consume arrived: semaphore.Semaphore) {
+// Its own loop keeps this function on a stack of its own.
+fn park_stackful(consume arrived: semaphore.Semaphore, rounds: i64) {
+    var mixed = 1;
+    for i in 0..rounds { mixed = (mixed * 31 + i) % 1000003; }
+    if mixed == -1 { println("never"); }
     arrived.release();
     arrived.close();
     sleep(60000ms);
@@ -101,7 +105,7 @@ actor Measurer {
         scope {
             for _ in 0..count {
                 let a = arrived.clone();
-                let _ = fork park_stackful(a);
+                let _ = fork park_stackful(a, count);
             }
             let g = gate_sem.clone();
             let _ = fork release_scope(g);

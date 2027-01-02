@@ -286,6 +286,13 @@ pub(crate) unsafe fn begin_end(actor: *mut HewActor, cause: crate::actor_native:
             record_end_cause(a, cause);
         }
     }
+    if cause == crate::actor_native::EndCause::Stop
+        && a.is_background()
+        && crate::program_end::ends_background_at_once()
+    {
+        cause = crate::actor_native::EndCause::Terminate;
+        record_end_cause(a, cause);
+    }
     match cause {
         // SAFETY: as above.
         crate::actor_native::EndCause::Stop => unsafe {

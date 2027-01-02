@@ -218,6 +218,9 @@ struct ProgramEnd {
     /// The deadline that still has work to cut, or [`NO_DEADLINE`]. Read
     /// before every driver pick.
     due_at_ns: AtomicU64,
+    /// A shutdown deadline has arrived: no stop waits for the hook of a
+    /// `#[background]` actor any more.
+    deadline_passed: AtomicBool,
     /// A cut watches for running turns, and a running `main`, to reach a
     /// safepoint. Read at every one.
     watching: AtomicBool,
@@ -229,6 +232,7 @@ static PROGRAM: ProgramEnd = ProgramEnd {
     changed: Condvar::new(),
     main_wait: AtomicU64::new(0),
     due_at_ns: AtomicU64::new(NO_DEADLINE),
+    deadline_passed: AtomicBool::new(false),
     watching: AtomicBool::new(false),
     watched: Mutex::new(Watched::new()),
 };
@@ -579,6 +583,7 @@ pub(crate) fn reset() {
             _ => MainTask::Unreachable,
         };
         PROGRAM.due_at_ns.store(NO_DEADLINE, Ordering::SeqCst);
+        PROGRAM.deadline_passed.store(false, Ordering::SeqCst);
         std::mem::replace(
             &mut *state,
             State {
@@ -1975,9 +1980,11 @@ fn cut() -> bool {
             .map_or(Duration::ZERO, |deadline| deadline.within);
         (main_activity(&state), within)
     };
+    PROGRAM.deadline_passed.store(true, Ordering::SeqCst);
     let mut work = census();
     if main.is_none() && work.is_empty() {
-        return false;
+        // The census reads one actor at a time, so work can have moved past it.
+        return end_background_stops() && !foreground_work_remains();
     }
     // After the census, which names the restarts this gives up, and before
     // anything ends: a role that ends now is not brought back.
@@ -1998,6 +2005,8 @@ fn cut() -> bool {
             terminate(line.id);
         }
     }
+    // Last: nothing cut above may go on because such a stop has ended.
+    let background = end_background_stops();
     restarts.carry_out();
     let mut main_unresponsive = false;
     let mut unresponsive = Vec::new();
@@ -2017,6 +2026,9 @@ fn cut() -> bool {
     }
     let main = main.filter(|_| main_unresponsive || !main_returned());
     if main.is_none() && work.is_empty() {
+        if background && !foreground_work_remains() {
+            return true;
+        }
         crate::supervisor::resume_restarts();
         return false;
     }
@@ -2034,6 +2046,44 @@ fn cut() -> bool {
         exit_unresponsive(main_unresponsive, &unresponsive);
     }
     true
+}
+
+/// Terminate each `#[background]` actor that is ending, in its `#[on(stop)]` or
+/// `#[on(crash)]` hook. Such an actor is no work, so the census leaves it out,
+/// but a stop waits for it: of its supervisor, or of a start that was
+/// cancelled. A stop that comes later finds that [`ends_background_at_once`].
+///
+/// Returns whether there was one. If nothing else remained, that is a cut
+/// without a report: the program goes on to stop, and its exit status stays.
+fn end_background_stops() -> bool {
+    // Pairs with the fence after a stop records its cause: either the stop sees
+    // the flag, or this sees the stop.
+    std::sync::atomic::fence(Ordering::SeqCst);
+    let mut any = false;
+    for live in crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(
+        crate::lifetime::live_actors::StopSelection::Background,
+    ) {
+        let Some(pin) = crate::lifetime::live_actors::pin_incarnation(live) else {
+            continue;
+        };
+        if pin
+            .actor()
+            .native_completion()
+            .is_some_and(|completion| completion.cause().is_some())
+        {
+            // SAFETY: the identity pin keeps this exact allocation live.
+            unsafe { crate::actor::hew_actor_terminate(pin.as_ptr()) };
+            any = true;
+        }
+    }
+    any
+}
+
+/// Whether a stop of a `#[background]` actor terminates it, because a shutdown
+/// deadline has passed (spec 5.9.3). The caller has recorded the stop.
+pub(crate) fn ends_background_at_once() -> bool {
+    std::sync::atomic::fence(Ordering::SeqCst);
+    PROGRAM.deadline_passed.load(Ordering::SeqCst)
 }
 
 /// Whether `main` returned or faulted on its own.

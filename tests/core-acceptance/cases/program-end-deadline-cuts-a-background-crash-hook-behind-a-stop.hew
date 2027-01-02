@@ -1,0 +1,53 @@
+// A supervisor stop waits for the crash hook of a `#[background]` child, which
+// takes an hour. A shutdown deadline ends the hook (HEW-SPEC-2026 §5.9.3).
+import std.failure.{CrashAction, CrashInfo};
+
+actor Gate {
+    var open: bool = false;
+
+    receive fn enter() {
+        open = true;
+    }
+
+    receive fn entered() -> bool {
+        open
+    }
+}
+
+#[background]
+actor Slow {
+    let gate: Gate;
+
+    init(shared: Gate) {
+        gate = shared;
+    }
+
+    receive fn fail() {
+        panic("slow");
+    }
+
+    #[on(crash)]
+    fn crashed(_info: CrashInfo) -> CrashAction {
+        gate.enter().expect("the gate answers");
+        sleep(1h);
+        println("never");
+        .Restart
+    }
+}
+
+supervisor App(gate: Gate) {
+    child slow: Slow { shared: gate };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let _ = app.slow.fail();
+    while !gate.entered().expect("the gate answers") {
+        sleep(1ms);
+    }
+    stop(app);
+    shutdown(within: 0s);
+    stopped(app);
+    println("main goes on");
+}

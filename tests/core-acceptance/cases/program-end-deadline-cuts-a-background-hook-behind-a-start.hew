@@ -1,0 +1,52 @@
+// A shutdown deadline cancels `main` while a supervisor starts. The start stops
+// the children it has made. One is `#[background]`, so the program does not
+// wait for its stop hook, which takes an hour (HEW-SPEC-2026 §5.9.3).
+actor Gate {
+    var open: bool = false;
+
+    receive fn enter() {
+        open = true;
+    }
+
+    receive fn entered() -> bool {
+        open
+    }
+}
+
+#[background]
+actor Slow {
+    #[on(stop)]
+    fn closing() {
+        sleep(1h);
+        println("never");
+    }
+}
+
+actor Late {
+    init(gate: Gate) {
+        gate.enter().expect("the gate answers");
+        sleep(1h);
+    }
+}
+
+supervisor App(gate: Gate) {
+    child slow: Slow;
+    child late: Late { gate: gate };
+}
+
+actor Ender {
+    receive fn end(gate: Gate) {
+        while !gate.entered().expect("the gate answers") {
+            sleep(1ms);
+        }
+        shutdown(within: 0s);
+    }
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let ender = spawn Ender;
+    let _ = mailbox(ender).end(gate);
+    let _app = spawn App { gate: gate };
+    println("never");
+}

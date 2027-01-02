@@ -1,0 +1,11 @@
+[[case]]
+id = "program-end-deadline-cuts-a-background-hook-behind-a-start"
+intent = "A shutdown deadline that cancels a supervisor's start does not wait for the stop hook of a background child the start had made."
+source = "cases/program-end-deadline-cuts-a-background-hook-behind-a-start.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = ""
+exit = 1

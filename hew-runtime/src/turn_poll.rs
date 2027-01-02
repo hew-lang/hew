@@ -126,6 +126,12 @@ fn set_suppressed(count: u32) {
     unsafe { AtomicU32::from_ptr(&raw mut (*slots()).suppressed) }.store(count, Ordering::Relaxed);
 }
 
+/// Let ordinary code on this thread poll at its next step.
+pub(crate) fn poll_at_next_step() {
+    // SAFETY: this thread's own slot.
+    unsafe { (*slots()).budget = 1 };
+}
+
 /// Count a deferred region that ordinary code on this thread enters or leaves.
 pub(crate) fn suppress(change: i32) {
     // SAFETY: this thread's own slot.
@@ -1204,6 +1210,11 @@ unsafe extern "C" fn poll(budget: u32, frame: usize, returns_to: usize) -> i32 {
     let slots = unsafe { &mut *slots() };
     slots.budget = i32::try_from(budget).unwrap_or(i32::MAX);
     if suppressed() {
+        // The code after the region would find a full budget, which its next
+        // close may use up again.
+        if crate::actor_native::turn_is_ending() {
+            poll_at_next_step();
+        }
         return 0;
     }
     let state = if slots.state.is_null() {

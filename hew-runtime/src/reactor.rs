@@ -27,7 +27,7 @@ use std::collections::VecDeque;
 use std::ffi::c_int;
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -92,10 +92,43 @@ impl Listener {
     }
 }
 
+/// Shared read/write timeouts for a TCP socket and every duplicated handle
+/// (`hew_tcp_stream_from_conn` halves) referring to the same OS socket.
+/// Non-negative values are milliseconds; negative values mean no timeout.
+#[derive(Debug)]
+pub(crate) struct SocketTimeouts {
+    read_ms: AtomicI64,
+    write_ms: AtomicI64,
+}
+
+impl SocketTimeouts {
+    pub(crate) fn none() -> Arc<Self> {
+        Arc::new(Self {
+            read_ms: AtomicI64::new(-1),
+            write_ms: AtomicI64::new(-1),
+        })
+    }
+
+    pub(crate) fn get(&self, direction: Direction) -> Option<Duration> {
+        let ms = match direction {
+            Direction::Read => self.read_ms.load(Ordering::Acquire),
+            Direction::Write => self.write_ms.load(Ordering::Acquire),
+        };
+        u64::try_from(ms).ok().map(Duration::from_millis)
+    }
+
+    fn set(&self, direction: Direction, timeout_ms: i64) {
+        match direction {
+            Direction::Read => self.read_ms.store(timeout_ms, Ordering::Release),
+            Direction::Write => self.write_ms.store(timeout_ms, Ordering::Release),
+        }
+    }
+}
+
 /// The OS object a slot owns.
 #[derive(Debug)]
 pub(crate) enum IoObject {
-    TcpStream(TcpStream),
+    TcpStream(TcpStream, Arc<SocketTimeouts>),
     TcpListener(Listener),
     /// The parent's end of a child process pipe.
     #[cfg(unix)]
@@ -432,7 +465,14 @@ impl Slot {
 
     pub(crate) fn stream(&self) -> Option<&TcpStream> {
         match &self.object {
-            IoObject::TcpStream(stream) => Some(stream),
+            IoObject::TcpStream(stream, _) => Some(stream),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn timeouts(&self) -> Option<&Arc<SocketTimeouts>> {
+        match &self.object {
+            IoObject::TcpStream(_, timeouts) => Some(timeouts),
             _ => None,
         }
     }
@@ -448,7 +488,7 @@ impl Slot {
     /// connection or a child process pipe.
     pub(crate) fn bytes(&self) -> Option<ByteChannel<'_>> {
         match &self.object {
-            IoObject::TcpStream(stream) => Some(ByteChannel::Tcp(stream)),
+            IoObject::TcpStream(stream, _) => Some(ByteChannel::Tcp(stream)),
             IoObject::Pipe(pipe) => Some(ByteChannel::Pipe(pipe)),
             #[cfg(unix)]
             IoObject::ChildExit(watch) => Some(ByteChannel::Exit(watch)),
@@ -480,7 +520,7 @@ impl Slot {
         match &self.object {
             // Even MSG_PEEK can consume a pending reset. A losing select
             // must leave both data and errors for the winning receive.
-            IoObject::TcpStream(stream) => socket_readable(stream, 0),
+            IoObject::TcpStream(stream, _) => socket_readable(stream, 0),
             IoObject::TcpListener(listener) => listener
                 .socket()
                 .is_none_or(|socket| socket_readable(&*socket, 0)),
@@ -509,7 +549,7 @@ impl Slot {
     /// What the slot holds, as its failures name it.
     pub(crate) fn describe(&self) -> &'static str {
         match self.object {
-            IoObject::TcpStream(_) => "TCP connection",
+            IoObject::TcpStream(..) => "TCP connection",
             IoObject::TcpListener(_) => "TCP listener",
             IoObject::Pipe(_) => "process pipe",
             #[cfg(unix)]
@@ -529,16 +569,41 @@ impl Slot {
         self.closed.load(Ordering::Acquire)
     }
 
-    /// The socket's timeout for waits in `direction`. The socket option is
-    /// the one authority: duplicated handles, such as stream halves, share it.
+    /// The socket's timeout for waits in `direction`. All handles duplicated
+    /// from the same connection share one [`SocketTimeouts`] record updated
+    /// exclusively through [`Self::set_timeout`], avoiding a `getsockopt`
+    /// syscall on every read and write.
     pub(crate) fn timeout(&self, direction: Direction) -> Option<Duration> {
-        let stream = self.stream()?;
+        self.timeouts()?.get(direction)
+    }
+
+    /// Update the socket timeout in `direction`, applying the OS socket option
+    /// and recording the accepted value in the shared [`SocketTimeouts`].
+    pub(crate) fn set_timeout(&self, direction: Direction, timeout_ms: c_int) -> io::Result<()> {
+        let IoObject::TcpStream(stream, timeouts) = &self.object else {
+            return Err(io::Error::from_raw_os_error(libc::EBADF));
+        };
+        let timeout = if timeout_ms < 0 {
+            None
+        } else {
+            Some(Duration::from_millis(
+                u64::try_from(timeout_ms)
+                    .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?,
+            ))
+        };
         match direction {
-            Direction::Read => stream.read_timeout(),
-            Direction::Write => stream.write_timeout(),
+            Direction::Read => stream.set_read_timeout(timeout)?,
+            Direction::Write => stream.set_write_timeout(timeout)?,
         }
-        .ok()
-        .flatten()
+        timeouts.set(
+            direction,
+            if timeout_ms < 0 {
+                -1
+            } else {
+                i64::from(timeout_ms)
+            },
+        );
+        Ok(())
     }
 
     /// Switch the socket to non-blocking mode at its first waiting operation.
@@ -549,7 +614,7 @@ impl Slot {
         let mut state = self.state.lock();
         if !state.nonblocking {
             match &self.object {
-                IoObject::TcpStream(stream) => stream.set_nonblocking(true)?,
+                IoObject::TcpStream(stream, _) => stream.set_nonblocking(true)?,
                 IoObject::TcpListener(listener) => {
                     if let Some(socket) = listener.socket() {
                         socket.set_nonblocking(true)?;
@@ -579,7 +644,7 @@ impl Slot {
     fn fd(&self) -> std::os::fd::RawFd {
         use std::os::fd::AsRawFd;
         match &self.object {
-            IoObject::TcpStream(stream) => stream.as_raw_fd(),
+            IoObject::TcpStream(stream, _) => stream.as_raw_fd(),
             // `arm` and `stop_reports` hold the slot lock, under which it stops.
             IoObject::TcpListener(listener) => {
                 listener.socket().map_or(-1, |socket| socket.as_raw_fd())
@@ -968,7 +1033,7 @@ fn new_slot(handle: c_int, object: IoObject) -> Slot {
     #[cfg(windows)]
     let afd = {
         let socket = match &object {
-            IoObject::TcpStream(stream) => raw_socket(stream),
+            IoObject::TcpStream(stream, _) => raw_socket(stream),
             IoObject::TcpListener(listener) => listener
                 .socket()
                 .map_or(usize::MAX, |socket| raw_socket(&*socket)),

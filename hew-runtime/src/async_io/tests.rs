@@ -2466,3 +2466,58 @@ fn ambient_socket_cancellation_distinguishes_timeout_from_cancel() {
         .expect_err("expired bind must fail with TimedOut");
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
 }
+
+#[test]
+fn tcp_timeouts_are_shared_across_duplicated_handles_without_drift() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client = std::net::TcpStream::connect(addr).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let h1 = crate::transport::tcp_register_owned_stream(server);
+
+    let s1 = crate::reactor::lookup(h1).expect("primary slot");
+    assert_eq!(s1.timeout(crate::reactor::Direction::Read), None);
+    assert_eq!(s1.timeout(crate::reactor::Direction::Write), None);
+
+    assert_eq!(crate::transport::hew_tcp_set_read_timeout(h1, 125), 0);
+    assert_eq!(crate::transport::hew_tcp_set_write_timeout(h1, 250), 0);
+    assert_eq!(
+        s1.timeout(crate::reactor::Direction::Read),
+        Some(Duration::from_millis(125))
+    );
+    assert_eq!(
+        s1.timeout(crate::reactor::Direction::Write),
+        Some(Duration::from_millis(250))
+    );
+
+    let crate::transport::CloneOutcome::Cloned(cloned_stream, shared_timeouts) =
+        crate::transport::tcp_clone_stream_outcome(h1)
+    else {
+        panic!("expected cloned stream");
+    };
+    let h2 =
+        crate::transport::tcp_register_owned_stream_with_timeouts(cloned_stream, shared_timeouts);
+    let s2 = crate::reactor::lookup(h2).expect("duplicated slot");
+    assert_eq!(
+        s2.timeout(crate::reactor::Direction::Read),
+        Some(Duration::from_millis(125))
+    );
+    assert_eq!(
+        s2.timeout(crate::reactor::Direction::Write),
+        Some(Duration::from_millis(250))
+    );
+
+    // Updating through one duplicated handle is immediately visible through the
+    // other because both slots share one SocketTimeouts authority.
+    assert_eq!(crate::transport::hew_tcp_set_read_timeout(h2, 75), 0);
+    assert_eq!(crate::transport::hew_tcp_set_write_timeout(h1, -1), 0);
+    assert_eq!(
+        s1.timeout(crate::reactor::Direction::Read),
+        Some(Duration::from_millis(75))
+    );
+    assert_eq!(s2.timeout(crate::reactor::Direction::Write), None);
+
+    assert_eq!(crate::transport::hew_tcp_close(h2), 0);
+    assert_eq!(crate::transport::hew_tcp_close(h1), 0);
+    drop(client);
+}

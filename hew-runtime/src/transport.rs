@@ -1345,10 +1345,18 @@ pub(crate) fn tcp_adopt_connection(stream: TcpStream) -> c_int {
     tcp_register_owned_stream(stream)
 }
 
-/// Register an already-connected stream owner, including a cloned stream half.
-/// Splitting ownership does not report another network connection event.
+/// Register a newly connected or accepted stream owner with default (unset)
+/// timeouts.
 pub(crate) fn tcp_register_owned_stream(stream: TcpStream) -> c_int {
-    crate::reactor::register(IoObject::TcpStream(stream))
+    tcp_register_owned_stream_with_timeouts(stream, crate::reactor::SocketTimeouts::none())
+}
+
+/// Register a cloned stream half sharing the parent connection's timeout state.
+pub(crate) fn tcp_register_owned_stream_with_timeouts(
+    stream: TcpStream,
+    timeouts: Arc<crate::reactor::SocketTimeouts>,
+) -> c_int {
+    crate::reactor::register(IoObject::TcpStream(stream, timeouts))
 }
 
 /// Return the bound local port of a stdlib TCP listener handle, or `None` if
@@ -1374,8 +1382,9 @@ pub extern "C" fn hew_tcp_listener_local_port(listener: c_int) -> c_int {
 /// pressure), so `hew_tcp_stream_from_conn` can report the real errno instead
 /// of mislabeling a resource-exhaustion failure as an invalid handle.
 pub(crate) enum CloneOutcome {
-    /// The handle was live and the clone succeeded.
-    Cloned(TcpStream),
+    /// The handle was live and the clone succeeded, carrying the shared
+    /// timeout state so duplicated handles stay in lockstep.
+    Cloned(TcpStream, Arc<crate::reactor::SocketTimeouts>),
     /// No connection with this handle is registered (genuine EBADF).
     NoEntry,
     /// The handle was live but the clone/dup failed with this OS error.
@@ -1384,7 +1393,7 @@ pub(crate) enum CloneOutcome {
 
 pub(crate) fn tcp_clone_stream(handle: c_int) -> Option<TcpStream> {
     match tcp_clone_stream_outcome(handle) {
-        CloneOutcome::Cloned(stream) => Some(stream),
+        CloneOutcome::Cloned(stream, _) => Some(stream),
         CloneOutcome::NoEntry | CloneOutcome::Failed(_) => None,
     }
 }
@@ -1395,7 +1404,7 @@ pub(crate) fn tcp_clone_stream_outcome(handle: c_int) -> CloneOutcome {
     let Some(slot) = tcp_slot(handle) else {
         return CloneOutcome::NoEntry;
     };
-    let Some(stream) = slot.stream() else {
+    let (Some(stream), Some(timeouts)) = (slot.stream(), slot.timeouts()) else {
         return CloneOutcome::NoEntry;
     };
     // Deterministic test-only injection: with a live table entry confirmed,
@@ -1408,7 +1417,7 @@ pub(crate) fn tcp_clone_stream_outcome(handle: c_int) -> CloneOutcome {
         ));
     }
     match stream.try_clone() {
-        Ok(clone) => CloneOutcome::Cloned(clone),
+        Ok(clone) => CloneOutcome::Cloned(clone, Arc::clone(timeouts)),
         Err(err) => CloneOutcome::Failed(err),
     }
 }
@@ -1759,26 +1768,14 @@ pub extern "C" fn hew_tcp_set_read_timeout(fd: c_int, timeout_ms: c_int) -> c_in
         );
         return -1;
     };
-    let Some(stream) = slot.stream() else {
+    if slot.stream().is_none() {
         hew_cabi::sink::set_last_error_with_errno(
             "hew_tcp_set_read_timeout: invalid connection handle".into(),
             9, // EBADF: Bad file descriptor
         );
         return -1;
-    };
-    let timeout = if timeout_ms < 0 {
-        None
-    } else {
-        let Ok(timeout_ms) = u64::try_from(timeout_ms) else {
-            hew_cabi::sink::set_last_error_with_errno(
-                "hew_tcp_set_read_timeout: invalid timeout value".into(),
-                22, // EINVAL: Invalid argument
-            );
-            return -1;
-        };
-        Some(std::time::Duration::from_millis(timeout_ms))
-    };
-    if let Err(e) = stream.set_read_timeout(timeout) {
+    }
+    if let Err(e) = slot.set_timeout(crate::reactor::Direction::Read, timeout_ms) {
         hew_cabi::sink::set_last_error_with_errno(
             format!("hew_tcp_set_read_timeout: {e}"),
             e.raw_os_error().unwrap_or(0),
@@ -1801,26 +1798,14 @@ pub extern "C" fn hew_tcp_set_write_timeout(fd: c_int, timeout_ms: c_int) -> c_i
         );
         return -1;
     };
-    let Some(stream) = slot.stream() else {
+    if slot.stream().is_none() {
         hew_cabi::sink::set_last_error_with_errno(
             "hew_tcp_set_write_timeout: invalid connection handle".into(),
             9, // EBADF: Bad file descriptor
         );
         return -1;
-    };
-    let timeout = if timeout_ms < 0 {
-        None
-    } else {
-        let Ok(timeout_ms) = u64::try_from(timeout_ms) else {
-            hew_cabi::sink::set_last_error_with_errno(
-                "hew_tcp_set_write_timeout: invalid timeout value".into(),
-                22, // EINVAL: Invalid argument
-            );
-            return -1;
-        };
-        Some(std::time::Duration::from_millis(timeout_ms))
-    };
-    if let Err(e) = stream.set_write_timeout(timeout) {
+    }
+    if let Err(e) = slot.set_timeout(crate::reactor::Direction::Write, timeout_ms) {
         hew_cabi::sink::set_last_error_with_errno(
             format!("hew_tcp_set_write_timeout: {e}"),
             e.raw_os_error().unwrap_or(0),

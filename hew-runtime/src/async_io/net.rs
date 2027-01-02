@@ -273,7 +273,10 @@ fn accept_ready(listener: &crate::reactor::Listener) -> io::Result<Option<c_int>
                 let _ = stream.set_nodelay(true);
                 crate::transport::count_accept();
                 return Ok(Some(crate::reactor::register(
-                    crate::reactor::IoObject::TcpStream(stream),
+                    crate::reactor::IoObject::TcpStream(
+                        stream,
+                        crate::reactor::SocketTimeouts::none(),
+                    ),
                 )));
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),

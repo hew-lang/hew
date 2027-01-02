@@ -80,20 +80,32 @@ pub const fn mix(state: u64, word: u64) -> u64 {{
 #[inline]
 pub fn hash_bytes(state: u64, bytes: &[u8]) -> u64 {{
     let mut state = mix(state, bytes.len() as u64);
-    let mut chunks = bytes.chunks_exact(8);
-    for chunk in &mut chunks {{
+    for chunk in bytes.chunks_exact(8) {{
         let word = u64::from_le_bytes([
             chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
         ]);
         state = mix(state, word);
     }}
-    let rem = chunks.remainder();
-    if !rem.is_empty() {{
-        let mut word = [0u8; 8];
-        word[..rem.len()].copy_from_slice(rem);
-        state = mix(state, u64::from_le_bytes(word));
+    if !bytes.len().is_multiple_of(8) {{
+        state = mix(state, last_word(bytes));
     }}
     state
+}}
+
+/// The bytes after the last whole word, padded with zeros. The reads overlap
+/// bytes already seen rather than copying a few bytes at a time.
+#[inline]
+fn last_word(bytes: &[u8]) -> u64 {{
+    let len = bytes.len();
+    if let Some(&last) = bytes.last_chunk::<8>() {{
+        return u64::from_le_bytes(last) >> (64 - 8 * (len % 8));
+    }}
+    if let (Some(&first), Some(&last)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {{
+        let (first, last) = (u32::from_le_bytes(first), u32::from_le_bytes(last));
+        return u64::from(first) | u64::from(last) << (8 * (len - 4));
+    }}
+    let byte = |at: usize| u64::from(bytes[at]) << (8 * at);
+    byte(0) | byte(len / 2) | byte(len - 1)
 }}
 
 /// Return the initial slot for a hash in a power-of-two table.

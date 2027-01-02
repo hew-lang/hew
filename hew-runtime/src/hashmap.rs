@@ -77,8 +77,8 @@ pub const EMPTY: u8 = 0;
 pub const OCCUPIED: u8 = 1;
 pub const TOMBSTONE: u8 = 2;
 
-// Each occupied slot stores a state byte followed by aligned key and value
-// blobs. Key identity callbacks borrow those blobs. Both fields carry the same
+// Each occupied slot stores a state byte, a tag byte where the key leaves room
+// for one, and aligned key and value blobs. Key identity callbacks borrow those blobs. Both fields carry the same
 // semantic copy/drop protocol used by descriptor-backed vectors.
 
 /// Test-only linker anchor: gives dev-dependency users (e.g.
@@ -370,6 +370,40 @@ unsafe fn dealloc_layout_entries(
 unsafe fn slot_state(entries: *mut u8, idx: usize, stride: usize) -> *mut u8 {
     // SAFETY: caller guarantees idx < cap and stride matches allocation.
     unsafe { entries.add(idx * stride) }
+}
+
+/// Where a slot keeps part of its key's hash, in the padding that aligns the
+/// key. A search reads a `string` or `bytes` key from memory only when this
+/// part agrees. Keys without that padding are compared in place.
+const TAG_OFFSET: usize = 1;
+
+/// # Safety
+/// The slot is in bounds and its key starts after [`TAG_OFFSET`].
+#[inline]
+unsafe fn slot_tag(entries: *mut u8, idx: usize, stride: usize) -> *mut u8 {
+    // SAFETY: the caller guarantees an in-bounds slot with room for a tag.
+    unsafe { slot_state(entries, idx, stride).add(TAG_OFFSET) }
+}
+
+/// The bits of a hash that the home slot of most keys doesn't already settle.
+#[inline]
+const fn hash_tag(hash: u64) -> u8 {
+    (hash >> 56) as u8
+}
+
+/// Mark a slot as holding an entry whose key has the hash tag `tag`.
+///
+/// # Safety
+/// The slot is in bounds of a uniquely borrowed table.
+#[inline]
+unsafe fn occupy(entries: *mut u8, idx: usize, stride: usize, key_offset: usize, tag: u8) {
+    // SAFETY: the caller guarantees an in-bounds slot.
+    unsafe {
+        if key_offset > TAG_OFFSET {
+            *slot_tag(entries, idx, stride) = tag;
+        }
+        *slot_state(entries, idx, stride) = OCCUPIED;
+    }
 }
 
 #[inline]
@@ -891,6 +925,9 @@ unsafe fn copy_map(
                 if let Err(status) = try_clone_pair(src, (src_key, src_val), (dst_key, dst_val)) {
                     abandon_map(cloned);
                     return Err(status);
+                }
+                if src.key_offset > TAG_OFFSET {
+                    *slot_tag(output, idx, src.stride) = *slot_tag(entries, idx, src.stride);
                 }
                 (*cloned).len += 1;
             } else if state == TOMBSTONE {

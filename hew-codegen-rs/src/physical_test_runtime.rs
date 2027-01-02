@@ -262,6 +262,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         hashmap::hew_hashset_probe_remove_checked,
         vec::hew_vec_is_unique,
         hashmap::hew_hashmap_probe_begin,
+        hashmap::hew_hashmap_find,
         hashmap::hew_hashmap_probe_ready,
         hashmap::hew_hashmap_probe_step,
         hashmap::hew_hashmap_probe_left,

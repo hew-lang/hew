@@ -34,6 +34,69 @@ pub(super) struct CollectionCallbacks<'a, 'ctx> {
     pub shared_probe: Option<&'a std::cell::Cell<Option<PointerValue<'ctx>>>>,
 }
 
+impl<'ctx> ValueEmitter<'_, 'ctx> {
+    /// Built-in synchronous key kind eligible for a single-call ready probe.
+    ///
+    /// Returns `None` for user-authored `Hash`/`Eq`, composite keys, floats,
+    /// and any resumable key capability so they remain on the callback loop.
+    fn direct_key_kind(&self, key: &ResolvedTy) -> Option<HewMapDirectKeyKind> {
+        let caps = &self.module.value_capabilities;
+        let hash = caps.get(&(key.clone(), ValueCapability::Hash))?;
+        let eq = caps.get(&(key.clone(), ValueCapability::Eq))?;
+        if hash.is_resumable || eq.is_resumable {
+            return None;
+        }
+        match (hash.method, eq.method) {
+            (PhysicalValueMethod::String, PhysicalValueMethod::String) => {
+                Some(HewMapDirectKeyKind::String)
+            }
+            (PhysicalValueMethod::Bytes, PhysicalValueMethod::Bytes) => {
+                Some(HewMapDirectKeyKind::Bytes)
+            }
+            (PhysicalValueMethod::Scalar, PhysicalValueMethod::Scalar) => match key {
+                ResolvedTy::Bool => Some(HewMapDirectKeyKind::Bool),
+                ResolvedTy::I8 | ResolvedTy::U8 => Some(HewMapDirectKeyKind::Scalar1),
+                ResolvedTy::I16 | ResolvedTy::U16 => Some(HewMapDirectKeyKind::Scalar2),
+                ResolvedTy::I32 | ResolvedTy::U32 | ResolvedTy::Char => {
+                    Some(HewMapDirectKeyKind::Scalar4)
+                }
+                ResolvedTy::I64 | ResolvedTy::U64 | ResolvedTy::Duration | ResolvedTy::Instant => {
+                    Some(HewMapDirectKeyKind::Scalar8)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The address of the value stored for `input`, or null, for a key whose
+    /// equality runs no user code. Any other key needs a probe.
+    pub(super) fn find_entry(
+        &self,
+        key: &ResolvedTy,
+        receiver: BasicValueEnum<'ctx>,
+        input: PointerValue<'ctx>,
+    ) -> CodegenResult<Option<PointerValue<'ctx>>> {
+        let Some(kind) = self.direct_key_kind(key) else {
+            return Ok(None);
+        };
+        let find = runtime_abi::declare(self.ctx, self.llvm, "hew_hashmap_find")?;
+        let kind = self.ctx.i32_type().const_int(kind as u64, false);
+        self.builder
+            .build_call(
+                find,
+                &[receiver.into(), input.into(), kind.into()],
+                "collection.find",
+            )
+            .llvm_ctx("find a collection entry")?
+            .try_as_basic_value()
+            .basic()
+            .map(BasicValueEnum::into_pointer_value)
+            .map(Some)
+            .ok_or_else(|| CodegenError::FailClosed("collection lookup returned no value".into()))
+    }
+}
+
 impl<'ctx> CollectionCallbacks<'_, 'ctx> {
     fn scratch(&self, ty: BasicTypeEnum<'ctx>, name: &str) -> CodegenResult<PointerValue<'ctx>> {
         let Some(block) = self.allocations else {
@@ -88,40 +151,6 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
         let value = self.values.load_value(source, layout, "probe.key.bits")?;
         self.values.store_value(slot, layout, value)?;
         Ok(slot)
-    }
-
-    /// Built-in synchronous key kind eligible for a single-call ready probe.
-    ///
-    /// Returns `None` for user-authored `Hash`/`Eq`, composite keys, floats,
-    /// and any resumable key capability so they remain on the callback loop.
-    fn direct_key_kind(&self, key: &ResolvedTy) -> Option<HewMapDirectKeyKind> {
-        let caps = &self.values.module.value_capabilities;
-        let hash = caps.get(&(key.clone(), ValueCapability::Hash))?;
-        let eq = caps.get(&(key.clone(), ValueCapability::Eq))?;
-        if hash.is_resumable || eq.is_resumable {
-            return None;
-        }
-        match (hash.method, eq.method) {
-            (PhysicalValueMethod::String, PhysicalValueMethod::String) => {
-                Some(HewMapDirectKeyKind::String)
-            }
-            (PhysicalValueMethod::Bytes, PhysicalValueMethod::Bytes) => {
-                Some(HewMapDirectKeyKind::Bytes)
-            }
-            (PhysicalValueMethod::Scalar, PhysicalValueMethod::Scalar) => match key {
-                ResolvedTy::Bool => Some(HewMapDirectKeyKind::Bool),
-                ResolvedTy::I8 | ResolvedTy::U8 => Some(HewMapDirectKeyKind::Scalar1),
-                ResolvedTy::I16 | ResolvedTy::U16 => Some(HewMapDirectKeyKind::Scalar2),
-                ResolvedTy::I32 | ResolvedTy::U32 | ResolvedTy::Char => {
-                    Some(HewMapDirectKeyKind::Scalar4)
-                }
-                ResolvedTy::I64 | ResolvedTy::U64 | ResolvedTy::Duration | ResolvedTy::Instant => {
-                    Some(HewMapDirectKeyKind::Scalar8)
-                }
-                _ => None,
-            },
-            _ => None,
-        }
     }
 
     /// Drive the general callback-based probe loop for keys that can run user
@@ -353,7 +382,7 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
         if let Some(shared) = self.shared_probe {
             shared.set(Some(probe));
         }
-        let failed = if let Some(kind) = self.direct_key_kind(operation.key) {
+        let failed = if let Some(kind) = self.values.direct_key_kind(operation.key) {
             let ready_fn =
                 runtime_abi::declare(self.values.ctx, self.values.llvm, "hew_hashmap_probe_ready")?;
             let _ = self.call_value(
@@ -522,6 +551,43 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
 }
 
 impl<'ctx> FunctionEmitter<'_, 'ctx> {
+    /// Whether a map or set holds the key in `input`, as a Hew `bool`.
+    pub(super) fn emit_contains(
+        &self,
+        key: &ResolvedTy,
+        begin: &'static str,
+        receiver: BasicValueEnum<'ctx>,
+        input: PointerValue<'ctx>,
+        failure: Option<&PhysicalEdge>,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        if let Some(entry) = self.value_emitter().find_entry(key, receiver, input)? {
+            let found = self
+                .builder
+                .build_is_not_null(entry, "collection.contains")
+                .llvm_ctx("test a collection entry")?;
+            return self
+                .builder
+                .build_int_z_extend(found, self.ctx.i8_type(), "collection.contains.result")
+                .llvm_ctx("store membership in a Hew value");
+        }
+        let (found, _) = self.emit_collection_probe(
+            CollectionProbe {
+                key,
+                begin,
+                receiver,
+                input,
+                inserting: false,
+                commit: "hew_hashmap_probe_contains",
+                commit_args: &[],
+                releases: false,
+                budget_checked: false,
+                copies: false,
+            },
+            failure,
+        )?;
+        Ok(found)
+    }
+
     pub(super) fn emit_collection_probe(
         &self,
         operation: CollectionProbe<'_, 'ctx>,

@@ -804,6 +804,7 @@ mod tests {
         const ALL_READONLY_WILLRETURN: &[&str] = &[
             "hew_bytes_hash",
             "hew_bytes_len",
+            "hew_hashmap_find",
             "hew_string_byte_length",
             "hew_string_compare",
             "hew_string_contains",

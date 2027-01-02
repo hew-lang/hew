@@ -62,6 +62,8 @@ pub struct HewLayoutMapProbe {
     pub found: u8,
     pub has_tombstone: u8,
     pub has_old_slot: u8,
+    /// What an entry for `key` leaves in its slot, from the key's hash.
+    pub tag: u8,
 }
 
 impl HewLayoutMapProbe {
@@ -88,6 +90,7 @@ impl HewLayoutMapProbe {
             found: 0,
             has_tombstone: 0,
             has_old_slot: 0,
+            tag: 0,
         }
     }
 }

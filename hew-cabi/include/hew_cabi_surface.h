@@ -3384,6 +3384,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "HewVec\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_hashmap_find",
+     "{\"native\": \"fn hew_hashmap_find( *const HewLayoutHashMap, *const "
+     "c_void, i32, ) -> *const c_void\", \"wasm32-wasip1\": \"fn "
+     "hew_hashmap_find( *const HewLayoutHashMap, *const c_void, i32, ) -> "
+     "*const c_void\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_hashmap_free_layout",
      "{\"native\": \"fn hew_hashmap_free_layout( *mut HewLayoutHashMap)\", "
      "\"wasm32-wasip1\": \"fn hew_hashmap_free_layout( *mut "

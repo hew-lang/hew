@@ -73,7 +73,8 @@ supervisor Tree(gate: Gate) {
     intensity: 9 within 60s;
     child steady: Steady { shared: gate };
     child worker: Worker backoff: restart.exponential(initial: 1h, maximum: 2h);
-    child broken: Broken { gate: gate } backoff: restart.exponential(initial: 10ms, maximum: 2h);
+    // The second delay must outlast the rest of the work.
+    child broken: Broken { gate: gate } backoff: restart.exponential(initial: 500ms, maximum: 2h);
 }
 
 fn main() {

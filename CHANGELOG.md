@@ -73,6 +73,10 @@
 - An actor whose `init` or `#[on(start)]` hook fails tells its links and
   monitors that it crashed. Links heard nothing, and a monitor received
   `DownReason.Terminated`.
+- When restarts of a supervised group overlap, a crash whose child never comes
+  back counts as unrecovered. The program could exit 0 instead of 1.
+- A `#[on(stop)]` hook that waits for the shutdown goes on when the program ends
+  by itself. It waited forever.
 - In the browser engine, a cancelled `init` or `#[on(start)]` hook ends its actor
   as `Terminated`, as in native programs, and no longer as a crash.
 

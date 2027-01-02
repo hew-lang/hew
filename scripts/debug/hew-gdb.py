@@ -625,7 +625,9 @@ class HewSteps:
                     if gdb.newest_frame() == frame:
                         break
                 else:
-                    gdb.execute("frame")
+                    # As gdb does, name the function only when it has changed.
+                    shown = "source-line" if gdb.newest_frame() == frame else "auto"
+                    gdb.execute(f"with print frame-info {shown} -- frame")
                     return True
                 if not self.arrived():
                     break

@@ -9,7 +9,7 @@ mod support;
 use std::process::Command;
 use std::time::Duration;
 
-use support::{hew_binary, tempdir, try_run_bounded_command};
+use support::{hew_binary, repo_root, tempdir, try_run_bounded_command};
 
 const DEBUGGER: &str = if cfg!(target_os = "macos") {
     "lldb"
@@ -119,10 +119,6 @@ fn session_with(flags: &[&str], stop: &str, commands: &[&str]) -> String {
     };
     run(stop);
     run("run");
-    // gdb on FreeBSD can lose a step when a thread starts during it.
-    if cfg!(target_os = "freebsd") {
-        run("set scheduler-locking step");
-    }
     for command in commands {
         run(match (*command, gdb) {
             ("WHERE", true) => "frame",
@@ -158,9 +154,16 @@ fn lines_reported(transcript: &str) -> Vec<usize> {
 
 #[test]
 fn stepping_through_a_handler_visits_each_line_once() {
-    let commands: Vec<&str> = ["WHERE", "NEXT"]
-        .repeat(6)
+    // gdb on FreeBSD can lose a step when a thread starts during it. The helper
+    // has a `next` that doesn't.
+    let helper = format!(
+        "source {}",
+        repo_root().join("scripts/debug/hew-gdb.py").display()
+    );
+    let commands: Vec<&str> = cfg!(target_os = "freebsd")
+        .then_some(helper.as_str())
         .into_iter()
+        .chain(["WHERE", "NEXT"].repeat(6))
         .chain(["WHERE"])
         .collect();
     let transcript = session("let before = total;", &commands);

@@ -7,6 +7,7 @@ import std.link_monitor.{DownNotification, MonitorRef};
 actor Peer {
     var watching: Vec<MonitorRef> = [];
     var heard: Vec<string> = [];
+    var starting: bool = false;
 
     receive fn watch(other: Starter) {
         watching.push(monitor(other).expect("monitor a starting actor"));
@@ -24,6 +25,14 @@ actor Peer {
     #[on(link)]
     fn on_exit(_note: CrashNotification) {
         heard.push("link: crashed");
+    }
+
+    receive fn hook_runs() {
+        starting = true;
+    }
+
+    receive fn hook_running() -> bool {
+        starting
     }
 
     receive fn report() -> string {
@@ -53,6 +62,7 @@ actor Starter {
             panic("start failed");
         }
         if place == "cancelled" {
+            peer.hook_runs().expect("peer runs");
             sleep(1h);
         }
     }
@@ -78,10 +88,12 @@ fn main() {
         let call = fork {
             spawner.spawn_one(peer, "cancelled")
         };
-        sleep(20ms);
+        while !peer.hook_running().expect("peer runs") {
+            sleep(1ms);
+        }
         terminate(spawner);
         let _ = await call;
-    }
+    };
     stopped(spawner);
     println(f"cancelled:{peer.report().expect("peer runs")}");
 }

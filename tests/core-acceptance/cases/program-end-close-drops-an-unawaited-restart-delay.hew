@@ -17,7 +17,7 @@ actor Broken {
         let start = gate.next().expect("gate");
         println(f"start {start}");
         if start > 1 {
-            sleep(200ms);
+            sleep(1500ms);
             panic("the replacement fails");
         }
     }
@@ -38,7 +38,7 @@ actor Worker {
 
 actor Steady {
     receive fn work() {
-        sleep(150ms);
+        sleep(1500ms);
         println("accepted work finishes");
     }
     #[on(stop)]
@@ -51,7 +51,7 @@ supervisor Tree(gate: Gate) {
     intensity: 9 within 60s;
     child steady: Steady;
     child worker: Worker backoff: restart.exponential(initial: 1h, maximum: 2h);
-    child broken: Broken { gate: gate } backoff: restart.exponential(initial: 100ms, maximum: 2h);
+    child broken: Broken { gate: gate } backoff: restart.exponential(initial: 1s, maximum: 2h);
 }
 
 fn main() {

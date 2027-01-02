@@ -4,7 +4,7 @@ intent = "A stop hook that waits for the shutdown finishes when the program ends
 source = "cases/program-end-stop-hooks-see-the-shutdown.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "main returns\nsession saw the shutdown\nsession saw the shutdown\n"

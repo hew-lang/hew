@@ -4,7 +4,7 @@ intent = "When a program ends by itself, a #[background] actor that waits for th
 source = "cases/program-end-background-actors-miss-the-shutdown.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "work done\nwork stopped\n"

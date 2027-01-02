@@ -192,10 +192,10 @@ pub struct PhysicalCostReport {
 pub(crate) fn project_cost_report(
     checked: &hew_sir::CheckedModule<'_>,
     inventory: &PhysicalTypeInventory,
-    live_session: bool,
+    values_outlive_code: bool,
 ) -> Result<PhysicalCostReport, PhysicalError> {
     let module = checked.module();
-    let glue = build_glue(module, inventory, live_session)?;
+    let glue = build_glue(module, inventory, values_outlive_code)?;
     let names = display_names(module);
     let waiting = waiting_callables(checked);
     let adapters = borrowing_adapters(module);
@@ -1675,7 +1675,8 @@ impl FunctionCostCtx<'_> {
     }
 
     /// The copy of one node that taking `source` apart may make. A match on a
-    /// borrowed value reads the node and takes nothing out.
+    /// borrowed value reads the node and takes nothing out, and nothing else
+    /// holds a node that was just made.
     fn node_detach(
         &self,
         provenance: &Provenance,
@@ -1684,6 +1685,9 @@ impl FunctionCostCtx<'_> {
         op: OpId,
     ) -> Option<PhysicalCostEvent> {
         let ty = self.types.get(&source.value).copied()?;
+        if let Some(SemOpKind::VariantMake { .. }) = self.producers.get(&source.value) {
+            return None;
+        }
         let mut enums = self.glue.variant_glue.iter();
         if !enums.any(|glue| glue.shares_node && glue.ty == *ty)
             || self.function.value_own(source.value) != Some(hew_sir::OwnKind::Owned)

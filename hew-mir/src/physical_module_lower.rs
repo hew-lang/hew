@@ -26,7 +26,7 @@ pub struct PhysicalPlan<'a> {
     checked: hew_sir::CheckedModule<'a>,
     inventory: PhysicalTypeInventory,
     sources: BTreeMap<u32, super::PhysicalSourceFile>,
-    live_session: bool,
+    values_outlive_code: bool,
 }
 
 impl<'a> PhysicalPlan<'a> {
@@ -37,16 +37,17 @@ impl<'a> PhysicalPlan<'a> {
             checked,
             inventory,
             sources: BTreeMap::new(),
-            live_session: false,
+            values_outlive_code: false,
         }
     }
 
-    /// Plan one input of a live session, whose values outlive it. A later
-    /// input can add an authored `clone` to the type of a value made here, so
-    /// no enum may count on copying as it does now: each keeps its own nodes.
+    /// Plan code whose values other code takes over: a later input of a live
+    /// session, or another component that a C host passes them to. That code
+    /// can give a type of theirs an authored `clone` that this code lacks, so
+    /// no enum may count on copying as it does here: each keeps its own nodes.
     #[must_use]
-    pub fn for_live_session(mut self) -> Self {
-        self.live_session = true;
+    pub fn with_values_that_outlive_it(mut self) -> Self {
+        self.values_outlive_code = true;
         self
     }
 
@@ -93,7 +94,7 @@ impl<'a> PhysicalPlan<'a> {
     /// Returns a recipe-resolution error if a verified semantic type lacks its
     /// expected physical glue descriptor.
     pub fn cost_report(&self) -> Result<super::cost::PhysicalCostReport, PhysicalError> {
-        super::cost::project_cost_report(&self.checked, &self.inventory, self.live_session)
+        super::cost::project_cost_report(&self.checked, &self.inventory, self.values_outlive_code)
     }
 
     /// Realize this plan with target layouts measured for its inventory.
@@ -106,7 +107,7 @@ impl<'a> PhysicalPlan<'a> {
             &self.inventory,
             target,
             self.sources,
-            self.live_session,
+            self.values_outlive_code,
         )
     }
 
@@ -158,7 +159,7 @@ fn lower_physical_with_inventory(
     inventory: &PhysicalTypeInventory,
     target: PhysicalTarget,
     sources: BTreeMap<u32, super::PhysicalSourceFile>,
-    live_session: bool,
+    values_outlive_code: bool,
 ) -> Result<VerifiedPhysicalModule, PhysicalError> {
     let module = checked.module();
 
@@ -172,7 +173,7 @@ fn lower_physical_with_inventory(
         set_glue,
         shared_glue,
         ids,
-    } = build_glue(module, inventory, live_session)?;
+    } = build_glue(module, inventory, values_outlive_code)?;
 
     let semantic = suspend::semantic_callables(checked, target.stackful_polls());
     let resumable = semantic.resumable;
@@ -595,7 +596,7 @@ pub(crate) struct PhysicalGlue {
 pub(crate) fn build_glue(
     module: &SemModule,
     inventory: &PhysicalTypeInventory,
-    live_session: bool,
+    values_outlive_code: bool,
 ) -> Result<PhysicalGlue, PhysicalError> {
     let aggregates = inventory
         .aggregates()
@@ -796,7 +797,7 @@ pub(crate) fn build_glue(
     let sharing: Vec<_> = variant_glue
         .iter()
         .map(|glue| {
-            !live_session
+            !values_outlive_code
                 && glue.is_indirect
                 && copies_only_plain_data(
                     glue.id,

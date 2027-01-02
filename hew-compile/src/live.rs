@@ -122,7 +122,7 @@ impl Session {
             bindings: bindings.clone(),
         });
         let mut output = self.lower_hir_module(&module, checked, &[entry])?;
-        output.live_session = true;
+        output.values_outlive_code = true;
         Ok(LiveSubmission {
             output,
             bindings,

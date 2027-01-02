@@ -410,7 +410,7 @@ impl Session {
         Ok(SessionOutput {
             target: self.target.clone(),
             sir,
-            live_session: false,
+            values_outlive_code: false,
             compiled_roots,
             sources,
             file_span_indices: std::sync::Arc::clone(&tco.file_span_indices),
@@ -472,8 +472,9 @@ fn source_files(
 pub struct SessionOutput {
     target: SessionTarget,
     pub(crate) sir: hew_sir::VerifiedModule,
-    /// Whether the values this code makes outlive it in a live session.
-    pub(crate) live_session: bool,
+    /// Whether other code takes over values that this code makes: a later
+    /// input of a live session, or another component in a C host.
+    pub(crate) values_outlive_code: bool,
     compiled_roots: Vec<hew_sir::CallableId>,
     /// Source files the lowered bodies index, for the image's file table.
     pub(crate) sources: std::collections::BTreeMap<u32, hew_mir::physical::PhysicalSourceFile>,
@@ -528,8 +529,8 @@ impl SessionOutput {
     pub fn physical_plan(&self) -> hew_mir::physical::PhysicalPlan<'_> {
         let plan = hew_mir::physical::PhysicalPlan::new(self.sir.checked())
             .with_sources(self.sources.clone());
-        if self.live_session {
-            plan.for_live_session()
+        if self.values_outlive_code {
+            plan.with_values_that_outlive_it()
         } else {
             plan
         }

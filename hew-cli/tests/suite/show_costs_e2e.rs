@@ -1484,7 +1484,8 @@ fn missing_source_reports_a_json_error_with_and_without_costs() {
 }
 
 /// Copying a tree retains its node, and a match that takes the fields out of a
-/// node may copy it. A match on a borrowed tree copies nothing.
+/// node may copy it, nested patterns included. A match on a borrowed tree copies
+/// nothing.
 #[test]
 fn show_costs_reports_shared_tree_nodes() {
     let source = "\
@@ -1500,6 +1501,14 @@ fn eat(consume t: Tree) -> i64 {
     }
 }
 
+fn first(consume t: Option<Tree>) -> Tree {
+    match t {
+        .Some(.Node(a, _, _)) => a,
+        .Some(.Leaf) => .Leaf,
+        .None => .Leaf,
+    }
+}
+
 fn read(t: Tree) -> i64 {
     match t {
         .Node(a, s, b) => s.len() + read(a) + read(b),
@@ -1510,7 +1519,7 @@ fn read(t: Tree) -> i64 {
 fn main() {
     let t = Tree.Node(.Leaf, \"b\", .Leaf);
     let copy = t;
-    println(eat(t) + read(copy));
+    println(eat(t) + read(copy) + eat(first(.Some(copy))));
 }
 ";
     let (_dir, path) = write_fixture("tree.hew", source);
@@ -1531,12 +1540,16 @@ fn main() {
         })
     };
     assert!(on_line("let copy = t;", "retain"), "{report:#}");
-    let matches: Vec<_> = report["events"]
+    let matches: std::collections::BTreeSet<_> = report["events"]
         .as_array()
         .expect("events array")
         .iter()
-        .filter(|event| event["action"] == "conditional_detach")
+        .filter(|event| event["action"] == "conditional_detach" && event["generated"] == false)
         .map(|event| event["callable"].as_str().expect("a function name"))
         .collect();
-    assert_eq!(matches, ["eat"], "{report:#}");
+    assert_eq!(
+        matches,
+        std::collections::BTreeSet::from(["eat", "first"]),
+        "{report:#}"
+    );
 }

@@ -210,6 +210,33 @@ def raw_c_client(args, root, directory, opt, env):
     print(f"PASS raw C records and terminal fault / Hew O{opt}")
 
 
+def trees_between_components(args, root, directory, opt, env):
+    """Pass a tree between components that copy its items differently."""
+    if not sys.platform.startswith("linux") or args.sanitize:
+        return
+    include = args.include_dir or root / "hew-cabi/include"
+    libraries = []
+    for stem, selection in (
+        ("tree_maker", "make=tree_make"),
+        ("tree_reader", "count=tree_count"),
+    ):
+        component = directory / f"{stem}.o"
+        source = root / f"tests/host/{stem}.hew"
+        build = [args.hew_bin, "build", source, "--emit-obj", "--opt-level", opt]
+        run([*build, "--export-c", selection, "-o", component], env=env)
+        libraries.append(directory / f"{stem}.so")
+        run([args.cc, "-shared", component, "-o", libraries[-1]])
+    executable = directory / "tree-client"
+    runtime = ["-Wl,--whole-archive", args.hew_lib, "-Wl,--no-whole-archive"]
+    flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-rdynamic", "-I", include]
+    client = root / "tests/host/tree_client.c"
+    run([args.cc, *flags, client, *runtime, *platform_flags(), "-o", executable])
+    result = run([executable, *libraries], env=env)
+    if result.stdout != b"4\n" or result.stderr:
+        raise RuntimeError(f"tree client: {result.stdout!r}, {result.stderr!r}")
+    print(f"PASS trees between components / Hew O{opt}")
+
+
 def asynchronous_clients(args, root, directory, opt, env):
     include = args.include_dir or root / "hew-cabi/include"
     fixture = directory / "async_component.o"
@@ -513,6 +540,7 @@ def main():
                 + (" / ASan+LSan" if args.sanitize else "")
             )
         raw_c_client(args, root, directory, opt, env)
+        trees_between_components(args, root, directory, opt, env)
         asynchronous_clients(args, root, directory, opt, env)
     if args.sanitize:
         sanitized_failure_symbols(args, root, output, env)

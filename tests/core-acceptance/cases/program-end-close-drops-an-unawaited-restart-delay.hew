@@ -2,22 +2,35 @@
 // (HEW-SPEC-2026 §5.9.3). One child's delay is armed before the request. The
 // other child's replacement fails once all other work is done, which arms a
 // new delay.
+import std.os;
 import std.restart;
 
 actor Gate {
     var starts: i64 = 0;
-    receive fn next() -> i64 {
+    var finished: bool = false;
+    receive fn started() {
         starts += 1;
+    }
+    receive fn starts() -> i64 {
         starts
+    }
+    receive fn finish() {
+        finished = true;
+    }
+    receive fn is_finished() -> bool {
+        finished
     }
 }
 
 actor Broken {
     init(gate: Gate) {
-        let start = gate.next().expect("gate");
-        println(f"start {start}");
-        if start > 1 {
-            sleep(1500ms);
+        let earlier = gate.starts().expect("gate");
+        println(f"start {earlier + 1}");
+        gate.started().expect("gate");
+        if earlier > 0 {
+            while !gate.is_finished().expect("gate") {
+                sleep(10ms);
+            }
             panic("the replacement fails");
         }
     }
@@ -37,9 +50,18 @@ actor Worker {
 }
 
 actor Steady {
-    receive fn work() {
-        sleep(1500ms);
+    let gate: Gate;
+    init(shared: Gate) {
+        gate = shared;
+    }
+    receive fn work(broken: Broken) {
+        os.wait_for_shutdown();
+        let _ = broken.crash();
+        while gate.starts().expect("gate") < 2 {
+            sleep(10ms);
+        }
         println("accepted work finishes");
+        gate.finish().expect("gate");
     }
     #[on(stop)]
     fn finish() {
@@ -49,16 +71,15 @@ actor Steady {
 
 supervisor Tree(gate: Gate) {
     intensity: 9 within 60s;
-    child steady: Steady;
+    child steady: Steady { shared: gate };
     child worker: Worker backoff: restart.exponential(initial: 1h, maximum: 2h);
-    child broken: Broken { gate: gate } backoff: restart.exponential(initial: 1s, maximum: 2h);
+    child broken: Broken { gate: gate } backoff: restart.exponential(initial: 10ms, maximum: 2h);
 }
 
 fn main() {
     let gate = spawn Gate;
     let tree = spawn Tree { gate: gate };
     let _ = tree.worker.crash();
-    let _ = tree.broken.crash();
-    let _ = mailbox(tree.steady).work();
+    let _ = mailbox(tree.steady).work(tree.broken);
     shutdown();
 }

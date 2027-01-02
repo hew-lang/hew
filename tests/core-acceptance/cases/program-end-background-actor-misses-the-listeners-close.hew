@@ -1,0 +1,34 @@
+// Nothing requests the end of this program. Its `#[background]` actor waits for
+// a client and is terminated there, so it never sees the listener close.
+import std.net;
+
+#[background]
+actor Server {
+    receive fn serve() {
+        let listener = net.listen("127.0.0.1:0").expect("listen");
+        match listener.accept() {
+            .Ok(_) => println("accepted"),
+            .Err(_) => println("server ran on"),
+        }
+        exit(130);
+    }
+}
+
+actor Work {
+    receive fn go() {
+        sleep(20ms);
+        println("work done");
+    }
+
+    #[on(stop)]
+    fn bye() {
+        println("work stopped");
+    }
+}
+
+fn main() {
+    let server = spawn Server;
+    let work = spawn Work;
+    let _ = mailbox(server).serve();
+    let _ = mailbox(work).go();
+}

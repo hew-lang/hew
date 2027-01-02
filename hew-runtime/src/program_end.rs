@@ -1579,9 +1579,6 @@ fn main_is_still() -> Option<u64> {
 /// wait for the shutdown.
 pub(crate) fn settle() {
     crate::profiler::record();
-    if lock().admission == Admission::Open {
-        request(Origin::Program, None);
-    }
     let timer = {
         let mut state = lock();
         while state.stage == Stage::Cutting {
@@ -1595,6 +1592,12 @@ pub(crate) fn settle() {
         remove_deadline_timer(handle);
     }
     crate::supervisor::cut_restarts().carry_out();
+    if lock().admission == Admission::Open {
+        // First: a `#[background]` actor that waits for the shutdown would run
+        // on once it has come, and could still end the program its own way.
+        ProgramStop::end_background();
+        request(Origin::Program, None);
+    }
     crate::platform::executor::publish_shutdown_phase(Phase::Stopping);
 }
 

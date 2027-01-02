@@ -349,7 +349,6 @@ span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
   one needs a newer Hew. An error inside an installed package names the Hew
   series the package was made for, when that is an earlier one.
 - `hew pkg publish --local` needs no signing key.
-- `hew pkg install` tries lower versions when the highest ones do not fit together, and refuses a graph only when no combination of versions fits. Before, it stopped at the first conflict, and it could also refuse a graph because of a requirement made by a version it did not choose. The answer no longer depends on the order of the downloads.
 - `hew build` and `hew check` work on a workspace's packages at the same time.
   Their messages still appear package by package.
 - On multicore machines, `hew build` now checks and optimizes independent
@@ -659,15 +658,6 @@ span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
 
 ### Fixed
 
-- An actor with `#[max_heap]` can call methods that consume a trait object, also
-  in a `select` arm, as in `s from value.finish() => s`. The object's box stayed
-  in its account, and the program could end in a later allocation.
-- A generator that `init` makes and reads keeps its `Rc` values when the actor
-  that spawned the new one ends. They were released with that actor, so a
-  resource among them closed early and the next read failed.
-- An actor with `#[max_heap]` can cancel a file read or another host call with a
-  deadline, and can start a node. The program could end in a later allocation,
-  because what it lent stayed in its account.
 - `hew node admit --key` checks the authority and the region before it creates a
   node key, so a refused admission leaves no key file behind.
 - Deep recursion in a browser can now unwind through `defer` and resource
@@ -713,12 +703,6 @@ span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
 - Releasing a long chain of values that run a `close` takes no stack for each
   link. A chain of some 50,000 `Rc` cells, lists, maps or `dyn` values that
   each ran one ended the program with a stack overflow.
-- When native code crashes a handler that holds a generator from another actor,
-  and a task of that generator still runs, the program now stops with a clear
-  message, as it does for the handler's own generators. Such a task could go on
-  with memory that the crashed actor had freed.
-- An actor that has passed its generator on before such a crash no longer takes
-  the whole program down with it.
 - After Ctrl-C, a program with unrecovered actor crashes reports
   `hew: 1 unrecovered actor crash`. It said `exiting 1` before, although the
   signal ends it and a shell shows status 130.
@@ -766,8 +750,6 @@ span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
 - Comparing, hashing or printing with `{:?}` a value nested very deeply, such
   as a chain of 300,000 records that each hold the next in a vector, no longer
   overflows the stack.
-- A `defer` in a `fork` or a call-once closure can use a captured string, list
-  or other owned value. The compiler stopped with an internal error.
 - In the browser, a handler that calls `terminate` on its own actor and then
   returns without waiting now delivers its reply, as it does natively. The
   caller got `Dead` instead.
@@ -831,9 +813,6 @@ span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
 - A `var` parameter of a type that cannot be copied, such as a generator, no
   longer stops the compiler with an internal error when the body has an `if` or
   a loop. Replacing such a parameter inside a loop is an ownership error.
-- An actor whose `init` or `#[on(start)]` hook fails tells its links and
-  monitors that it crashed. Links heard nothing, and a monitor received
-  `DownReason.Terminated`.
 - Find references in the editor lists every use in the workspace, including
   those in files that aren't open and in the test file beside a module. It no
   longer lists methods and fields of other types that only share the name.
@@ -859,9 +838,6 @@ span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
   no longer show a name with `::` in it.
 - `hew-wasm-run` names a file it cannot read or that is not WebAssembly, and
   exits 2, instead of printing a stack trace.
-- A fixed array can hold functions, as in `let steps: [fn(i64) -> i64; 2] =
-[|x| x + 1, double];`. Each such array ended in an internal compiler error,
-  and so did a repeat such as `[|x| x + 1; 3]` for a list of functions.
 - `hew fmt` formats a list whose last item is an open range, as in `[1..,]`. It
   refused these files. `hew check` now explains `[1..]` as an open range that
   needs an end, where it said that an expression was missing.
@@ -876,10 +852,6 @@ span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
   or ran out of time reported the failure too.
 - A `[[generate]]` program can't call `sign.generate()`: a fresh random key
   differs on every run, so the files it writes would too.
-- Sending a generator to another actor no longer waits for its forked tasks to
-  end when they wait in a function they call, as in `fork load(id)` where
-  `load` sleeps or asks an actor. If the task asked the actor that sent the
-  generator, both waited forever.
 - A `hew generate` program that sleeps or waits for a timer fails with a report
   that time does not pass in a generator. It named only work that cannot
   arrive, and an actor's line promised a wake that never came.
@@ -909,9 +881,6 @@ span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
 - A `GET` or `HEAD` request no longer fails with `Protocol` when the server closes a kept connection just as the request goes out. The client sends it again on a new connection.
 - When several imported modules export a name, Hew suggests each module once
   in import order.
-- `hew pkg install` leaves a registry package alone when the project already
-  holds exactly those files. It used to replace the package's folder each time,
-  so the next `hew run` or `hew build` compiled the package's Rust code again.
 - On Windows, installing Hew into a different folder now puts that folder in
   the old one's place on your PATH. Before, the old `hew` still ran, with the
   new release's standard library.
@@ -969,9 +938,6 @@ span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
 - A `match` guard or the source of a `select` arm may end in parentheses, as in
   `n if !(ready) =>`. The compiler took `(ready) =>` for a closure in the old
   `(params) => body` form.
-- A pipe written with a generator or function type, such as
-  `Sink<Generator<string, ()>>`, takes any value a parameter of that type
-  takes. The compiler stopped with an internal error.
 - `hew check` and `hew test` now identify private functions and constants
   used from another module, including in tests. They point to the
   declaration and suggest adding `pub` when it belongs to your package.
@@ -1004,11 +970,6 @@ span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
   trait declares a method with the old or new name.
 - Editor completion no longer offers `simple_one_for_one`, and the browser
   compiler's `get_keywords` no longer lists it or `race`. Hew has retired both.
-- A `scope` block or its `handle` block can have a local of the enclosing code
-  as its value while later code still uses that local. Before, `let r = scope {
-work() } handle failure { fallback };` followed by a use of `fallback` stopped
-  the compiler with an internal error, and `scope { kept }` was refused as a
-  use after a move.
 - A node no longer keeps a record of released handles for every node that left
   the cluster while it held handles from it.
 - A program that keeps publishing or withdrawing names no longer queues without
@@ -1022,14 +983,6 @@ work() } handle failure { fallback };` followed by a use of `fallback` stopped
   instead of a string of syntax errors.
 - The error for `is` on something other than an actor reference no longer calls
   an `Rc` or a resource a value type.
-- A program whose only remaining work is a forked task that waits for something
-  that cannot arrive, such as room in a pipe nobody reads, now reports "program
-  cannot finish" and exits 1. It hung before, except under `--deterministic`.
-- A task inside a generator that an actor keeps now counts as that actor's work
-  after the handler that started it returned: the stall and shutdown reports
-  name the actor, and a shutdown deadline or a second signal ends it. The
-  program ignored both before. In a program with a `#[background]` actor, the
-  program now waits for such a task instead of ending without it.
 - A type that cannot be a `HashMap` key or `HashSet` element is reported once,
   where it is first written, instead of at every use.
 - A generator can use a trait that a blanket impl gives every iterator when one
@@ -1070,8 +1023,6 @@ work() } handle failure { fallback };` followed by a use of `fallback` stopped
 - `terminate` is no longer lost when a generator that the handler read earlier
   had given way to other work in a `close`. The handler slept or waited on as
   if nothing had been asked.
-- A generator can be read again after a deadline ended a read while the
-  generator was in a `close`. The program could end without a message (abort).
 - A long loop in a resource's `close` no longer ends the handler it cleans up
   for. After `terminate`, a handler whose result was ready answered `Dead`
   instead of replying if such a `close` ran on its way out. The handler's own
@@ -1111,12 +1062,6 @@ work() } handle failure { fallback };` followed by a use of `fallback` stopped
   such as `type Next = Wrap<P>;` in `impl Step for P`.
 - `f"{value:?}"` renders a field whose type is an associated type of a generic
   impl.
-- An enum case without a value accepts written type arguments, as in
-  `Option<string>.None`. It ended in an internal compiler error, and the
-  arguments on your own enums weren't checked.
-- After `import "shapes.hew";`, enum cases with values and associated functions
-  can be reached through the file's module name, as in `shapes.Shape.Full(3)`.
-  The compiler said that the module had no such value.
 - `span[0]` on a type with unnamed fields or on a tuple offers `span.0` as its
   fix, and `span[i]` says that the position must be known when the program
   compiles.
@@ -1148,6 +1093,104 @@ work() } handle failure { fallback };` followed by a use of `fallback` stopped
   Unicode scalars.
 - `std.crypto.sign` says when NIST stops allowing new signatures with Ed25519
   alone: after 2027.
+
+## [0.15.1] - 2027-01-02
+
+### Fixed
+
+- A `defer` in a `fork` or a call-once closure can use a captured string, list
+  or other owned value. The compiler stopped with an internal error.
+- A fixed array can hold functions, as in `let steps: [fn(i64) -> i64; 2] =
+  [|x| x + 1, double];`. Each such array ended in an internal compiler error,
+  and so did a repeat such as `[|x| x + 1; 3]` for a list of functions.
+- A pipe written with a generator or function type, such as
+  `Sink<Generator<string, ()>>`, takes any value a parameter of that type
+  takes. The compiler stopped with an internal error.
+- An enum case without a value accepts written type arguments, as in
+  `Option<string>.None`. It ended in an internal compiler error, and the
+  arguments on your own enums weren't checked.
+- After `import "shapes.hew";`, enum cases with values and associated functions
+  can be reached through the file's module name, as in `shapes.Shape.Full(3)`.
+  The compiler said that the module had no such value.
+- An actor with `#[max_heap]` can call methods that consume a trait object, also
+  in a `select` arm, as in `s from value.finish() => s`. The object's box stayed
+  in its account, and the program could end in a later allocation.
+- A generator that `init` makes and reads keeps its `Rc` values when the actor
+  that spawned the new one ends. They were released with that actor, so a
+  resource among them closed early and the next read failed.
+- An actor with `#[max_heap]` can cancel a file read or another host call with a
+  deadline, and can start a node. The program could end in a later allocation,
+  because what it lent stayed in its account.
+- Splitting a string charges an actor's `#[max_heap]` limit for the pieces and
+  their list only, not for spare room in the list.
+- In the browser engine, a terminated actor's handler that returns without
+  waiting again delivers its reply, as in native programs.
+- `hew pkg install` leaves a registry package alone when the project already
+  holds exactly those files. It used to replace the package's folder each time,
+  so the next `hew run` or `hew build` compiled the package's Rust code again.
+- When native code crashes a handler that holds a generator from another actor,
+  and a task of that generator still runs, the program now stops with a clear
+  message, as it does for the handler's own generators. Such a task could go on
+  with memory that the crashed actor had freed.
+- An actor that has passed its generator on before such a crash no longer takes
+  the whole program down with it.
+- Sending a generator to another actor no longer waits for its forked tasks to
+  end when they wait in a function they call, as in `fork load(id)` where
+  `load` sleeps or asks an actor. If the task asked the actor that sent the
+  generator, both waited forever.
+- In the browser engine, a task of a generator can ask the actor that replied
+  with the generator. The run ended with a wait cycle that wasn't there.
+- A `scope` block or its `handle` block can have a local of the enclosing code
+  as its value while later code still uses that local. Before, `let r = scope {
+  work() } handle failure { fallback };` followed by a use of `fallback` stopped
+  the compiler with an internal error, and `scope { kept }` was refused as a
+  use after a move.
+- A supervised child that waits for the shutdown comes back when `terminate` ends
+  it as `main` returns. The program could end first, in about one run in seven
+  hundred, and the child's replacement never started.
+- A program whose only remaining work is a forked task that waits for something
+  that cannot arrive, such as room in a pipe nobody reads, now reports "program
+  cannot finish" and exits 1. It hung before, except under `--deterministic`.
+- A task inside a generator that an actor keeps now counts as that actor's work
+  after the handler that started it returned: the stall and shutdown reports
+  name the actor, and a shutdown deadline or a second signal ends it. The
+  program ignored both before. In a program with a `#[background]` actor, the
+  program now waits for such a task instead of ending without it.
+- In the browser engine, an actor whose `scope` closes a result that nobody took
+  no longer ends the run with an internal error while a caller waits for it.
+- A generator can be read again after a deadline ended a read while the generator
+  was in a `close`. The program could abort without a message.
+- A `GET` or `HEAD` request of `std.net.http.client` that meets a kept
+  connection which its server is closing goes out again on a new connection.
+  It used to fail now and then with `Protocol: error sending request`, for
+  example when the server had just stopped.
+- An actor whose `init` or `#[on(start)]` hook fails tells its links and
+  monitors that it crashed. Links heard nothing, and a monitor received
+  `DownReason.Terminated`.
+- When restarts of a supervised group overlap, a crash whose child never comes
+  back counts as unrecovered. The program could exit 0 instead of 1.
+- A `#[on(stop)]` hook that waits for the shutdown goes on when the program ends
+  by itself. It waited forever.
+- When a program ends by itself, its `#[background]` actors that wait for the
+  shutdown are ended where they wait. One could run on after the wait, change
+  the exit status or keep the other actors' stop hooks from running.
+- In the browser engine, a cancelled `init` or `#[on(start)]` hook ends its actor
+  as `Terminated`, as in native programs, and no longer as a crash.
+
+### Changed
+
+- `hew pkg install` tries lower versions when the highest ones do not fit
+  together, and refuses a graph only when no combination of versions fits.
+  Before, it stopped at the first conflict, and it could also refuse a graph
+  because of a requirement made by a version it did not choose. The answer no
+  longer depends on the order of the downloads.
+
+### Changed (breaking)
+
+[BREAKING.md](BREAKING.md#hew-0151) has migration steps for each change.
+
+- `hew pkg install` refuses every set of packages that depend on each other in a
+  circle. It missed some circles that go through an optional dependency.
 
 ## [0.15.0] - 2027-01-01
 

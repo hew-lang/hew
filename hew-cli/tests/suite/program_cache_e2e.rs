@@ -359,14 +359,8 @@ fn a_changed_toolchain_is_compiled() {
 
     let mut project = Project::new();
     let built = hew_binary();
-    let runtime = std::fs::read_dir(built.parent().unwrap())
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("libhew.so."))
-        })
-        .expect("shared runtime beside the compiler");
+    // An earlier version's runtime can be left beside it.
+    let runtime = built.with_file_name(format!("libhew.so.{}", env!("CARGO_PKG_VERSION")));
     std::fs::create_dir_all(project.path("toolchain/bin")).unwrap();
     std::fs::create_dir_all(project.path("toolchain/lib")).unwrap();
     copy_folder(

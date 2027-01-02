@@ -1,6 +1,6 @@
 [[case]]
 id = "http-response-stream"
-intent = "A response is here once its head is. Its body is read on demand: a read that ran out of time can be tried again, a stream takes it in pieces past the limit of a whole body and of the reading actor's heap, and leaving the stream ends the request, over sockets and over a wasm host's messages."
+intent = "A response is here once its head is, and a server sends text or bytes. Its body is read on demand: a read that ran out of time can be tried again, a stream takes it in pieces past the limit of a whole body and of the reading actor's heap, and leaving the stream ends the request, over sockets and over a wasm host's messages."
 source = "cases/http-response-stream.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60

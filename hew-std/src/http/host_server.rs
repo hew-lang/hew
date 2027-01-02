@@ -9,7 +9,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use hew_cabi::sink::{into_nonblocking_sink_ptr, set_last_error, HewSink};
+use hew_cabi::sink::{into_nonblocking_sink_ptr, set_last_error};
 use hew_cabi::string::{string_as_str, HewString};
 use hew_runtime::async_io::library::{
     self, start_operation, take_library_result, LibraryOperation, OperationKind,
@@ -17,6 +17,7 @@ use hew_runtime::async_io::library::{
 use hew_runtime::async_io::HewAsyncIo;
 use hew_runtime::bytes::BytesTriple;
 use hew_runtime::io_deadline;
+use hew_runtime::stream::HewStreamPair;
 use hew_runtime::wake::HewWaker;
 use serde_json::{json, Value};
 
@@ -24,7 +25,7 @@ use super::client::{
     clear_http_last_error, set_http_last_error, set_http_last_error_with_errno as fail,
 };
 use super::host;
-use super::runtime::record_failure;
+use super::runtime::{record_failure, sink_pair};
 pub use super::server_entries::*;
 use crate::bind_addr::normalize_bind_addr;
 use crate::managed_bytes::bytes_view;
@@ -413,7 +414,7 @@ pub unsafe extern "C" fn hew_http_respond_stream(
     req: *mut HewHttpRequest,
     status: i32,
     content_type: *const HewString,
-) -> *mut HewSink {
+) -> *mut HewStreamPair {
     clear_http_last_error();
     if io_deadline::deadline_expired(io_deadline::current_deadline_ns()) {
         let message = "http.respond_stream: deadline exceeded".to_owned();
@@ -435,7 +436,7 @@ pub unsafe extern "C" fn hew_http_respond_stream(
                 }),
                 &[],
             );
-            into_nonblocking_sink_ptr(
+            sink_pair(into_nonblocking_sink_ptr(
                 id,
                 |id, chunk| host::send(&json!({ "type": "chunk", "id": id }), chunk),
                 |id, chunk| {
@@ -449,7 +450,7 @@ pub unsafe extern "C" fn hew_http_respond_stream(
                 |id| {
                     host::send(&json!({ "type": "end", "id": id }), &[]);
                 },
-            )
+            ))
         }
         Err(detail) => {
             set_last_error(detail);

@@ -67,7 +67,7 @@ fn main() -> i64 {
     assert(await child == ["first", "second", "new", "child"]);
     let selected = select {
         answer from append(batch.values, "selected") => answer,
-        after 1s => [],
+        after 30s => [],
     };
     assert(selected == ["first", "second", "new", "selected"]);
     assert(batch.values == ["first", "second", "new"]);

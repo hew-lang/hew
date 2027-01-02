@@ -1,0 +1,11 @@
+[[case]]
+id = "http-response-stream"
+intent = "A response is here once its head is. Its body is read on demand: a read that ran out of time can be tried again, a stream takes it in pieces past the limit of a whole body and of the reading actor's heap, and leaving the stream ends the request, over sockets and over a wasm host's messages."
+source = "cases/http-response-stream.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "module"]
+
+[case.expected]
+stdout = "head: 200\nno body yet\nfirst: true\nbody: BodyTaken: the response body was taken as a stream\nstream: BodyTaken: the response body was taken as a stream\nsecond: true\nbody: BodyTooLarge: the response body passes 10485760 bytes\nstream: 12582912 bytes\nbounded actor: 12582912 bytes\nleft after a chunk: true\nserver: the client left\n"
+exit = 0

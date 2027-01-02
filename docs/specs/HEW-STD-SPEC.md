@@ -192,7 +192,7 @@ Every acquisition and every operation that can fail reports it as a `Result`
 | ---------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `http.Server`    | `http.listen(addr)` or `http.listen(addr, .Some(limits))` → `Result<Server, NetError>` | `.incoming()` → `Stream<http.Request>` (consumes the server; ends on a shutdown request), `.accept()` → `Result<http.Request, NetError>`, `.stop_accepting()`, `.cancel_connections()`, `.close()` |
 | `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body()` → `Result<string, NetError>`, `.body_bytes()` → `Result<bytes, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`, `.headers()` → `Result<Vec<(string, string)>, NetError>`; `.respond()` and `.respond_stream()` each consume the request; `.close()` abandons it |
-| `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.body_bytes()` → `Result<bytes, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()` → `Result<Vec<(string, string)>, HttpError>`, `.close()` |
+| `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.body_bytes()` → `Result<bytes, HttpError>`, `.body_stream()` → `Result<Stream<Result<bytes, fs.IoError>>, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()` → `Result<Vec<(string, string)>, HttpError>`, `.close()` |
 | `net.Listener`   | `net.listen(addr) -> Result<Listener, NetError>` | `.accept()` → `Result<net.Connection, NetError>`, `.close()` |
 | `net.Connection` | `listener.accept()` or `net.connect(addr)` | `.recv()` → `Option<bytes> fails fs.IoError`, `.send(data)` → `Result<(), SendError>`, `.finish()`, `.split()` → `(Stream<Result<bytes, fs.IoError>>, Sink<bytes>)`, `.set_read_timeout(timeout)`, `.set_write_timeout(timeout)`, `.close()` |
 | `process.Child`  | `process.start(command) -> Result<Child, ProcessError>` | `.id()`, `.stdin()` → `Result<Sink<bytes>, ProcessError>`, `.stdout()`/`.stderr()` → `Result<Stream<Result<bytes, fs.IoError>>, ProcessError>`, `.wait()` → `Result<ExitStatus, ProcessError>`, `.try_wait()` → `Result<Option<ExitStatus>, ProcessError>`, `.terminate()`, `.kill()` → `Result<(), ProcessError>`, `.close()` (§4.6) |
@@ -214,8 +214,9 @@ unchanged. The other foreign state such
 an actor can reach is capped or fixed. A stream pair's queue is capped by its
 item count, not by bytes, and a queued item is charged when the actor receives
 it. A compiled `regex.Pattern` is fixed once compiled, though a short source
-can compile to about 20 KB. An HTTP client `Response` body is held up to the
-client's body limit. A `GlobResult`, an `xml` `Node` and the cluster
+can compile to about 20 KB. An HTTP client `Response` holds a body that
+`body()` or `body_bytes()` reads up to 10 MiB, and of one that `body_stream()`
+reads only what the actor has yet to take. A `GlobResult`, an `xml` `Node` and the cluster
 membership view are fixed when they are created.
 
 `net.Listener.accept()` and `net.Connection.recv()` are plain suspending calls
@@ -729,9 +730,17 @@ are synchronous and cannot be interrupted after entry.
 An HTTP request or response body is text or `bytes`: `client.request`,
 `client.post` and `Request.respond` take any `fs.Contents` value, and a string
 is sent as UTF-8. `body()` reads a body as text and fails when it is not UTF-8;
-`body_bytes()` reads any body unchanged. A client response can be read again
-either way. A server request hands its body to the first read, and a later one
-is empty.
+`body_bytes()` reads any body unchanged. A server request hands its body to the
+first read, and a later one is empty.
+
+A client request returns when the response's status and headers arrive, and its
+deadline covers that wait. The body is read on demand: `body()` and
+`body_bytes()` are waits of their own, fail with `BodyTooLarge` over 10 MiB, and
+leave the body to be read again either way, also after a read that timed out.
+`body_stream()` moves the body, of any length, to a stream that yields it as it
+arrives and holds the peer back while the program does not read; each later read
+of that response's body fails with `BodyTaken`. A failed read is the stream's
+last item. Releasing a response or its stream before the end abandons the rest.
 
 The standard HTTP server releases idle keep-alive connections at Close
 (language spec §5.9.3). It finishes admitted requests, including reading their

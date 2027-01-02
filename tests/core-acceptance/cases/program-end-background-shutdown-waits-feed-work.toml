@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-background-shutdown-waits-feed-work"
+intent = "A background actor that waits for the shutdown frees ordinary work that waits for it through a stream and a semaphore."
+source = "cases/program-end-background-shutdown-waits-feed-work.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "Some(1)\nSome(2)\nhas its turn\n"
+exit = 0
+reports = ""

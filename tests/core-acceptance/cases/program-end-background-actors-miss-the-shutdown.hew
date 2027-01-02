@@ -27,6 +27,26 @@ actor TaskWatch {
     }
 }
 
+// The turn of `Starter` is all that waits for this `init`.
+actor Slow {
+    init() {
+        os.wait_for_shutdown();
+        println("start ran on");
+        exit(133);
+    }
+}
+
+supervisor Starts {
+    child slow: Slow;
+}
+
+#[background]
+actor Starter {
+    receive fn run() {
+        let starts = spawn Starts;
+    }
+}
+
 supervisor Watches {
     child shutdown: ShutdownWatch;
 }
@@ -47,10 +67,12 @@ fn main() {
     let shutdown = spawn ShutdownWatch;
     let task = spawn TaskWatch;
     let watches = spawn Watches;
+    let starter = spawn Starter;
     let work = spawn Work;
     let _ = mailbox(shutdown).run();
     let _ = mailbox(task).run();
     let _ = mailbox(watches.shutdown).run();
+    let _ = mailbox(starter).run();
     let _ = mailbox(work).go();
     sleep(5ms);
 }

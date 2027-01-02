@@ -7,9 +7,9 @@ use std::net::TcpStream;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use hew_cabi::cabi::str_to_malloc;
 use hew_cabi::string::{string_as_str, string_release, string_retain, HewString};
 
+use super::response_body::Body;
 use super::{client, server};
 use crate::test_operation::Pending;
 
@@ -222,7 +222,6 @@ fn request_null_and_missing_header_paths_are_not_static_results() {
 }
 
 fn response_fixture() -> *mut client::HewHttpResponse {
-    let body = "response-body-owner";
     let headers = vec![
         (
             "Content-Type".to_owned(),
@@ -230,22 +229,26 @@ fn response_fixture() -> *mut client::HewHttpResponse {
         ),
         ("X-Retention".to_owned(), "response-owner".to_owned()),
     ];
-    Box::into_raw(Box::new(client::HewHttpResponse {
-        status_code: 207,
-        body: str_to_malloc(body),
-        body_len: body.len(),
-        headers: Box::into_raw(Box::new(headers)),
-        body_allocation_failed: false,
-    }))
+    client::build_response(
+        207,
+        Some(Body::of(b"response-body-owner")),
+        Box::into_raw(Box::new(headers)),
+    )
 }
 
 #[test]
 fn response_body_content_type_and_header_results_are_transferred() {
     let response = response_fixture();
     assert_owned_results(
-        "hew_http_response_body",
-        // SAFETY: `response` remains live for the measurement.
-        || unsafe { client::hew_http_response_body(response) },
+        "hew_async_http_take_response_text",
+        // SAFETY: `response` remains live for the measurement, and the adapter
+        // takes reads of a body.
+        || unsafe {
+            Pending::start(|waker| client::hew_async_http_response_body(response, waker)).take(
+                std::ptr::null_mut(),
+                client::hew_async_http_take_response_text,
+            )
+        },
         |text| assert_eq!(text, "response-body-owner"),
     );
     assert_eq!(
@@ -276,10 +279,6 @@ fn response_body_content_type_and_header_results_are_transferred() {
 
 #[test]
 fn response_null_missing_and_empty_paths_allocate_or_return_null_as_documented() {
-    // Body represents an invalid/null response with null.
-    // SAFETY: null is explicitly accepted by this accessor.
-    assert!(unsafe { client::hew_http_response_body(std::ptr::null()) }.is_null());
-
     // Header/content-type represent a null response with a fresh allocated
     // empty result, never with a static sentinel.
     assert_owned_results(

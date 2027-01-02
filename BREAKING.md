@@ -926,8 +926,7 @@ or inconsistent checker metadata is a compiler fault, reported as
   state first, and `insertion_capacity` is removed; use `insertion_plan`.
 - `hew_async_http_send` and `hew_async_http_respond` take the body as a `bytes`
   value (`const BytesTriple *`) instead of a managed string. Rebuild objects
-  that an older compiler made. `HewHttpResponse.body` may hold bytes that are
-  not UTF-8, so use `body_len` rather than `strlen`.
+  that an older compiler made.
 - `hew_runtime.wasm` imports a `hew_net` module, which carries HTTP between a
   program and its page. Update `@hew-lang/wasm-host` with the runtime: an older
   one cannot load it. A host of your own must supply the module's `listen`,

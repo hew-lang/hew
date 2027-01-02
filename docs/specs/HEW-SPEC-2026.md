@@ -8087,8 +8087,8 @@ usual. `main` returning is not such an
 end: a restart under way then is ordinary work, so it finishes and a stop
 held behind it applies once it settles. A replacement whose `init` never
 finishes keeps the program running until a signal, like any actor that never
-finishes, and one whose `init` waits on work that cannot arrive is a stall
-(§5.9.5).
+finishes. One whose `init` waits on work that cannot arrive is a stall
+(§5.9.5), and one that only the shutdown could move ends the program (§5.9.3).
 
 ```hew,no_run
 actor Gate {
@@ -8710,7 +8710,7 @@ status is unaffected. Its restart backoffs are not work either, and its turns
 do not hold a virtual clock, except for an end that work waits for (§5.9.5). Use
 it for helpers that wait by design, such as watchers and cache refreshers. An
 unmarked actor parked inside a handler holds the program open unless the
-turn only observes Close (§5.9.3). The report in §5.9.5 names each holder.
+turn only observes Close, or waits only for what does (§5.9.3). The report in §5.9.5 names each holder.
 
 #### 5.9.2 Shutdown requests
 
@@ -8839,10 +8839,17 @@ A request moves the program through three phases.
    operator's kill timer and a second signal remain the outer bound.
 3. **Stop.** The sequence in §5.9.4.
 
-When only shutdown observers remain after `main` returns, Close wakes them
-and Finish runs their continuations. A program with no work or observers
-goes through Close to Stop, so a stop hook that waits for the shutdown
-returns at once.
+When only shutdown observers remain after `main` returns, Close wakes them and
+Finish runs their continuations. The same happens when work remains that only
+the shutdown could still move, such as a call to an actor that observes it or
+the stop of a supervisor whose child does. A `#[background]` actor's wait
+counts here, since the work may depend on what it does next; what is still
+stuck after Close is a stall (§5.9.5). Anything else that could wake the
+program keeps it running: a timer of any kind, an open `accept` or a signal
+subscription (§5.9.5).
+
+A program with no work or observers goes through Close to Stop, so a stop hook
+that waits for the shutdown returns at once.
 
 **Cut.** When a `within` deadline arrives with work remaining, the remaining
 work is cut. Each busy actor gets `terminate` semantics: its turn is cancelled
@@ -9008,7 +9015,7 @@ failure: a server waiting on a socket is running, not stuck.
 
 | Condition | Detection | Outcome |
 | --- | --- | --- |
-| **Stalled**: work remains but nothing can ever wake it | no ready turn, no timer of any kind armed except a restart backoff that no `restarted` waits for after a shutdown request, no I/O wait, no host or blocking-pool operation and no signal that can wake the waiting work | the program reports it at once, recovers it as below, runs Stop and exits 1 |
+| **Stalled**: work remains but nothing can ever wake it, not even Close (§5.9.3) | no ready turn, no timer of any kind armed except a restart backoff that no `restarted` waits for after a shutdown request, no I/O wait, no host or blocking-pool operation and no signal that can wake the waiting work | the program reports it at once, recovers it as below, runs Stop and exits 1 |
 | **Cut**: a `within` deadline arrived with work remaining | the deadline is an ordinary runtime-clock timer | the cut report (§5.9.3), exit 1 |
 | **Unresponsive**: a cancelled turn never reaches a suspension or safepoint, which happens only inside foreign code | a fixed acknowledgement period of one second of wall-clock time after cancellation; it bounds noticing a cancellation, not doing work, and time inside a deferred action does not count | the program reports it and exits 1 without freeing that actor |
 

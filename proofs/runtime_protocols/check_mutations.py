@@ -365,6 +365,22 @@ MUTATIONS = [
         "pass_on",
     ),
     (
+        "worker_wake_abandoned_claim",
+        "worker_wake_loom",
+        "scheduler_wake.rs",
+        "    leave_spinning(spinning);\n    if !work_visible() {",
+        "    leave_spinning(spinning);\n    if true {",
+        "abandoned",
+    ),
+    (
+        "worker_wake_unclaimed",
+        "worker_wake_loom",
+        "scheduler_wake.rs",
+        "            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)",
+        "            .compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst)",
+        "burst",
+    ),
+    (
         "turn_wake_check_before_publish",
         "turn_wake_loom",
         "turn_wake_handshake.rs",

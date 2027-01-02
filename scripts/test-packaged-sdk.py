@@ -281,15 +281,16 @@ def check_macos_debug_sdk(sdk, debug_archive, output, run):
 
 
 def exclude_scheduler_poll(blocks, members):
-    """Only exempt the two TLS budget stores and the matching direct poll."""
+    """Only exempt the TLS budget's load and two stores and the matching poll."""
     header = blocks[members[0]]  # LLVM prints the natural loop header first.
     local = r"[-A-Za-z$._0-9]+"
     spend = re.fullmatch(
-        rf"%(?P<next>{local}) = add i32 %{local}, -1\n"
-        rf"store i32 %(?P=next), ptr %(?P<slot>{local}), align \d+\n"
+        rf"%(?P<left>{local}) = load i32, ptr %(?P<slot>{local}), align \d+\n"
+        rf"%(?P<next>{local}) = add i32 %(?P=left), -1\n"
+        rf"store i32 %(?P=next), ptr %(?P=slot), align \d+\n"
         rf"%(?P<empty>{local}) = icmp slt i32 %(?P=next), 1\n"
         rf"br i1 %(?P=empty), label %(?P<slow>{local}), label %{local}(?:, !prof !\d+)?",
-        "\n".join(header[-4:]),
+        "\n".join(header[-5:]),
     )
     if not spend or spend["slow"] not in members:
         return
@@ -304,11 +305,12 @@ def exclude_scheduler_poll(blocks, members):
         return
     slow = blocks[spend["slow"]]
     if re.fullmatch(
-        rf"%{local} = (?:tail )?call i32 @hew_stackful_poll\(i32 ([1-9]\d*)\)\n"
-        rf"store i32 \1, ptr %{slot}, align \d+",
+        rf"store i32 ([1-9]\d*), ptr %{slot}, align \d+\n"
+        rf"%{local} = (?:tail )?call i32 @hew_stackful_poll\(i32 \1\)",
         "\n".join(slow[:2]),
     ):
         del header[-3]
+        del header[-4]
         del slow[:2]
 
 

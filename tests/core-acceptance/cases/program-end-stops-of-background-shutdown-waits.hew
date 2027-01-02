@@ -1,0 +1,29 @@
+// `main` returns while it has a supervisor stopped whose `#[background]` child
+// waits for the shutdown. That stop is work, so the program announces the
+// shutdown itself and the child finishes.
+import std.os;
+
+#[background]
+actor Watch {
+    receive fn watch() {
+        println("child waits");
+        os.wait_for_shutdown();
+        println("child goes on");
+    }
+
+    #[on(stop)]
+    fn bye() {
+        println("child stopped");
+    }
+}
+
+supervisor Tree {
+    child watch: Watch;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let _ = mailbox(tree.watch).watch();
+    sleep(20ms);
+    stop(tree);
+}

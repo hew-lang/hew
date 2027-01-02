@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-calls-to-shutdown-waits"
+intent = "Calls to actors that wait for the shutdown do not hold a program that nothing else can move, and each gets its answer."
+source = "cases/program-end-calls-to-shutdown-waits.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "tick\na task gets Ok(7)\nan actor gets Ok(8)\ncaller stopped\n"
+exit = 0
+reports = ""

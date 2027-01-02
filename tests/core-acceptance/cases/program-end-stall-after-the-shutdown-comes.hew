@@ -1,0 +1,29 @@
+// Work is stuck, and only a `#[background]` actor waits for the shutdown. That
+// actor might still feed the work, so the program announces the shutdown before
+// it reports the stall (HEW-SPEC-2026 §5.9.5).
+import std.os;
+import std.stream;
+
+actor Reader {
+    receive fn hold(feed: stream.Sink<i64>, items: stream.Stream<i64>) {
+        println("reader waits");
+        let _ = items.recv();
+        println("not reached");
+    }
+}
+
+#[background]
+actor Watch {
+    receive fn closing() {
+        os.wait_for_shutdown();
+        println("shutdown comes");
+    }
+}
+
+fn main() {
+    let watch = spawn Watch;
+    let _ = mailbox(watch).closing();
+    let (feed, items): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("pipe");
+    let reader = spawn Reader;
+    mailbox(reader).hold(feed, items).expect("reader");
+}

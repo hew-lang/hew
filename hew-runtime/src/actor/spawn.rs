@@ -665,6 +665,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
     }
     let mut native = crate::actor_native::NativeActor::with_crash(native_crash);
     native.background = crate::actor_names::is_background(dispatch as usize);
+    native.starts_in_background = in_background().unwrap_or(native.background);
     // SAFETY: generated code retains the source descriptor during construction;
     // acquire its independent actor owner before any scheduler publication.
     native.cleanup.code = unsafe { state_layout.as_ref() }.map(|layout| {
@@ -905,6 +906,9 @@ pub(crate) struct AdoptionHold {
     role: Option<crate::supervisor::Berth>,
     /// The supervisor makes the child to answer a restart.
     replaces: bool,
+    /// What [`in_background`] says of the turn that waits for the body, or
+    /// `None` for a replacement, which no turn waits for.
+    in_background: Option<bool>,
     held: std::sync::Mutex<Vec<crate::lifetime::local_handles::HewLocalPidId>>,
 }
 
@@ -913,6 +917,7 @@ impl AdoptionHold {
         Self {
             role,
             replaces,
+            in_background: if replaces { None } else { in_background() },
             held: std::sync::Mutex::default(),
         }
     }
@@ -952,6 +957,37 @@ impl Drop for AdoptionHold {
     fn drop(&mut self) {
         self.release();
     }
+}
+
+/// Whether only the turn of a `#[background]` actor waits for the running
+/// code. An actor's construction holds up the turn that starts it, with
+/// whatever its `init` forks. `None` in a replacement's body before its actor
+/// exists: that actor's own declaration decides.
+pub(crate) fn in_background() -> Option<bool> {
+    if !crate::actor_names::has_background() {
+        return Some(false);
+    }
+    let owner = crate::fault::owning_actor();
+    if owner.is_none() {
+        return crate::turn_poll::with_rare(|rare| {
+            let body = rare.adopting.last()?;
+            Some(body.in_background)
+        })
+        .flatten()
+        .unwrap_or(Some(false));
+    }
+    let pin = live_actors::pin_incarnation(owner);
+    Some(pin.is_some_and(|pin| {
+        let actor = pin.actor();
+        actor.native.as_ref().is_some_and(|native| {
+            let state = actor.actor_state.load(Ordering::Acquire);
+            if state == HewActorState::Constructing as i32 {
+                native.starts_in_background
+            } else {
+                native.background
+            }
+        })
+    }))
 }
 
 /// Names a child body's hold on the running turn while the body runs.

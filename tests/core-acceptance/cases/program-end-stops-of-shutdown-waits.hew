@@ -1,0 +1,28 @@
+// `main` asks a supervisor to stop while its child waits for the shutdown, and
+// returns. Only the shutdown can move the program, so it announces that itself:
+// the child finishes its turn, and both stop in order.
+import std.os;
+
+actor Child {
+    receive fn run() {
+        println("child waits");
+        os.wait_for_shutdown();
+        println("child goes on");
+    }
+
+    #[on(stop)]
+    fn bye() {
+        println("child stopped");
+    }
+}
+
+supervisor Tree {
+    child one: Child;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let _ = mailbox(tree.one).run();
+    sleep(10ms);
+    stop(tree);
+}

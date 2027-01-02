@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-stall-after-the-shutdown-comes"
+intent = "A program whose work is stuck announces the shutdown where an actor waits for it, and then reports the work that it did not free."
+source = "cases/program-end-stall-after-the-shutdown-comes.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "reader waits\nshutdown comes\n"
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   Reader#2 handler hold: waiting on a stream\n"

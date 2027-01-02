@@ -33,8 +33,6 @@
 
 #[path = "program_end_observers.rs"]
 pub(crate) mod observer;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use observer::awaits_external_request;
 pub use observer::CloseObserver;
 use observer::{close_observers, observers};
 pub(crate) use observer::{observer_only_turn, observing_tasks, TaskJoin};
@@ -44,7 +42,7 @@ mod stop;
 pub(crate) use stop::ProgramStop;
 
 pub(crate) fn observe_close(wake: impl Fn() + Send + Sync + 'static) -> CloseObserver {
-    CloseObserver::register(observer::Owner::current(), wake)
+    CloseObserver::of_code(wake)
 }
 
 use std::ffi::c_void;
@@ -1621,9 +1619,32 @@ pub(crate) enum Recovery {
     Stuck,
 }
 
+/// Whether the program waits for a shutdown request from outside. Once `main`
+/// has returned it makes that request itself when nothing else can move it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn awaits_external_request() -> bool {
+    lock().root_finished_ns.is_none() && observer::code_waits_for_close()
+}
+
+/// Nothing but the shutdown can still move a program whose `main` has returned:
+/// request it. Whoever waits for that, itself or through a call or a stop, goes
+/// on.
+fn request_awaited_close() -> bool {
+    let open = {
+        let state = lock();
+        state.root_finished_ns.is_some() && state.admission == Admission::Open
+    };
+    let awaited = open && observer::code_waits_for_close();
+    if awaited {
+        request(Origin::Program, None);
+    }
+    awaited
+}
+
 /// Nothing can wake what remains (HEW-SPEC-2026 §5.9.5): take the stall
 /// ladder's next rung. Each returns after the first that changes anything; the
-/// next idle point calls again.
+/// next idle point calls again. Where code waits for a shutdown that nothing
+/// has requested, requesting it comes first and is no stall.
 ///
 /// 1. Report the stall, once for the program, and cancel `main` when it waits
 ///    and every handler turn nothing can wake.
@@ -1639,6 +1660,9 @@ pub(crate) enum Recovery {
 pub(crate) fn recover_stall(stuck: impl Fn() -> bool) -> Recovery {
     let _stall = STALL.lock_or_recover();
     if !stuck() {
+        return Recovery::Changed;
+    }
+    if request_awaited_close() {
         return Recovery::Changed;
     }
     let main = main_waits_while_running();

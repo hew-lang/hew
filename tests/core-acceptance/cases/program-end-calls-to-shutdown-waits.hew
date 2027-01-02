@@ -1,0 +1,63 @@
+// `main` returns while an actor and a task call actors that wait for the
+// shutdown. Nothing else can move the program, so it announces the shutdown
+// itself once the pending timer has fired, and every caller gets its answer.
+import std.os;
+
+actor Gate {
+    receive fn closing() -> i64 {
+        os.wait_for_shutdown();
+        7
+    }
+}
+
+actor Ticker {
+    receive fn start() {
+        let _ = mailbox(self, after: 50ms).tick();
+    }
+
+    receive fn tick() {
+        println("tick");
+    }
+}
+
+#[background]
+actor Watch {
+    receive fn closing() -> i64 {
+        os.wait_for_shutdown();
+        8
+    }
+}
+
+fn ask(gate: Gate) {
+    println(f"a task gets {gate.closing():?}");
+}
+
+actor Caller {
+    let gate: Gate;
+    let watch: Watch;
+
+    init(at: Gate, by: Watch) {
+        gate = at;
+        watch = by;
+    }
+
+    receive fn go() {
+        scope {
+            fork ask(gate);
+        };
+        println(f"an actor gets {watch.closing():?}");
+    }
+
+    #[on(stop)]
+    fn bye() {
+        println("caller stopped");
+    }
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let caller = spawn Caller { at: gate, by: spawn Watch };
+    let ticker = spawn Ticker;
+    let _ = mailbox(caller).go();
+    let _ = mailbox(ticker).start();
+}

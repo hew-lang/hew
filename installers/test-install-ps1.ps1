@@ -393,25 +393,42 @@ function Invoke-RestMethod {
         [pscustomobject]@{ tag_name = 'v0.11.0-rc2' }
     )
 }
-if ($Mode -eq 'stable') { . $Installer -Stable -DryRun -Prefix $Prefix }
-else { . $Installer -DryRun -Prefix $Prefix }
+switch ($Mode) {
+    'stable' { . $Installer -Stable -DryRun -Prefix $Prefix }
+    'next' { . $Installer -Next -DryRun -Prefix $Prefix }
+    'named' { . $Installer -Version '0.11.0-rc1' -DryRun -Prefix $Prefix }
+    default { . $Installer -DryRun -Prefix $Prefix }
+}
 '@ | Set-Content -LiteralPath $harness
     $shell = (Get-Process -Id $PID).Path
     $helpOutput = & $shell -NoProfile -File $installerPath -Help 2>&1 | Out-String
     Assert-Equal 0 $LASTEXITCODE 'help exit'
-    foreach ($expected in @('-Stable', '-DryRun', 'https://hew.sh/install.ps1')) {
+    foreach ($expected in @('-Next', '-Stable', '-DryRun', 'https://hew.sh/install.ps1')) {
         if (-not $helpOutput.Contains($expected)) { throw "Help is missing ${expected}: $helpOutput" }
     }
-    foreach ($case in @(@('default', 'v0.11.0-rc2'), @('stable', 'v0.10.0'))) {
+    foreach ($case in @(@('default', 'v0.10.0'), @('stable', 'v0.10.0'), @('next', 'v0.11.0-rc2'), @('named', 'v0.11.0-rc1'))) {
         $prefix = Join-Path $selectionRoot $case[0]
         $output = & $shell -NoProfile -File $harness -Installer $installerPath -Prefix $prefix -Mode $case[0] 2>&1 | Out-String
         Assert-Equal 0 $LASTEXITCODE "$($case[0]) dry-run exit"
         if ($output -notmatch [regex]::Escape($case[1])) { throw "Unexpected $($case[0]) dry-run output: $output" }
         Assert-Equal $false (Test-Path -LiteralPath $prefix) "$($case[0]) dry-run created an installation"
     }
+    # Only a named version replaces a newer installation.
+    $prefix = Join-Path $selectionRoot 'candidate'
+    New-Item -ItemType Directory -Path (Join-Path $prefix 'bin') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $prefix 'bin/hew.exe') -Value 'existing'
+    Set-Content -LiteralPath (Join-Path $prefix '.hew-version') -Value '0.11.0-rc2'
+    $output = & $shell -NoProfile -File $harness -Installer $installerPath -Prefix $prefix -Mode 'default' 2>&1 | Out-String
+    Assert-Equal 0 $LASTEXITCODE 'kept candidate exit'
+    if ($output -notmatch 'newer than v0\.10\.0, so it stays' -or $output -match 'tag:') {
+        throw "A newer installation was not kept: $output"
+    }
+    $output = & $shell -NoProfile -File $harness -Installer $installerPath -Prefix $prefix -Mode 'named' 2>&1 | Out-String
+    if ($output -notmatch 'tag:\s+v0\.11\.0-rc1') { throw "A named older version was refused: $output" }
+
     $prefix = Join-Path $selectionRoot 'conflict'
     $output = & $shell -NoProfile -File $installerPath -Stable -Version '0.10.0' -DryRun -Prefix $prefix 2>&1 | Out-String
-    if ($LASTEXITCODE -eq 0 -or $output -notmatch 'mutually exclusive') { throw "Conflicting options were accepted: $output" }
+    if ($LASTEXITCODE -eq 0 -or $output -notmatch 'cannot be combined') { throw "Conflicting options were accepted: $output" }
     Assert-Equal $false (Test-Path -LiteralPath $prefix) 'conflicting options created an installation'
 
     # `irm ... | iex` runs the installer inside the user's session, which must

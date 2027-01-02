@@ -1795,12 +1795,13 @@ fn clean(name: string) {
     println(f"{name}:{x > 0}");
 }
 
-fn hold() {
+fn hold(worker: Worker) {
     defer {
         let started = instant.now();
         while instant.now().duration_since(started) < 1500ms {}
         println("CALL_CLEAN");
     }
+    let _ = mailbox(worker).work();
     sleep(1h);
 }
 
@@ -1818,11 +1819,11 @@ fn main() {
     let stop = os.shutdown_signal();
     stop.close();
     let worker = spawn Worker;
-    let _ = mailbox(worker).work();
     defer {
         clean("MAIN_CLEAN");
     }
-    hold();
+    // The worker reports its start only once every cleanup is in place.
+    hold(worker);
 }
 "#;
     for opt_level in [0, 2] {

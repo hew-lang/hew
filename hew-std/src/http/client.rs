@@ -2381,12 +2381,18 @@ mod tests {
 
     #[test]
     fn classify_protocol_error_on_malformed_peer_response() {
-        use std::io::Write as _;
+        use std::io::{BufRead as _, Write as _};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            // Closing with the request unread would reset the connection.
+            let request = std::io::BufReader::new(stream.try_clone().unwrap());
+            request
+                .lines()
+                .take_while(|line| !line.as_ref().unwrap().is_empty())
+                .for_each(drop);
             let _ = stream.write_all(b"NOT-HTTP GARBAGE\r\n\r\n");
         });
 

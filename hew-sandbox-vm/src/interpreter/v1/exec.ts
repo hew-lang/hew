@@ -8005,7 +8005,10 @@ class ExecutorV1 {
                   actor.budget?.endTerminalCleanup();
                   actor.completed = true;
                   actor.endOutcome = {
-                    reason: "Crashed",
+                    reason:
+                      retained.kind === "panic" && retained.cancelled
+                        ? "Terminated"
+                        : "Crashed",
                     crashKind: faultCrashKindRole(retained),
                     fault: retained,
                   };

@@ -95,8 +95,8 @@ pub(crate) unsafe fn build_native(
             &raw mut fault,
         ) != 0;
         if refused {
+            crate::actor::hew_actor_abort_construction(token, construction, &raw const fault);
             crate::fault::hew_fault_drop(fault);
-            crate::actor::hew_actor_abort_construction(token, construction);
             local_handles::hew_actor_handle_release(token);
         }
         crate::coro_state::hew_coro_state_free(construction);

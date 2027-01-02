@@ -70,6 +70,11 @@
   connection which its server is closing goes out again on a new connection.
   It used to fail now and then with `Protocol: error sending request`, for
   example when the server had just stopped.
+- An actor whose `init` or `#[on(start)]` hook fails tells its links and
+  monitors that it crashed. Links heard nothing, and a monitor received
+  `DownReason.Terminated`.
+- In the browser engine, a cancelled `init` or `#[on(start)]` hook ends its actor
+  as `Terminated`, as in native programs, and no longer as a crash.
 
 ### Changed
 

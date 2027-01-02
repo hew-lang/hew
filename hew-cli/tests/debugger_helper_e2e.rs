@@ -311,6 +311,43 @@ mod gdb {
         );
     }
 
+    const NAP: &str = "\
+fn nap(n: i64) -> i64 {
+    sleep(20ms);
+    n + 1
+}
+
+fn main() {
+    let rested = nap(1);
+    println(rested);
+}
+";
+
+    #[test]
+    fn next_passes_over_a_function_that_sleeps() {
+        let call = line_in(NAP, "nap(1)");
+        let stop = format!("break values.hew:{call}");
+        let transcript = transcript(NAP, Debugger::Gdb, &[&stop, "run", "next"]);
+        assert!(
+            transcript.contains(&format!("\n{}\t", call + 1)),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn next_stops_at_a_breakpoint_in_the_function_it_passes_over() {
+        let inside = line_in(NAP, "n + 1");
+        for kind in ["break", "tbreak"] {
+            let stop = format!("break values.hew:{}", line_in(NAP, "nap(1)"));
+            let inner = format!("{kind} values.hew:{inside}");
+            let transcript = transcript(NAP, Debugger::Gdb, &[&stop, &inner, "run", "next"]);
+            assert!(
+                transcript.contains(&format!("\n{inside}\t")),
+                "{transcript}"
+            );
+        }
+    }
+
     #[test]
     fn a_waiting_actor_shows_its_wait_and_its_stack() {
         // The program ticks until both turns are parked.

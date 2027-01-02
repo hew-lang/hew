@@ -87,8 +87,10 @@ impl Forest {
             if slot.declared.set || stays_down || self.is_ruled_out(at, role) {
                 return false;
             }
-            // One that ends restarts nothing, but can itself come back.
-            if late && !self.is_closing(at) && self.is_to_be_taken(at, role) {
+            // One that ends, or is certain to give up, restarts nothing, but can
+            // itself come back.
+            let restarts = !self.is_closing(at) && !self.is_refused(at, role);
+            if late && restarts && self.is_to_be_taken(at, role) {
                 return true;
             }
             late |= self.is_late(at, role);

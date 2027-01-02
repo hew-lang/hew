@@ -2680,6 +2680,28 @@ fn every_ordering_of_a_late_crash_below_a_requested_end() {
     }
 }
 
+/// A supervisor gives up while a restart of its parent builds it, and the
+/// parent has no restart left either, though a sibling waits out a delay. A late
+/// crash below brings nothing back.
+#[test]
+fn every_ordering_of_a_late_crash_below_two_that_give_up() {
+    let below = tree(Strategy::OneForOne, 0, vec![actor(Permanent); 2]);
+    let children = vec![delayed(actor(Permanent)), nested(Permanent, below)];
+    let case = Case {
+        name: "rest_for_one [delayed, [permanent x 2]]".into(),
+        shape: tree(Strategy::RestForOne, 1, children),
+        budget: Budget {
+            crashes: 4,
+            node_requests: vec![Request::Stop],
+            ..Budget::default()
+        },
+        answers: vec![Answer::Restart],
+    };
+    let world = settled(&case, World::new(&case));
+    let world = take(&case, &world, &|name| name == "actor 1 crashes");
+    explore(&case, world);
+}
+
 #[test]
 fn every_ordering_of_a_hook_that_gives_up_or_escalates() {
     let crash = Budget {

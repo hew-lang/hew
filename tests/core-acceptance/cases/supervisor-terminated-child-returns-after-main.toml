@@ -1,7 +1,7 @@
 [[case]]
 id = "supervisor-terminated-child-returns-after-main"
 intent = "A terminated transient child's delayed restart keeps the program running after main returns."
-not_starved = "`main` has to return within a restart delay of 50 ms."
+not_starved = "`main` has to return within a restart delay of 500 ms."
 source = "cases/supervisor-terminated-child-returns-after-main.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

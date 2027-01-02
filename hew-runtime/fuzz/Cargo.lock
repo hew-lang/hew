@@ -613,14 +613,14 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "hew-cabi"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "hew-codec"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "ayaml",
  "base64 0.23.1",
@@ -634,11 +634,11 @@ dependencies = [
 
 [[package]]
 name = "hew-debug-abi"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 
 [[package]]
 name = "hew-observe-protocol"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "serde",
  "serde_json",
@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "hew-runtime"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "aws-lc-rs",
  "cap-std",
@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "hew-signature"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "aws-lc-rs",
  "ed25519-dalek",
@@ -711,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "hew-supervision"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 
 [[package]]
 name = "http"

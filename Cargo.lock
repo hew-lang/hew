@@ -1646,7 +1646,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hew-analysis"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "hew-lexer",
  "hew-parser",
@@ -1658,7 +1658,7 @@ dependencies = [
 
 [[package]]
 name = "hew-auth"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "argon2",
  "getrandom 0.4.4",
@@ -1670,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "hew-browser-compiler"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "hew-analysis",
  "hew-cabi",
@@ -1693,7 +1693,7 @@ dependencies = [
 
 [[package]]
 name = "hew-cabi"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "libc",
  "proptest",
@@ -1701,14 +1701,14 @@ dependencies = [
 
 [[package]]
 name = "hew-calendar"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "time",
 ]
 
 [[package]]
 name = "hew-capability-gen"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1718,7 +1718,7 @@ dependencies = [
 
 [[package]]
 name = "hew-cli"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "base64 0.23.1",
  "cc",
@@ -1795,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "hew-codec"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "ayaml",
  "base64 0.23.1",
@@ -1811,7 +1811,7 @@ dependencies = [
 
 [[package]]
 name = "hew-codegen-rs"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "cc",
  "gimli",
@@ -1840,7 +1840,7 @@ dependencies = [
 
 [[package]]
 name = "hew-codegen-wasm"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "hew-cabi",
  "hew-codec",
@@ -1856,7 +1856,7 @@ dependencies = [
 
 [[package]]
 name = "hew-compile"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "hew-expand",
  "hew-hir",
@@ -1876,11 +1876,11 @@ dependencies = [
 
 [[package]]
 name = "hew-debug-abi"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 
 [[package]]
 name = "hew-expand"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "hew-lexer",
  "hew-parser",
@@ -1889,7 +1889,7 @@ dependencies = [
 
 [[package]]
 name = "hew-hir"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "hew-parser",
  "hew-types",
@@ -1898,7 +1898,7 @@ dependencies = [
 
 [[package]]
 name = "hew-lexer"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "logos",
  "proptest",
@@ -1909,7 +1909,7 @@ dependencies = [
 
 [[package]]
 name = "hew-lib"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "hew-runtime",
  "hew-std",
@@ -1917,7 +1917,7 @@ dependencies = [
 
 [[package]]
 name = "hew-live"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "clap",
  "hew-cabi",
@@ -1942,7 +1942,7 @@ dependencies = [
 
 [[package]]
 name = "hew-lsp"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "clap",
  "dashmap",
@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "hew-mir"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "hew-debug-abi",
  "hew-hir",
@@ -1979,7 +1979,7 @@ dependencies = [
 
 [[package]]
 name = "hew-observe"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "clap",
  "crossterm",
@@ -1996,7 +1996,7 @@ dependencies = [
 
 [[package]]
 name = "hew-observe-protocol"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2004,7 +2004,7 @@ dependencies = [
 
 [[package]]
 name = "hew-parity-gen"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "arbitrary",
  "hew-compile",
@@ -2012,7 +2012,7 @@ dependencies = [
 
 [[package]]
 name = "hew-parser"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "finl_unicode",
  "hew-lexer",
@@ -2027,7 +2027,7 @@ dependencies = [
 
 [[package]]
 name = "hew-pkg"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "base64 0.23.1",
  "cargo-config2",
@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "hew-program-compiler"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "hew-browser-compiler",
  "hew-cabi",
@@ -2069,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "hew-runtime"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -2138,7 +2138,7 @@ dependencies = [
 
 [[package]]
 name = "hew-signature"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -2153,7 +2153,7 @@ dependencies = [
 
 [[package]]
 name = "hew-sir"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "hew-codec",
  "hew-hir",
@@ -2165,7 +2165,7 @@ dependencies = [
 
 [[package]]
 name = "hew-std"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "aes-gcm",
  "aws-lc-rs",
@@ -2216,14 +2216,14 @@ dependencies = [
 
 [[package]]
 name = "hew-supervision"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "rustc-hash",
 ]
 
 [[package]]
 name = "hew-symbolize"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "addr2line",
  "crc32fast",
@@ -2237,7 +2237,7 @@ dependencies = [
 
 [[package]]
 name = "hew-test-runner"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "getrandom 0.4.4",
  "hew-analysis",
@@ -2254,7 +2254,7 @@ dependencies = [
 
 [[package]]
 name = "hew-testutil"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "libc",
  "serde",
@@ -2265,7 +2265,7 @@ dependencies = [
 
 [[package]]
 name = "hew-types"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "heck 0.5.0",
  "hew-cabi",
@@ -2288,7 +2288,7 @@ dependencies = [
 
 [[package]]
 name = "hew-wasm"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "hew-analysis",
  "hew-compile",
@@ -2306,7 +2306,7 @@ dependencies = [
 
 [[package]]
 name = "hew-wasm-ir"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "hew-cabi",
  "rustc-hash",
@@ -6031,7 +6031,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.16.0-rc1"
+version = "0.16.0-rc2"
 dependencies = [
  "hew-cabi",
  "hew-compile",

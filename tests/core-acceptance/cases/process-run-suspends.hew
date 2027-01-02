@@ -18,6 +18,14 @@ fn wait_for(path: string) {
     }
 }
 
+fn wait_for_text(path: string) {
+    scope within 10s {
+        while (fs.read(path) handle _ { "" }) == "" {
+            sleep(1ms);
+        }
+    }
+}
+
 fn main() {
     let args = os.args();
     if args.len() > 1 {
@@ -52,13 +60,16 @@ fn main() {
     assert(output.stdout == expected && output.stderr == expected);
     assert(process.run("echo shell").expect("shell").status == process.ExitStatus.Exited(0));
     let marker = f"{os.temp_dir()}/hew-process-cancel-{os.pid()}";
-    let cancelled = scope within 500ms {
-        process.run_argv(args[0], ["cancel", marker]).expect("cancel child");
+    // Cancel the command only once its child has written its PID.
+    let cancelled = scope {
+        let _ = fork process.run_argv(args[0], ["cancel", marker]);
+        wait_for_text(marker);
+        panic("cancel the command");
         false
     } handle failure {
         match failure {
-            .Deadline { message } => true,
-            .Fault { message } => panic(message),
+            .Deadline { message } => panic(message),
+            .Fault { message } => message == "cancel the command",
         }
     };
     assert(cancelled);

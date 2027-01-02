@@ -867,8 +867,7 @@ non-declarable = [
   "hew_actor_stream_poll_release",
   "hew_actor_stream_request",
   "hew_actor_stream_result",
-  "hew_actor_submit_init_in_place",
-  "hew_actor_submit_init_inline",
+  "hew_actor_submit_direct",
   "hew_actor_submit_native",
   "hew_actor_submit_native_inline",
   "hew_actor_submit_native_terminal",
@@ -4081,7 +4080,7 @@ result-retention = "transferred"
 [[ownership.contracts]]
 symbol = "hew_http_request_hew"
 result = "fresh"
-params = ["borrow", "borrow", "borrow", "borrow"]
+params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
 resource-result-type = "std.net.http.client.Response"
 release-symbol = "hew_http_response_free"
 discharge-depth = "deep"

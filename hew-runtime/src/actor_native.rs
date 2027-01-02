@@ -511,6 +511,13 @@ pub(crate) unsafe fn poll_turn_stop(running: *const crate::coro_state::HewCoroSt
     }
 }
 
+/// Whether the turn this thread runs is asked to end.
+pub(crate) fn turn_is_ending() -> bool {
+    crate::turn_wait::turn_actor()
+        // SAFETY: this is the activation owner, which pins the mailbox.
+        .is_some_and(|actor| unsafe { turn_stop_requested(actor) })
+}
+
 /// Whether `running` is the turn's own code, not its cleanup.
 ///
 /// # Safety
@@ -550,9 +557,10 @@ pub(crate) unsafe fn note_yield(running: *const crate::coro_state::HewCoroState)
     }
 }
 
-/// Whether the parked turn of `actor` gave way in its cleanup, so that it must
-/// go on before it can be cancelled. A close has no waits: it parks only where
-/// it gives way, and its wake comes at once.
+/// Whether the last yield on the turn of `actor` was in its cleanup. If the
+/// turn parked there, it must go on before it can be cancelled, and its wake is
+/// pending: a close has no waits. Without one the turn went on after the yield,
+/// which was that of a generator it read, and parked elsewhere.
 ///
 /// # Safety
 /// The caller owns the activation, which keeps the checked invocation live.

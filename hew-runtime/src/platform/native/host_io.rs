@@ -428,7 +428,7 @@ pub(crate) unsafe fn try_start_imported_actor_call(
     reply_size: usize,
     deadline_ns: i64,
     waker: *const HewWaker,
-    mode: crate::request_state::RequestAdmission,
+    kind: crate::request_state::RequestKind,
 ) -> Option<ImportedActorCall> {
     let hooks = node_hooks::get()?;
     let service = crate::lifetime::local_handles::current_imported_actor(token)?;
@@ -442,7 +442,7 @@ pub(crate) unsafe fn try_start_imported_actor_call(
             reply_size,
             deadline_ns,
             waker,
-            mode,
+            kind,
         )
     };
     Some(ImportedActorCall {
@@ -451,6 +451,23 @@ pub(crate) unsafe fn try_start_imported_actor_call(
         operation,
         request: envelope,
     })
+}
+
+#[inline]
+pub(crate) fn refuse_direct_imported_actor(
+    token: HewLocalPidId,
+    dispatch: *const std::ffi::c_void,
+    message: i32,
+) -> Option<crate::internal::types::AskError> {
+    let hooks = node_hooks::get()?;
+    let service = crate::lifetime::local_handles::current_imported_actor(token)?;
+    Some((hooks.refuse_direct)(&service, dispatch, message))
+}
+
+#[inline]
+pub(crate) fn is_imported_actor(token: HewLocalPidId) -> bool {
+    node_hooks::get().is_some()
+        && crate::lifetime::local_handles::current_imported_actor(token).is_some()
 }
 
 pub(crate) struct ImportedActorBinding {

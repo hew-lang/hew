@@ -227,7 +227,10 @@ impl Case {
         let mut plans = Vec::new();
         for row in self.rows() {
             let clock = match &row.schedule {
-                None if !needs_threads => Some(schedule::Clock::Lagging),
+                None if !needs_threads && self.not_starved.is_some() => {
+                    Some(schedule::Clock::Lagging)
+                }
+                None if !needs_threads => Some(schedule::Clock::Starved),
                 Some(schedule) if schedule.is_empty() => Some(schedule::Clock::Exact),
                 _ => None,
             };
@@ -593,8 +596,10 @@ fn print_schedules(selected: &[&Case], options: &Options) {
     if let Some(seed) = options.seed {
         println!(
             "core-acceptance schedules: seeds {seed:#x}..={:#x} on the deterministic driver; \
-             threads cases let the clock run up to {} ms ahead of ready work",
+             threads cases let the clock run up to {} ms ahead of ready work, and {} ms \
+             with a not_starved reason",
             seed.wrapping_add(options.repeat as u64 - 1),
+            schedule::STARVED_LAG_MS,
             schedule::HOST_LAG_MS,
         );
         for case in selected {

@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 #[path = "cancel_token_wake.rs"]
 mod wake;
+pub(crate) use wake::cancel_observer_is_exclusive;
 pub use wake::{hew_cancel_observe, hew_cancel_unobserve, HewCancelObserver};
 
 // ── Cancellation tokens ─────────────────────────────────────────────────
@@ -81,7 +82,7 @@ impl HewCancellationToken {
     /// The reason of the nearest requested boundary that has reached this
     /// token, or zero. Losing a race never masks cancellation of an enclosing
     /// operation.
-    fn reached_reason(&self) -> i32 {
+    pub(super) fn reached_reason(&self) -> i32 {
         let own = if token_state(self).is_requested() {
             self.reason.load(Ordering::Acquire)
         } else {

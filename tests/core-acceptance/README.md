@@ -78,11 +78,12 @@ is still linked and run. CI reuses main's objects for pull requests only.
 
 `cargo xtask core-acceptance --case ID --repeat N` compiles once and runs the
 case under `N` seeds of the deterministic driver instead of its rows. A
-`threads` row also lets the clock run up to 100 ms ahead of ready work, as a
-loaded host does; a `driver` row on the default schedule keeps the exact clock.
+`threads` row also lets the clock run up to 3 s ahead of ready work, as a host
+with hardly any processor time does, or up to 100 ms with a `not_starved` reason;
+a `driver` row on the default schedule keeps the exact clock.
 A failure prints a `REPLAY` command with its seed. If such a failure shows only
-that work started later than a short `sleep` or deadline assumed, the case needs
-the `driver` engine instead of `threads`. Rows that name a schedule, and cases
+that work started later than a short `sleep` or deadline assumed, let the case
+wait for the event instead, or give it a `not_starved` reason. Rows that name a schedule, and cases
 that run only on `threads`, stay as declared and are listed as `UNSEEDED`. A
 program the runner had to end counts as `timed-out`, apart from `failed`.
 `--suite safety --repeat N` repeats the rows on worker threads.

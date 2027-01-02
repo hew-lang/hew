@@ -35,6 +35,7 @@
 import std.fs;
 
 import std.net.mime;
+import std.net.tls;
 
 /// An opaque HTTP response handle.
 ///
@@ -259,6 +260,11 @@ impl Response {
 ///
 /// Once admitted, a request waits for its response across shutdown.
 ///
+/// With `key_exchange: .PostQuantum` the request fails unless the URL is
+/// `https://` and the server has a post-quantum key exchange; redirects must
+/// meet the same rule. A WebAssembly host makes its own connections, so there
+/// it is always `InvalidRequest`.
+///
 /// The `body` is text or `bytes`; GET, HEAD and DELETE send none.
 /// Each header entry is a `(name, value)` pair, e.g. `("Accept", "application/json")`.
 ///
@@ -273,9 +279,13 @@ impl Response {
 /// }
 /// ```
 #[io_timeout]
-pub fn request(method: string, url: string, body: dyn fs.Contents = "", headers: Vec<(string, string)> = []) -> Response fails HttpError {
+pub fn request(method: string, url: string, body: dyn fs.Contents = "", headers: Vec<(string, string)> = [], key_exchange: tls.KeyExchange = .Any) -> Response fails HttpError {
+    let post_quantum: i32 = match key_exchange {
+        .Any => 0,
+        .PostQuantum => 1,
+    };
     let response = unsafe {
-        hew_http_request_hew(method, url, body.contents(), headers)
+        hew_http_request_hew(method, url, body.contents(), headers, post_quantum)
     };
     if response.status() < 0 {
         let kind = unsafe {
@@ -316,8 +326,8 @@ pub fn request(method: string, url: string, body: dyn fs.Contents = "", headers:
 /// }
 /// ```
 #[io_timeout]
-pub fn get(url: string) -> Response fails HttpError {
-    request("GET", url)?
+pub fn get(url: string, key_exchange: tls.KeyExchange = .Any) -> Response fails HttpError {
+    request("GET", url, key_exchange: key_exchange)?
 }
 
 /// Perform an HTTP POST request with a text or `bytes` body and return a
@@ -334,13 +344,13 @@ pub fn get(url: string) -> Response fails HttpError {
 /// }
 /// ```
 #[io_timeout]
-pub fn post(url: string, body: dyn fs.Contents, content_type: mime.ContentType) -> Response fails HttpError {
-    request("POST", url, body, [("Content-Type", f"{content_type}")])?
+pub fn post(url: string, body: dyn fs.Contents, content_type: mime.ContentType, key_exchange: tls.KeyExchange = .Any) -> Response fails HttpError {
+    request("POST", url, body, [("Content-Type", f"{content_type}")], key_exchange)?
 }
 
 // ── FFI bindings (implementation detail) ──────────────────────────────
 extern "C" {
-    fn hew_http_request_hew(method: string, url: string, body: bytes, headers: Vec<(string, string)>) -> Response;
+    fn hew_http_request_hew(method: string, url: string, body: bytes, headers: Vec<(string, string)>, key_exchange: i32) -> Response;
     fn hew_http_last_error() -> string;
     fn hew_http_last_error_kind() -> i32;
     fn hew_http_last_error_limit() -> i64;

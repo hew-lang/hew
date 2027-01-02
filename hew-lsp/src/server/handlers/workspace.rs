@@ -73,7 +73,7 @@ pub(crate) fn code_lens(
     let doc = server.documents.get(uri)?;
 
     let path = uri.to_checked_file_path()?;
-    let file = normalize_workspace_path(&path).display().to_string();
+    let file = normalize_workspace_path(&path);
     non_empty(build_code_lenses(&doc, &file, &server.test_seeds))
 }
 

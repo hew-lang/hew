@@ -461,7 +461,7 @@ fn lsp_test_failure_diagnostic_and_seeded_rerun_roundtrip() {
         .iter()
         .find(|diagnostic| diagnostic["source"] == "hew test")
         .unwrap();
-    assert_eq!(diagnostic["range"]["start"]["line"], 1);
+    assert_eq!(diagnostic["range"]["start"]["line"], 1, "{diagnostic}");
     assert_eq!(diagnostic["range"]["start"]["character"], 13);
     assert!(diagnostic["message"].as_str().unwrap().contains("left: 1"));
     assert!(diagnostic["message"].as_str().unwrap().contains("right: 2"));

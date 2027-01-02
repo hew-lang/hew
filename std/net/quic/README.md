@@ -78,7 +78,7 @@ deployed client uses `new_client()`, which verifies the server's certificate.
 
 | Function                                         | Description                                                                            |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------- |
-| `quic.new_client(trust)`                         | Create a client that verifies servers; `trust` is a `tls.Trust`, `.Bundled` by default |
+| `quic.new_client(trust, key_exchange)`           | Create a client that verifies servers; `trust` is a `tls.Trust`, `.Bundled` by default. `key_exchange: .PostQuantum` refuses servers without a post-quantum key exchange |
 | `quic.new_insecure_client()`                     | Create a development client that accepts any certificate                               |
 | `quic.new_server(addr, .Pem(cert_pem, key_pem))` | Bind a server endpoint with your certificate                                           |
 | `quic.new_server(addr, .SelfSigned)`             | Bind a development server endpoint                                                     |

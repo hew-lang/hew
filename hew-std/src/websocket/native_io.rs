@@ -52,7 +52,7 @@ pub unsafe extern "C" fn hew_async_ws_connect(
     // SAFETY: the caller lends the descriptor; the job owns its inputs.
     unsafe {
         submit_connect_job(waker, move |cancellation| {
-            let options = ConnectOptions::new(&protocols, trust, &pem, handshake_ms, io_ms);
+            let options = ConnectOptions::new(&protocols, trust, &pem, handshake_ms, io_ms)?;
             connect(&url, &options, Some(cancellation))
         })
     }

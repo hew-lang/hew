@@ -11,14 +11,14 @@
 //! serves at most [`MAX_CONNECTIONS`] clients at once. The default listener
 //! leaves further clients in the backlog. Explicit limits reject excess clients.
 
-use super::runtime::record_failure;
+use super::runtime::{record_failure, sink_pair};
 pub use super::server_entries::*;
 use crate::bind_addr::normalize_bind_addr;
 use crate::managed_bytes::bytes_view;
 use crate::network_runtime::runtime;
 use bytes::Bytes;
 use connection::{plain_response, Body, Content, Outgoing, Wire};
-use hew_cabi::sink::{set_last_error, HewSink};
+use hew_cabi::sink::set_last_error;
 use hew_cabi::string::{string_as_str, HewString};
 use hew_runtime::async_io::library::{
     self, start_operation, take_library_result, LibraryOperation, OperationKind,
@@ -26,6 +26,7 @@ use hew_runtime::async_io::library::{
 use hew_runtime::async_io::HewAsyncIo;
 use hew_runtime::bytes::BytesTriple;
 use hew_runtime::stream::library::content_sink;
+use hew_runtime::stream::HewStreamPair;
 use hew_runtime::wake::HewWaker;
 use http_body::Body as _;
 use hyper::body::Incoming;
@@ -1085,7 +1086,7 @@ pub unsafe extern "C" fn hew_async_http_take_respond(
 /// cancelled turn leaves the
 /// body unfinished: the connection closes without the body's end.
 ///
-/// Returns a `*mut HewSink`, or null on error.
+/// Returns a pair that holds only the sink, or null on error.
 ///
 /// # Safety
 ///
@@ -1097,7 +1098,7 @@ pub unsafe extern "C" fn hew_http_respond_stream(
     req: *mut HewHttpRequest,
     status: i32,
     content_type: *const HewString,
-) -> *mut HewSink {
+) -> *mut HewStreamPair {
     clear_listen_error();
     let deadline_ns = hew_runtime::io_deadline::current_deadline_ns();
     if hew_runtime::io_deadline::deadline_expired(deadline_ns) {
@@ -1143,7 +1144,7 @@ pub unsafe extern "C" fn hew_http_respond_stream(
         Content::Streamed(reader),
         outgoing,
     ));
-    sink
+    sink_pair(sink)
 }
 
 #[cfg(test)]

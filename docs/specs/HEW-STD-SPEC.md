@@ -109,7 +109,7 @@ Signatures the rules fix:
 | `observe.barrier()` | `-> Result<(), ObserveError>` |
 | `http.Server.accept()` | `-> Result<Request, NetError>` |
 | `Request.respond(…)` | consumes the request; `-> Result<(), NetError>` |
-| `Request.respond_stream(…)` | consumes the request; `-> Result<Sink<string>, NetError>` |
+| `Request.respond_stream(…)` | consumes the request; `-> Result<Sink<T>, NetError>`, where `T` is `string` or `bytes` |
 | `json.decode<T>(text)` | `-> Result<T, wire.DecodeError>` |
 
 **No error is reported by a side channel.** A module does not expose a

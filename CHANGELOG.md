@@ -23,6 +23,7 @@
 - A turn that starts many long computations spreads them over more workers, so they finish sooner. A worker that already has computations under way now leaves queued ones to workers that sleep.
 - A forked task that waits, for example in `sleep` or an actor call, takes about a third of the memory while it waits: 24 MB instead of 65 MB for 10,000 tasks. This holds when the function that waits is called only by name from tasks, is not called in a loop, and has no loop of its own that runs without waiting.
 - Copying a value of an `indirect enum` that holds only plain data no longer copies the whole tree. The copies share their nodes, so a program that walks or edits syntax trees runs faster and uses less memory; an interpreter that evaluates an expression tree took less than half the time. `hew check --show-costs` reports such a copy as `retain`.
+- `hew pkg info` shows the Hew versions a package's newest version supports. When that version doesn't support the Hew you run, it names the newest one that does.
 
 ### Changed (breaking)
 
@@ -1101,7 +1102,7 @@ span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
 - A `defer` in a `fork` or a call-once closure can use a captured string, list
   or other owned value. The compiler stopped with an internal error.
 - A fixed array can hold functions, as in `let steps: [fn(i64) -> i64; 2] =
-  [|x| x + 1, double];`. Each such array ended in an internal compiler error,
+[|x| x + 1, double];`. Each such array ended in an internal compiler error,
   and so did a repeat such as `[|x| x + 1; 3]` for a list of functions.
 - A pipe written with a generator or function type, such as
   `Sink<Generator<string, ()>>`, takes any value a parameter of that type
@@ -1142,7 +1143,7 @@ span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
   with the generator. The run ended with a wait cycle that wasn't there.
 - A `scope` block or its `handle` block can have a local of the enclosing code
   as its value while later code still uses that local. Before, `let r = scope {
-  work() } handle failure { fallback };` followed by a use of `fallback` stopped
+work() } handle failure { fallback };` followed by a use of `fallback` stopped
   the compiler with an internal error, and `scope { kept }` was refused as a
   use after a move.
 - A supervised child that waits for the shutdown comes back when `terminate` ends

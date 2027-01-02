@@ -1,6 +1,6 @@
 {
   "name": "@hew-lang/wasm-host",
-  "version": "0.16.0",
+  "version": "0.16.0-rc1",
   "description": "Runs compiled Hew programs in browsers, WebViews and Node against the shared Hew runtime module",
   "type": "module",
   "exports": {

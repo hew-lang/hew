@@ -1442,11 +1442,12 @@ mod tests {
         fn request(&self, host: &str) -> String {
             let mut stream = std::net::TcpStream::connect(self.addr).expect("connect");
             let mut response = String::new();
-            // A dropped connection can fail either call.
-            let _ = write!(
-                stream,
-                "GET /api/actors HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-            );
+            let request =
+                format!("GET /api/actors HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+            // In one write: the system can hold back the rest of a request that
+            // is sent in parts for longer than the server waits. A dropped
+            // connection can fail either call.
+            let _ = stream.write_all(request.as_bytes());
             let _ = stream.read_to_string(&mut response);
             response
         }

@@ -151,7 +151,7 @@ impl FaultDiagnostic {
         }
         let record: *const FailureRecord = {
             let mut record = record.lock();
-            crate::failure_record::name_frames(&mut record);
+            crate::failure_record::name_frames(&mut record, crate::symtab_abi::function_at_sorted);
             &raw const **record
         };
         // SAFETY: the record is boxed in this diagnostic, which outlives the
@@ -1126,7 +1126,7 @@ unsafe fn set_site(
                     // A return address is one past the actual call.
                     // SAFETY: the caller retains this image's complete tables.
                     let function = unsafe {
-                        crate::symtab_abi::function_at_in(
+                        crate::symtab_abi::function_at_in_sorted(
                             files,
                             symbols,
                             frame.pc.saturating_sub(1),
@@ -1434,7 +1434,7 @@ pub(crate) fn raise_trap(code: i32) {
     }
     let record = origin_record(code);
     let mut named = record;
-    crate::failure_record::name_frames(&mut named);
+    crate::failure_record::name_frames(&mut named, crate::symtab_abi::function_at_sorted);
     // SAFETY: the record is live for the call.
     unsafe { raise_record(&raw const *named) };
     CRASH_CAUSE.with(|cause| *cause.borrow_mut() = Some((named, false, None)));
@@ -1574,7 +1574,7 @@ pub(crate) fn report_trap_code(code: i32) {
         (record, owner)
     } else {
         let mut record = origin_record(code);
-        crate::failure_record::name_frames(&mut record);
+        crate::failure_record::name_frames(&mut record, crate::symtab_abi::function_at_sorted);
         // SAFETY: the record is live for the call.
         unsafe { raise_record(&raw const *record) };
         (*record, None)

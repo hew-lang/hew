@@ -65,7 +65,7 @@ pub(crate) fn begin(record: &mut FailureRecord, fault: Fault, thread: ThreadLabe
 /// location, publish the record as the last failure and render it into
 /// `text`.
 pub(crate) fn finish<'b>(record: &mut FailureRecord, text: &'b mut [u8]) -> &'b [u8] {
-    failure_record::name_frames(record);
+    failure_record::name_frames(record, crate::symtab_abi::function_at);
     if let Some((file, line)) = record
         .frames()
         .iter()

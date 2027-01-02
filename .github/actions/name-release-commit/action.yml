@@ -15,5 +15,6 @@ runs:
         RELEASE_TAG: ${{ inputs.tag }}
       run: |
         set -euo pipefail
+        head="$(git rev-parse HEAD)"
         tagged="$(git rev-parse --quiet --verify "refs/tags/${RELEASE_TAG}^{commit}" || true)"
-        [[ "${tagged}" == "$(git rev-parse HEAD)" ]] || git tag --no-sign "${RELEASE_TAG}"
+        [[ "${tagged}" == "${head}" ]] || git tag --no-sign "${RELEASE_TAG}"

@@ -294,9 +294,13 @@ pub fn connect(url: string, options: ConnectOptions) -> Conn fails net.NetError 
         tls.Trust.Bundled => (0, bytes.new()),
         tls.Trust.Pem(document) => (1, document),
     };
+    let key_exchange: i32 = match options.tls.key_exchange {
+        tls.KeyExchange.Any => 0,
+        tls.KeyExchange.PostQuantum => 2,
+    };
     let protocols = options.subprotocols.join(",");
     let conn = unsafe {
-        hew_ws_connect(url, protocols, trust, pem, handshake_ms, io_ms)
+        hew_ws_connect(url, protocols, trust + key_exchange, pem, handshake_ms, io_ms)
     };
     if unsafe {
         hew_ws_conn_is_valid(conn)

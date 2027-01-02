@@ -402,38 +402,31 @@ fn redirect_policy() -> reqwest::redirect::Policy {
 }
 
 #[cfg(not(target_family = "wasm"))]
-/// The process's client, which keeps its connections between requests.
-fn http_client() -> Result<Client, String> {
-    static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-    HTTP_CLIENT
+/// The process's client for requests like this one. Requests that require a
+/// post-quantum key exchange have clients of their own, so they never use a
+/// connection made without one. A client that doesn't `keep` its connections
+/// opens one for each request.
+fn http_client(post_quantum: bool, keep: bool) -> Result<Client, String> {
+    static CLIENTS: [OnceLock<Result<Client, String>>; 4] = [const { OnceLock::new() }; 4];
+    CLIENTS[usize::from(post_quantum) * 2 + usize::from(keep)]
         .get_or_init(|| {
-            build_client(|builder| {
+            let mut builder = hew_runtime::generator::host("use the network", Client::builder)
+                .redirect(redirect_policy());
+            if post_quantum {
+                let tls = post_quantum_tls().map_err(|error| error.to_string())?;
+                builder = builder.https_only(true).tls_backend_preconfigured(tls);
+            }
+            builder = if keep {
                 builder.connector_layer(tower::util::MapResponseLayer::new(|connection| {
                     let _ = OPENED.try_with(|opened| opened.set(local_addr(&connection)));
                     connection
                 }))
-            })
+            } else {
+                builder.pool_max_idle_per_host(0)
+            };
+            builder.build().map_err(|error| error.to_string())
         })
         .clone()
-}
-
-#[cfg(not(target_family = "wasm"))]
-/// A client that opens a connection for each request.
-fn unpooled_client() -> Result<Client, String> {
-    static UNPOOLED_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-    UNPOOLED_CLIENT
-        .get_or_init(|| build_client(|builder| builder.pool_max_idle_per_host(0)))
-        .clone()
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn build_client(
-    configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
-) -> Result<Client, String> {
-    let builder = hew_runtime::generator::host("use the network", Client::builder);
-    configure(builder.redirect(redirect_policy()))
-        .build()
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -462,6 +455,7 @@ fn address_of(connection: &Connected) -> Option<std::net::SocketAddr> {
 async fn send(
     client: &Client,
     request: reqwest::Request,
+    post_quantum: bool,
 ) -> Result<reqwest::Response, HttpFailure> {
     let failure = |error: reqwest::Error| HttpFailure::from_reqwest(&error, error.to_string());
     let started = std::time::Instant::now();
@@ -481,7 +475,7 @@ async fn send(
             if let Some(timeout) = again.timeout_mut() {
                 *timeout = timeout.saturating_sub(started.elapsed());
             }
-            let client = unpooled_client().map_err(HttpFailure::connect)?;
+            let client = http_client(post_quantum, false).map_err(HttpFailure::connect)?;
             client.execute(again).await.map_err(failure)
         }
         (answer, _) => answer.map_err(failure),
@@ -522,6 +516,19 @@ fn closed_unanswered(error: &reqwest::Error, opened: Option<std::net::SocketAddr
     false
 }
 
+#[cfg(not(target_family = "wasm"))]
+/// Trust the certificates that reqwest trusts by default: the system's.
+fn post_quantum_tls() -> Result<rustls::ClientConfig, rustls::Error> {
+    let builder = crate::tls::client_builder(crate::tls::KeyExchange::PostQuantum)?;
+    let verifier = rustls_platform_verifier::Verifier::new(Arc::clone(builder.crypto_provider()))?;
+    let mut config = builder
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
+}
+
 /// The longest body that a program reads as one value.
 pub(super) const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
@@ -530,6 +537,8 @@ pub(super) struct Outbound {
     pub url: String,
     pub body: Option<Vec<u8>>,
     pub headers: Vec<(String, String)>,
+    /// Refuse a server that has no post-quantum key exchange.
+    pub post_quantum: bool,
 }
 
 pub(super) struct Reply {
@@ -561,7 +570,7 @@ async fn execute_request(
             )))
         }
     };
-    let client = http_client().map_err(HttpFailure::connect)?;
+    let client = http_client(outbound.post_quantum, true).map_err(HttpFailure::connect)?;
     let mut request = client.request(method.clone(), &outbound.url);
     for (name, value) in &outbound.headers {
         request = request.header(name, value);
@@ -575,7 +584,7 @@ async fn execute_request(
     let request = request
         .build()
         .map_err(|error| HttpFailure::from_reqwest(&error, error.to_string()))?;
-    let response = send(&client, request).await?;
+    let response = send(&client, request, outbound.post_quantum).await?;
     let status = response.status().as_u16();
     let headers = capture_headers(response.headers())?;
     Ok(Reply {
@@ -616,6 +625,7 @@ fn send_request(
         url: url.to_owned(),
         body: body.map(<[u8]>::to_vec),
         headers: headers.to_vec(),
+        post_quantum: false,
     };
     let runtime = match runtime() {
         Ok(runtime) => runtime,
@@ -797,6 +807,7 @@ pub(super) unsafe fn outbound_from_hew(
     url: *const HewString,
     body: *const BytesTriple,
     headers: *mut HewVec,
+    key_exchange: i32,
 ) -> Result<Outbound, HttpFailure> {
     // SAFETY: headers follows this function's documented tuple vector ABI.
     let headers = unsafe { parse_headers_from_hew_tuple_vec(headers) }?;
@@ -813,6 +824,7 @@ pub(super) unsafe fn outbound_from_hew(
         url: url.to_owned(),
         body: Some(body.to_vec()),
         headers,
+        post_quantum: key_exchange != 0,
     })
 }
 
@@ -844,7 +856,8 @@ pub(super) fn run_until_interrupted<T: std::any::Any + Send>(
 
 #[cfg(not(target_family = "wasm"))]
 /// Send a request and wait for the head of its answer. The request is dropped
-/// when its caller gives up.
+/// when its caller gives up. A `key_exchange` other than 0 refuses a server that
+/// has no post-quantum key exchange.
 ///
 /// # Safety
 ///
@@ -857,12 +870,13 @@ pub unsafe extern "C" fn hew_async_http_send(
     url: *const HewString,
     body: *const BytesTriple,
     headers: *mut HewVec,
+    key_exchange: i32,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
     // SAFETY: the descriptor and inputs are live through synchronous admission.
     unsafe {
         start_operation(waker, OperationKind::Connect, |operation| {
-            let outbound = match outbound_from_hew(method, url, body, headers) {
+            let outbound = match outbound_from_hew(method, url, body, headers, key_exchange) {
                 Ok(outbound) => outbound,
                 Err(error) => return operation.complete(Err::<Reply, _>(error)),
             };
@@ -1395,6 +1409,7 @@ mod tests {
                 url,
                 body: None,
                 headers: Vec::new(),
+                post_quantum: false,
             };
             let reply = execute_request(outbound, limit, timeout).await?;
             let body = reply.body.receive(Arrived::whole).await?;
@@ -2035,6 +2050,55 @@ mod tests {
         );
     }
 
+    fn post_quantum_get(url: String) -> Result<Reply, HttpFailure> {
+        runtime().unwrap().block_on(execute_request(
+            Outbound {
+                method: "GET".to_owned(),
+                url,
+                body: None,
+                headers: Vec::new(),
+                post_quantum: true,
+            },
+            MAX_BODY_BYTES,
+            Some(Duration::from_secs(5)),
+        ))
+    }
+
+    #[test]
+    fn a_post_quantum_request_refuses_every_other_connection() {
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "http::client::tests::a_post_quantum_request_refuses_every_other_connection",
+            &[("NO_PROXY", "*"), ("no_proxy", "*")],
+            || {
+                let (port, server) = crate::tls::tests::serve_classical_peer();
+                let refused = post_quantum_get(format!("https://localhost:{port}/"));
+                assert_eq!(refused.err().unwrap().kind, HTTP_ERR_CONNECT);
+                server.join().expect("classical peer");
+
+                // A hybrid server gets as far as its untrusted certificate.
+                let (port, server) = crate::tls::tests::serve_untrusted_peer();
+                let refused = post_quantum_get(format!("https://localhost:{port}/"));
+                assert_eq!(refused.err().unwrap().kind, HTTP_ERR_CONNECT);
+                assert_eq!(
+                    server.join().expect("hybrid peer"),
+                    rustls::NamedGroup::X25519MLKEM768,
+                );
+
+                // So does the client that sends a request again.
+                let (port, server) = crate::tls::tests::serve_classical_peer();
+                let again = http_client(true, false).unwrap();
+                let refused = runtime()
+                    .unwrap()
+                    .block_on(again.get(format!("https://localhost:{port}/")).send());
+                assert!(refused.unwrap_err().is_connect());
+                server.join().expect("classical peer");
+
+                let plain = post_quantum_get("http://localhost:1/".to_owned());
+                assert_eq!(plain.err().unwrap().kind, HTTP_ERR_INVALID_REQUEST);
+            },
+        );
+    }
+
     #[test]
     fn get_invalid_url_returns_transport_error() {
         let url = CString::new("http://[::1]:0/this-will-fail").unwrap();
@@ -2178,7 +2242,14 @@ mod tests {
         // SAFETY: the inputs outlive the submission, and the operation is a send.
         unsafe {
             Pending::start(|waker| {
-                hew_async_http_send(method.as_ptr(), url.as_ptr(), ptr::null(), headers, waker)
+                hew_async_http_send(
+                    method.as_ptr(),
+                    url.as_ptr(),
+                    ptr::null(),
+                    headers,
+                    0,
+                    waker,
+                )
             })
             .take(ptr::null_mut(), hew_async_http_take_response)
         }
@@ -2194,7 +2265,14 @@ mod tests {
         let headers = unsafe { make_tuple_vec(&[]) };
         // SAFETY: the inputs outlive the submission.
         let pending = Pending::start(|waker| unsafe {
-            hew_async_http_send(method.as_ptr(), url.as_ptr(), ptr::null(), headers, waker)
+            hew_async_http_send(
+                method.as_ptr(),
+                url.as_ptr(),
+                ptr::null(),
+                headers,
+                0,
+                waker,
+            )
         });
         // SAFETY: the submission copied the headers.
         unsafe { hew_cabi::vec::hew_vec_free(headers) };
@@ -2587,6 +2665,7 @@ mod tests {
                     ptr::null(),
                     ptr::null(),
                     ptr::null_mut(),
+                    0,
                     waker,
                 )
             });
@@ -2816,6 +2895,7 @@ mod tests {
                     url,
                     body: None,
                     headers: Vec::new(),
+                    post_quantum: false,
                 },
                 16,
                 Some(Duration::from_secs(5)),
@@ -2910,6 +2990,7 @@ mod tests {
                     url: format!("http://{hops_addr}/start"),
                     body: None,
                     headers: Vec::new(),
+                    post_quantum: false,
                 },
                 MAX_BODY_BYTES,
                 Some(Duration::from_secs(5)),

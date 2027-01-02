@@ -150,6 +150,56 @@ fn message_release_symbol(actor: ActorId, message: u32) -> String {
     symbol(actor, &format!("message_{message}_release"))
 }
 
+/// Whether `handler`'s parameter types contain no transfer provider (`Rc`/`Weak`,
+/// closure, trait object, generator, actor call, stream, sink, task, or encoded
+/// data). A local non-blocking one-way send of a provider-free payload can never
+/// return `TransferPending` or `WouldWait`, so it submits directly without a
+/// wait edge or call state machine.
+fn handler_is_provider_free(module: &PhysicalModule, handler: &SemActorHandler) -> bool {
+    let mut seen = BTreeSet::new();
+    handler
+        .params
+        .iter()
+        .all(|ty| ty_is_provider_free(module, ty, &mut seen))
+}
+
+fn ty_is_provider_free(
+    module: &PhysicalModule,
+    ty: &ResolvedTy,
+    seen: &mut BTreeSet<ResolvedTy>,
+) -> bool {
+    if !seen.insert(ty.clone()) {
+        return true;
+    }
+    let Some(row) = module.managed_types.get(ty) else {
+        return false;
+    };
+    use hew_mir::physical::ManagedStorageShape as Shape;
+    match &row.shape {
+        Shape::Scalar | Shape::Handle(_) | Shape::String | Shape::Bytes => true,
+        Shape::Vector { element }
+        | Shape::Array { element, .. }
+        | Shape::Slice { element }
+        | Shape::Set { element } => ty_is_provider_free(module, element, seen),
+        Shape::Map { key, value } => {
+            ty_is_provider_free(module, key, seen) && ty_is_provider_free(module, value, seen)
+        }
+        Shape::Aggregate { fields } => fields
+            .iter()
+            .all(|field| ty_is_provider_free(module, field, seen)),
+        Shape::Variant { cases, .. } => cases
+            .iter()
+            .flatten()
+            .all(|field| ty_is_provider_free(module, field, seen)),
+        Shape::Callable { .. }
+        | Shape::Shared { .. }
+        | Shape::Dynamic
+        | Shape::Generator { .. }
+        | Shape::ActorCall { .. }
+        | Shape::Provider { .. } => false,
+    }
+}
+
 fn message_release<'ctx>(
     module: &Module<'ctx>,
     ctx: &'ctx Context,
@@ -4035,7 +4085,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ok_or_else(|| {
                 CodegenError::FailClosed("submission lacks its actor dispatch key".into())
             })?;
-        let (status, refused, discarded) = self.emit_owned_actor_submission(
+        let immediate = admission == hew_types::actor_delivery::Admission::Immediate;
+        let can_wait = !(immediate
+            || (admission == hew_types::actor_delivery::Admission::Local
+                && handler_is_provider_free(self.module, handler)));
+        let (status, refused, discarded) = self.emit_actor_submission(
             &request,
             inline_wrapper,
             message_release(self.llvm, self.ctx, actor.id, handler.message_id),
@@ -4044,7 +4098,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.submission_snapshot(object)?,
             unwind,
             policy,
-            admission,
+            immediate,
+            can_wait,
             dispatch.as_global_value().as_pointer_value(),
             true,
         )?;

@@ -6,6 +6,9 @@
 //! into Hew (not the operating system's store), `Trust.Pem` trusts only the
 //! certificates given.
 //!
+//! Every connection offers a post-quantum key exchange. Set
+//! `options.key_exchange` to `.PostQuantum` to refuse servers that have none.
+//!
 //! # Examples
 //!
 //! ```hew,no_run
@@ -33,10 +36,22 @@ pub enum Trust {
     Pem(bytes);
 }
 
+/// Which key exchanges a connection accepts.
+pub enum KeyExchange {
+    /// Offer a post-quantum exchange first, and accept elliptic curves alone
+    /// from a server that has nothing better.
+    Any;
+    /// Accept only an exchange that combines ML-KEM with an elliptic curve,
+    /// over TLS 1.3. Connecting to a server without one fails.
+    PostQuantum;
+}
+
 /// How `connect` verifies and bounds a connection.
 pub type TlsOptions {
     /// The certificate authorities to trust.
     trust: Trust;
+    /// The key exchanges to accept.
+    key_exchange: KeyExchange;
     /// Bounds the TCP connect and the handshake together; `0s` is none.
     /// Resolving the host name comes first and is not bounded by it.
     handshake_timeout: duration;
@@ -44,9 +59,9 @@ pub type TlsOptions {
     io_timeout: duration;
 }
 
-/// Bundled roots, a 10 second handshake deadline and no I/O timeout.
+/// Bundled roots, any key exchange, a 10 second handshake deadline and no I/O timeout.
 pub fn options() -> TlsOptions {
-    TlsOptions { trust: Trust.Bundled, handshake_timeout: 10s, io_timeout: 0s }
+    TlsOptions { trust: Trust.Bundled, key_exchange: KeyExchange.Any, handshake_timeout: 10s, io_timeout: 0s }
 }
 
 /// An established TLS connection to a remote host.
@@ -214,7 +229,8 @@ const TLS_CONNECT_OS: i32 = 3;
 /// `options.handshake_timeout` or the result is `TimedOut`; resolving `host`
 /// precedes them and is not bounded by the deadline. A bad trust PEM,
 /// host or port is `InvalidArgument`; a certificate the trust does not
-/// accept, or a hostname mismatch, is `Protocol` with the alert detail. Waiting suspends the caller so unrelated actors can run.
+/// accept, a hostname mismatch, or a server without a key exchange that
+/// `options.key_exchange` accepts, is `Protocol` with the alert detail. Waiting suspends the caller so unrelated actors can run.
 #[io_timeout]
 pub fn connect(host: string, port: i64, options: TlsOptions) -> TlsStream fails net.NetError {
     let checked = net.port_arg("tls.connect", port)?;
@@ -224,8 +240,12 @@ pub fn connect(host: string, port: i64, options: TlsOptions) -> TlsStream fails 
         Trust.Bundled => (0, bytes.new()),
         Trust.Pem(document) => (1, document),
     };
+    let key_exchange: i32 = match options.key_exchange {
+        KeyExchange.Any => 0,
+        KeyExchange.PostQuantum => 2,
+    };
     unsafe {
-        let stream = hew_tls_connect(host, checked as i32, trust, pem, handshake_ms, io_ms); // INTERNAL-ABI: port range-checked above
+        let stream = hew_tls_connect(host, checked as i32, trust + key_exchange, pem, handshake_ms, io_ms); // INTERNAL-ABI: port range-checked above
         if hew_tls_is_valid(stream) {
             return stream;
         }

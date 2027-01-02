@@ -497,6 +497,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             hew_mir::SAFEPOINT_BUDGET.saturating_sub(1),
         )?;
         self.builder.position_at_end(slow);
+        // The runtime sets the thread's countdown, and sets it low where the
+        // next step has to poll. A JIT oracle's slots are its own, so the poll
+        // first refills the slot it spent.
+        self.builder
+            .build_store(
+                slot,
+                i32t.const_int(u64::from(hew_mir::SAFEPOINT_BUDGET), false),
+            )
+            .llvm_ctx("refill poll countdown")?;
         let poll = get_or_declare_external(
             self.llvm,
             "hew_stackful_poll",
@@ -511,15 +520,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             "poll.code",
         )?
         .into_int_value();
-        // The runtime refills the thread's countdown; a JIT oracle's slots
-        // are its own, so the poll refills the slot it spent as well.
-        let refilled = slots.field(&self.builder, coro::POLL_BUDGET)?;
-        self.builder
-            .build_store(
-                refilled,
-                i32t.const_int(u64::from(hew_mir::SAFEPOINT_BUDGET), false),
-            )
-            .llvm_ctx("refill poll countdown")?;
         match cancel {
             Some(cancel) => {
                 let cancelled_block = self.ctx.append_basic_block(self.value, "poll.cancel");

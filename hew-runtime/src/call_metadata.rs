@@ -282,6 +282,14 @@ pub struct DeliveryContext {
 }
 
 impl DeliveryContext {
+    #[inline]
+    pub(crate) fn same_snapshot(&self, other: &Self) -> bool {
+        self.metadata.0.ptr == other.metadata.0.ptr
+            && self.metadata.0.offset == other.metadata.0.offset
+            && self.metadata.0.len == other.metadata.0.len
+            && self.trace == other.trace
+    }
+
     pub(crate) fn incoming() -> Self {
         // SAFETY: the installed context is live for this synchronous snapshot.
         unsafe { crate::execution_context::current_context().as_ref() }

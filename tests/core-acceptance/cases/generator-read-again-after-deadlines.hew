@@ -1,0 +1,74 @@
+// A deadline ends a selection and then a read, both while the generator is in a
+// `close`. The cancelled generator still reaches a `yield` as the read cleans
+// up, and its item goes unread. The stream can still be read after that.
+
+import std.stream;
+
+gen fn one() -> i64 {
+    yield 1;
+}
+
+#[resource]
+type Slow {
+    // A close that releases a stream gives way to other work.
+    held: Stream<i64>;
+    until: instant;
+}
+
+impl Slow {
+    fn close(consume self) {
+        while instant.now() < self.until {}
+    }
+}
+
+gen fn items(until: instant) -> i64 {
+    {
+        let _slow = Slow { until: until, held: stream.from_generator(one()) };
+    };
+    yield 1;
+    yield 2;
+}
+
+fn select_or_wait(source: Stream<i64>) {
+    select {
+        _ from source.recv() => {}
+        after 10s => {}
+    }
+}
+
+fn read(source: Stream<i64>) -> i64 {
+    source.recv() ?? 0
+}
+
+actor Reader {
+    receive fn read() -> string {
+        let source = stream.from_generator(items(instant.now() + 60ms));
+        scope within 10ms {
+            select_or_wait(source);
+        } handle _ {};
+        scope within 10ms {
+            let _ = source.recv();
+        } handle _ {};
+        // What is left depends on how far the generator came.
+        let _ = read(source);
+        "read again"
+    }
+}
+
+actor Peer {
+    receive fn compute() -> i64 {
+        var sum = 0;
+        for i in 0..20000000 {
+            sum += i % 5;
+        }
+        sum
+    }
+}
+
+fn main() {
+    let peer = spawn Peer;
+    scope {
+        fork peer.compute();
+        println((spawn Reader).read().expect("reader"));
+    }
+}

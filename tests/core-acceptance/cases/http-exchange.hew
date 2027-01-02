@@ -108,6 +108,11 @@ fn main() fails net.NetError {
         }
     };
     show("method", client.request("BREW", f"{base}/"));
+    match client.get(f"{base}/a", key_exchange: .PostQuantum) {
+        .Err(.InvalidRequest(_)) => println("post-quantum key exchange refused"),
+        .Ok(_) => println("connected without a key exchange"),
+        .Err(error) => println(f"post-quantum: {error}"),
+    }
     match client.get(f"{base}/gone") {
         .Ok(_) => println("answered after close"),
         .Err(.Connect(_)) => println("connection refused after close"),

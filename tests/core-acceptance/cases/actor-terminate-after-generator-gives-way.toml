@@ -1,0 +1,15 @@
+[[case]]
+id = "actor-terminate-after-generator-gives-way"
+intent = "A terminated actor that read or tried a generator which gave way in a close is cancelled at its next wait."
+source = "cases/actor-terminate-after-generator-gives-way.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+workers = [1, 2]
+
+[case.expected]
+stdout = """
+reads: ended
+tries: ended
+"""
+exit = 0

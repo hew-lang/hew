@@ -22,7 +22,7 @@ type BeginCall = unsafe fn(
     usize,
     i64,
     *const HewWaker,
-    crate::request_state::RequestAdmission,
+    crate::request_state::RequestKind,
 ) -> *mut HewRemoteCall;
 
 #[derive(Debug)]
@@ -39,6 +39,7 @@ pub(crate) struct NodeHooks {
     pub poll_observation: fn(&mut Observation) -> bool,
     pub retire_observation: fn(&mut Observation) -> bool,
     pub call: BeginCall,
+    pub refuse_direct: fn(&ImportedService, *const c_void, i32) -> crate::internal::types::AskError,
     pub escape:
         fn(&HewRemoteCall) -> Option<Arc<dyn crate::actor_native::wait_graph::remote::Escape>>,
     pub poll: unsafe extern "C" fn(*mut HewRemoteCall) -> i32,
@@ -72,6 +73,7 @@ pub(crate) fn install() {
         poll_observation: monitor_link::poll_imported_observation,
         retire_observation: monitor_link::retire_imported_observation,
         call: node::service_api::start_imported_actor_call,
+        refuse_direct: node::service_api::refuse_direct_imported_actor,
         escape: node::remote_call_escape,
         poll: node::hew_remote_call_poll,
         take: node::take_imported_request,

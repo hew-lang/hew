@@ -47,6 +47,9 @@ gdb --version
 # A single checkout needs neither incremental state nor debug sections.
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 export TMPDIR="$HOME/scratch"
+# Some tests crash a program on purpose. A core file lands in the checkout at the
+# program's full address-space size, and copying a few of them back breaks off.
+ulimit -c 0
 
 part="$1"
 shard="${2-}" shards="${3-}"

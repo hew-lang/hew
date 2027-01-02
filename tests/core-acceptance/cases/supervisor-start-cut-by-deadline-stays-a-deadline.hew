@@ -1,34 +1,47 @@
 // A deadline cuts a start whose `init` panics in its cleanup. What the `scope`
 // answers is the deadline, with the panic behind it, whoever starts the actor.
 
+actor Gate {
+    var open: bool = false;
+
+    receive fn enter() {
+        open = true;
+    }
+
+    receive fn entered() -> bool {
+        open
+    }
+}
+
 actor Worker {
-    init() {
+    init(gate: Gate) {
         defer {
             panic("cleanup fails");
         }
+        mailbox(gate, on_full: .Reject).enter().expect("the gate has room");
         sleep(1h);
     }
 }
 
-supervisor Tree {
-    child worker: Worker;
+supervisor Tree(gate: Gate) {
+    child worker: Worker { gate: gate };
 }
 
 supervisor Pool {
     children workers: Worker;
 }
 
-fn start(what: string, pool: Pool) {
-    let end = scope within 20ms {
+fn start(what: string, pool: Pool, gate: Gate, limit: duration) -> string {
+    scope within limit {
         match what {
             "plain" => {
-                let _ = spawn Worker;
+                let _ = spawn Worker { gate: gate };
             }
             "tree" => {
-                let _ = spawn Tree;
+                let _ = spawn Tree { gate: gate };
             }
             _ => {
-                let _ = spawn pool.workers {};
+                let _ = spawn pool.workers { gate: gate };
             }
         }
         "started"
@@ -37,13 +50,25 @@ fn start(what: string, pool: Pool) {
             .Deadline { message: message } => f"deadline: {message}",
             .Fault { message: message } => f"fault: {message}",
         }
-    };
+    }
+}
+
+// A deadline that passes before the `init` has begun cuts nothing in it, so the
+// next try gets twice the time.
+fn cut(what: string, pool: Pool) {
+    let gate = spawn Gate;
+    var limit = 5ms;
+    var end = start(what, pool, gate, limit);
+    while !gate.entered().expect("the gate answers") {
+        limit = limit * 2;
+        end = start(what, pool, gate, limit);
+    }
     println(f"{what}: {end}");
 }
 
 fn main() {
     let pool = spawn Pool;
-    start("plain", pool);
-    start("tree", pool);
-    start("member", pool);
+    cut("plain", pool);
+    cut("tree", pool);
+    cut("member", pool);
 }

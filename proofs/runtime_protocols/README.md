@@ -164,8 +164,10 @@ spinner counted, stops counting two parked workers for one, forgets to look for
 work after an abandoned claim and counts a woken worker twice, and requires a
 named `worker wake:` counterexample for each.
 The host stands in for the scheduler's own calls: that every publication and
-every park goes through the handshake, and that its final probe looks at every
-queue, is not checked here.
+every park goes through the handshake, that its final probe looks at every
+queue, and that a woken worker stops counting as looking and passes the wake on
+before it runs what it found, is not checked here. Runtime tests with real
+workers cover the last.
 
 ## Turn wake handshake
 

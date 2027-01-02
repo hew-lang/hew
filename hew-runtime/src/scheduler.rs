@@ -495,9 +495,10 @@ pub(crate) struct Scheduler {
     /// Upper bound on spin iterations before a worker or synchronous waiter
     /// parks; zero disables spinning (see [`spin`]).
     spin_limit: u32,
-    /// Workers currently spinning for work. A notifier skips waking a parked
-    /// worker while one spins: the spinner either takes the work or stops
-    /// spinning before its final under-lock probe, which then observes it.
+    /// Workers looking for work: those that spin, and those a notifier woke
+    /// that have not looked yet. A notifier skips waking a parked worker while
+    /// one looks. That worker wakes a peer if it leaves work behind, or stops
+    /// counting before its final under-lock probe, which then observes the work.
     spinning_workers: crate::util::CachePadded<AtomicU64>,
 }
 
@@ -1947,6 +1948,12 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
         {
             continue;
         }
+        if !parked.turns.is_empty()
+            && peer_takes_queued_work(sched, id)
+            && parked.resume_one(|| taking_work(&mut pick.watch))
+        {
+            continue;
+        }
         // Claim the pop-to-activation handoff BEFORE looking for work, so no
         // observer can see an actor that has left a queue but has not yet
         // entered an activation. Dropped on every exit from this block,
@@ -2519,9 +2526,26 @@ fn work_visible(sched: &Scheduler, local: &WorkDeque) -> bool {
         || sched.stealers.iter().any(|stealer| !stealer.is_empty())
 }
 
+/// Whether a worker that has started turns leaves the queues to a sleeping
+/// peer, which this wakes if nobody looks for work yet.
+///
+/// A started turn resumes only on its own worker. A worker that kept taking
+/// new work beside it would collect turns that have to share its core, while
+/// the peers find the queues empty and sleep on. What sits in the worker's own
+/// LIFO slot is its own to run.
+fn peer_takes_queued_work(sched: &Scheduler, id: usize) -> bool {
+    if sched.parked_workers.load(Ordering::SeqCst) == 0
+        || !sched.workers[id].lifo.load(Ordering::Relaxed).is_null()
+    {
+        return false;
+    }
+    wake_peer_if_work_remains(sched);
+    true
+}
+
 /// Wake one parked peer when runnable work or a watch request remains beyond
-/// what this worker took. Every peer deque is visible through `stealers`, including this
-/// worker's own after a global batch steal.
+/// what this worker took. Every peer deque is visible through `stealers`,
+/// including this worker's own after a global batch steal.
 fn wake_peer_if_work_remains(sched: &Scheduler) {
     if wake_owed(sched) {
         wake_one_worker(sched);
@@ -5092,6 +5116,101 @@ mod tests {
         assert!(!keep_or_take_slot_watch(&sched, 1, &mut watch));
         assert!(!watch.holding);
         assert_eq!(sched.watcher.load(Ordering::SeqCst), WATCH_NONE);
+    }
+
+    /// Every job waits for all the others, so the burst ends only once each
+    /// worker runs one. Its wakes were all skipped for a worker already
+    /// looking, and workers beyond the cores never spin, so each worker that
+    /// takes a job has to wake the next.
+    #[test]
+    fn a_burst_wakes_every_worker_it_needs() {
+        struct Meet {
+            arrived: Mutex<usize>,
+            changed: Condvar,
+            expected: usize,
+        }
+        struct Job(std::sync::Arc<Meet>);
+        impl crate::wake::scheduled::ReadyWork for Job {
+            fn poll(self: std::sync::Arc<Self>) {
+                let mut arrived = self.0.arrived.lock_or_recover();
+                *arrived += 1;
+                self.0.changed.notify_all();
+                let all = self.0.changed.wait_timeout_while(
+                    arrived,
+                    Duration::from_secs(10),
+                    |arrived| *arrived < self.0.expected,
+                );
+                drop(all);
+            }
+        }
+
+        let _rt = crate::runtime_test_guard();
+        let workers = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) + 1;
+        let _scheduler = RealSchedulerForTest::install_with_workers(workers);
+        let sched = get_scheduler().expect("real scheduler installed");
+        assert_eq!(sched.spin_limit, 0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while sched.parked_workers.load(Ordering::SeqCst) != workers as u64 {
+            assert!(Instant::now() < deadline, "the workers go to sleep");
+            thread::yield_now();
+        }
+
+        let meet = std::sync::Arc::new(Meet {
+            arrived: Mutex::new(0),
+            changed: Condvar::new(),
+            expected: workers,
+        });
+        assert!(wake_handshake::claim_wake(
+            &sched.spinning_workers,
+            &sched.parked_workers
+        ));
+        for _ in 0..workers {
+            enqueue_work(std::sync::Arc::new(Job(std::sync::Arc::clone(&meet))));
+        }
+        wake_handshake::leave_spinning(&sched.spinning_workers);
+        wake_peer_if_work_remains(&sched);
+
+        let (arrived, _) = meet
+            .changed
+            .wait_timeout_while(
+                meet.arrived.lock_or_recover(),
+                Duration::from_secs(5),
+                |arrived| *arrived < workers,
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(*arrived, workers, "every worker runs a job of the burst");
+    }
+
+    /// A worker with a started turn wakes a sleeping peer for queued work
+    /// instead of starting that work beside the turn.
+    #[test]
+    fn queued_work_goes_to_a_sleeping_peer_of_a_worker_with_a_turn() {
+        let _sched_lock = SchedTestLock::acquire();
+        let (sched, local0, _local1) = two_worker_scheduler();
+        let notifications = || sched.parkers[1].work_notifications.load(Ordering::Relaxed);
+        let mut actor = stub_actor();
+        let actor: *mut HewActor = (&raw mut actor).cast();
+        local0.push(actor.cast());
+        assert!(
+            !peer_takes_queued_work(&sched, 0),
+            "no peer sleeps, so the worker takes the work itself"
+        );
+
+        publish_parked(&sched, 1);
+        assert!(peer_takes_queued_work(&sched, 0));
+        assert_eq!(notifications(), 1);
+        assert!(peer_takes_queued_work(&sched, 0));
+        assert_eq!(notifications(), 1, "the woken peer is still on its way");
+
+        sched.workers[0].lifo.store(actor, Ordering::Relaxed);
+        assert!(
+            !peer_takes_queued_work(&sched, 0),
+            "the worker's own slot is its own to run"
+        );
+        sched.workers[0]
+            .lifo
+            .store(ptr::null_mut(), Ordering::Relaxed);
+        assert!(local0.pop().is_some());
     }
 
     /// End to end on real workers: an actor wakes a peer and then blocks

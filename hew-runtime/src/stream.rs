@@ -896,9 +896,19 @@ mod native_backings {
     }
 
     impl TcpStreamBacking {
+        #[cfg(test)]
         pub(super) fn new(stream: TcpStream) -> Self {
+            Self::new_with_timeouts(stream, crate::reactor::SocketTimeouts::none())
+        }
+
+        pub(super) fn new_with_timeouts(
+            stream: TcpStream,
+            timeouts: Arc<crate::reactor::SocketTimeouts>,
+        ) -> Self {
             Self {
-                connection: crate::transport::tcp_register_owned_stream(stream),
+                connection: crate::transport::tcp_register_owned_stream_with_timeouts(
+                    stream, timeouts,
+                ),
                 owned: true,
             }
         }
@@ -1746,9 +1756,9 @@ pub unsafe extern "C" fn hew_tcp_stream_from_conn(conn: std::ffi::c_int) -> *mut
         tcp_clone_stream_outcome, tcp_full_close_conn, tcp_release_conn, CloneOutcome,
     };
 
-    // Clone the read fd.
-    let read_stream = match tcp_clone_stream_outcome(conn) {
-        CloneOutcome::Cloned(stream) => stream,
+    // Clone the read fd and retain the shared timeout state.
+    let (read_stream, timeouts) = match tcp_clone_stream_outcome(conn) {
+        CloneOutcome::Cloned(stream, timeouts) => (stream, timeouts),
         CloneOutcome::NoEntry => {
             // Genuinely unknown handle: nothing is registered, so there is
             // nothing to release. Report EBADF (the real "invalid handle").
@@ -1780,8 +1790,8 @@ pub unsafe extern "C" fn hew_tcp_stream_from_conn(conn: std::ffi::c_int) -> *mut
     };
 
     // Clone the write fd.
-    let write_stream = match tcp_clone_stream_outcome(conn) {
-        CloneOutcome::Cloned(stream) => stream,
+    let (write_stream, write_timeouts) = match tcp_clone_stream_outcome(conn) {
+        CloneOutcome::Cloned(stream, timeouts) => (stream, timeouts),
         outcome => {
             // `read_stream` is a live dup of the socket and RAII-drops on
             // return (closing its own dup fd). Full-close the original table
@@ -1840,14 +1850,14 @@ pub unsafe extern "C" fn hew_tcp_stream_from_conn(conn: std::ffi::c_int) -> *mut
     // the socket alive.
     tcp_release_conn(conn);
 
-    // Build the stream (read) half via the canonical helper.
-    let stream_ptr = into_stream_ptr(TcpStreamBacking::new(read_stream));
+    // Build the stream (read) half via the canonical helper, sharing timeout state.
+    let stream_ptr = into_stream_ptr(TcpStreamBacking::new_with_timeouts(read_stream, timeouts));
 
     // Build the sink (write) half with a TCP-specific close callback. Closing
     // one duplicated descriptor is not enough to publish FIN while the read
     // half still owns another clone; `shutdown(Write)` makes eager sink closure
     // observable to the peer without disturbing the live read half.
-    let write_backing = TcpStreamBacking::new(write_stream);
+    let write_backing = TcpStreamBacking::new_with_timeouts(write_stream, write_timeouts);
     let write_connection = write_backing.connection;
     let sink_ptr = into_nonblocking_sink_ptr(
         write_backing,

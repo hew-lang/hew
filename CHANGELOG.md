@@ -2,6 +2,57 @@
 
 ## [Unreleased]
 
+## [0.16.0-rc2] - 2027-01-02
+
+### Added
+
+- `request.respond_stream()` sends text or `bytes`: what the program sends
+  decides the sink's item type. `stream.forward(stream.open(path)?, body)?`
+  serves a file of any size.
+- `client.post` and `client.request` take a stream of `bytes` as the body and
+  send it as they read it, so an upload can be of any length: a file from
+  `stream.open`, a pipe, a generator, or another response's `body_stream()`. A
+  stream that fails gives the request up with `HttpError.BodyFailed`.
+- `response.body_stream()` reads an HTTP response of any length as it arrives,
+  as a `Stream<Result<bytes, fs.IoError>>`. In a page too. A body that it has
+  taken is `HttpError.BodyTaken` to later reads.
+
+### Changed
+
+- Programs whose actors exchange many small messages use less CPU time on machines with many cores, up to half. The runtime now wakes one idle worker at a time to look for work, and that worker wakes the next one if more is waiting.
+- A turn that starts many long computations spreads them over more workers, so they finish sooner. A worker that already has computations under way now leaves queued ones to workers that sleep.
+- A forked task that waits, for example in `sleep` or an actor call, takes about a third of the memory while it waits: 24 MB instead of 65 MB for 10,000 tasks. This holds when the function that waits is called only by name from tasks, is not called in a loop, and has no loop of its own that runs without waiting.
+- Copying a value of an `indirect enum` that holds only plain data no longer copies the whole tree. The copies share their nodes, so a program that walks or edits syntax trees runs faster and uses less memory; an interpreter that evaluates an expression tree took less than half the time. `hew check --show-costs` reports such a copy as `retain`.
+
+### Changed (breaking)
+
+- If the supervisor of a `children` set ends while `spawn sup.set { … }` is in the
+  new member's `init`, and that `init` fails all the same, the start answers
+  `Faulted` instead of `Stopping`. That is so for a panic in its cleanup and for
+  a deadline of its own that had already passed.
+- `request.respond_stream()` returns `Sink<T>`, where `T` is `string` or
+  `bytes`. Write the type where nothing is sent on the sink.
+- `client.get`, `client.post` and `client.request` return once the response's
+  headers arrive, and `body()` and `body_bytes()` wait for the body. A body that
+  is slow, breaks off or is over 10 MiB fails that read instead of the request.
+- A program whose `main` has returned ends when only the shutdown could still
+  move it, also if a call or the stop of a supervisor is what waits for it.
+
+### Fixed
+
+- A panic in the cleanup of a cancelled `init` or `#[on(start)]` hook is reported
+  and sets the exit status also when a supervisor was starting the actor. It was
+  lost when a `terminate` or a shutdown cut the start of a supervisor, a restart
+  or the start of a set member.
+- On FreeBSD, `step` and `next` in gdb with the Hew helper no longer run past the next line when a thread starts during the step.
+- When a program ends by itself, its `#[background]` actors end before the
+  shutdown is announced. One that waited for it, in `os.wait_for_shutdown()`, on
+  `os.shutdown_signal()` or in `accept()`, could run on, call `exit` and keep the
+  `#[on(stop)]` hooks of other actors from running. An open server or connection
+  no longer announces the shutdown early either. Where ordinary code waits for
+  the shutdown, `#[background]` actors still see it, as with any shutdown.
+- `hew check` and `hew build` no longer take minutes on a small program in which a recursive function walks a tree that holds closures, lists and maps.
+
 ## [0.16.0-rc1] - 2027-01-02
 
 ### Added

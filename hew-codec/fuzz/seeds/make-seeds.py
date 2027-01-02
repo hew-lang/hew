@@ -151,6 +151,9 @@ YAML_SEEDS = {
     # A small source whose admitted tree approaches the absolute expansion
     # budget; unlike the larger bomb above, this must fit the heap oracle.
     "wide-alias-admitted": wide_alias(300, 50),
+    # An admitted alias expansion whose serialized YAML still fits the 1 MiB
+    # document cap so the round-trip assertion exercises expanded trees too.
+    "wide-alias-roundtrip": wide_alias(100, 30),
     "quoted-alias": b"a: &a [x]\nb: 'it''s *a'\nc: [*a, *a]\n",
     "comment-alias": b"a: &a [x] # it's\nb: [*a, *a]\r# '\rc: *a\n",
     "block-scalar": b"a: &a [x]\nb: |\n  don't # here\n  \"quoted\nc: [*a, *a, *a]\n",

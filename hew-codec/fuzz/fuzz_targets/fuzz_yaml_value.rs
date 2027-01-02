@@ -21,7 +21,8 @@ fuzz_target!(|data: &[u8]| {
         .max(16 * hew_codec::yaml_value::YAML_EXPANSION_BUDGET_UNITS);
     let ours = support::bounded("yaml", bound, || parse(text, TextFormat::Yaml));
     let Ok(value) = ours else { return };
-    // A value nested in the reader's last level can pass the writer's bound.
+    // A value nested in the reader's last level, or whose serialized YAML
+    // exceeds the 1 MiB input cap, can pass the writer's bound.
     let Ok(written) = to_string(&value, TextFormat::Yaml) else {
         return;
     };

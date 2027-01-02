@@ -129,7 +129,8 @@ a bool or null becomes its text, and a YAML tag, or a key that is a sequence or 
 mapping, is a `ParseError`. Comments and layout are not kept.
 
 A YAML document larger than 1 MiB, or one whose aliases expand it past about a
-million nodes, is refused before any value is built.
+million nodes, is refused before any value is built, and writing YAML larger
+than 1 MiB is refused.
 
 Equality compares what values hold. An integer and a float are different values,
 and positive and negative zero are equal. `Hash` is not available.

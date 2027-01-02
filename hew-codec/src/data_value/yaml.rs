@@ -14,8 +14,12 @@ pub(super) fn parse(input: &str) -> Result<DataValue, String> {
 }
 
 pub(super) fn to_string(value: &DataValue) -> Result<String, String> {
-    write(value, &ayaml::Limits::default(), 0)
-        .and_then(|value| crate::yaml_value::encode(&value))
+    // Keep emitted YAML inside the reader's 1 MiB input cap so any serialized
+    // document (including alias-expanded trees) parses back under the same limit.
+    let limits = ayaml::Limits::default()
+        .with_max_output_bytes(crate::yaml_value::YAML_PARSE_SIZE_LIMIT_BYTES);
+    write(value, &limits, 0)
+        .and_then(|value| crate::yaml_value::encode_with_limits(&value, &limits))
         .map_err(|error| error.to_string())
 }
 
@@ -159,5 +163,52 @@ mod tests {
         assert!(write(&nest(bound), &ayaml::Limits::default(), 0).is_ok());
         let error = to_string(&nest(bound + 1), TextFormat::Yaml).unwrap_err();
         assert!(error.contains("depth"), "{error}");
+    }
+
+    #[test]
+    fn alias_expanded_document_exceeding_input_cap_is_refused_when_written() {
+        // Reproduces issue #4919: a small input with nested aliases stays under
+        // the expansion budget when parsed, but its expanded YAML exceeds the
+        // 1 MiB input size cap when serialized.
+        let items = vec!["x"; 301].join(", ");
+        let mid = vec!["*a"; 50].join(", ");
+        let top = vec!["*b"; 50].join(", ");
+        let doc = format!("a: &a [{items}]\nb: &b [{mid}]\nc: [{top}]\n");
+        let value = parse(&doc, TextFormat::Yaml).expect("within expansion budget");
+        let error = to_string(&value, TextFormat::Yaml)
+            .expect_err("expanded YAML exceeds the 1 MiB document cap");
+        assert!(error.contains("output bytes limit exceeded"), "{error}");
+    }
+
+    #[test]
+    fn serialized_yaml_size_is_bounded_at_the_parse_limit() {
+        let cap = crate::yaml_value::YAML_PARSE_SIZE_LIMIT_BYTES;
+        // Each `- x\n` item takes 4 bytes; 262_144 items is 1_048_576 bytes,
+        // right at the 1 MiB cap, while 262_145 items is 1_048_580 bytes.
+        let at_cap = DataValue::Array(DataArray::from_compact_vec(vec![
+            DataValue::String(
+                DataStr::new("x")
+            );
+            cap / 4
+        ]));
+        let written = to_string(&at_cap, TextFormat::Yaml).expect("fits at the 1 MiB cap");
+        assert_eq!(written.len(), cap);
+        assert_eq!(parse(&written, TextFormat::Yaml).unwrap(), at_cap);
+
+        let over_cap = DataValue::Array(DataArray::from_compact_vec(vec![
+            DataValue::String(
+                DataStr::new("x")
+            );
+            cap / 4 + 1
+        ]));
+        let error =
+            to_string(&over_cap, TextFormat::Yaml).expect_err("over the 1 MiB cap must be refused");
+        assert!(error.contains("output bytes limit exceeded"), "{error}");
+
+        // Leading-space multiline strings use DoubleQuoted options under the same cap.
+        let padded = DataValue::String(DataStr::new(&format!(" \n{}", "x".repeat(cap))));
+        let error = to_string(&padded, TextFormat::Yaml)
+            .expect_err("large leading-space string must be refused");
+        assert!(error.contains("output bytes limit exceeded"), "{error}");
     }
 }

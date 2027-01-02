@@ -3,10 +3,25 @@
 // real cycle through it is reported.
 import std.stream;
 
+actor Gate {
+    var open: bool = false;
+    receive fn pass() {
+        open = true;
+    }
+    receive fn is_open() -> bool {
+        open
+    }
+}
+
 actor Peer {
+    let started: Gate;
+    let reading: Gate;
     receive fn ask(reader: Reader) -> i64 {
-        // Let the reader wait first.
-        sleep(200ms);
+        let _ = started.pass();
+        // The generator has to have moved into the turn that reads it.
+        while !(reading.is_open() handle _ { true }) {
+            sleep(1ms);
+        }
         reader.probe() handle _ { -9 }
     }
 }
@@ -21,7 +36,8 @@ actor Reader {
     receive fn probe() -> i64 {
         5
     }
-    receive fn read(consume items: stream.Stream<i64>) -> i64 {
+    receive fn read(consume items: stream.Stream<i64>, reading: Gate) -> i64 {
+        let _ = reading.pass();
         items.recv() ?? -1
     }
 }
@@ -45,11 +61,14 @@ gen fn direct(peer: Peer, reader: Reader) -> i64 {
 }
 
 actor Maker {
-    receive fn pass(peer: Peer, reader: Reader) -> i64 {
+    receive fn pass(peer: Peer, reader: Reader, started: Gate, reading: Gate) -> i64 {
         let items = stream.from_generator(in_task(peer, reader));
         println(f"first {items.recv() ?? -1}");
-        sleep(50ms);
-        reader.read(items) handle _ { -1 }
+        // Wait for the forked task to enter Peer.ask before moving the generator.
+        while !(started.is_open() handle _ { true }) {
+            sleep(1ms);
+        }
+        reader.read(items, reading) handle _ { -1 }
     }
     receive fn make(peer: Peer, reader: Reader) -> stream.Stream<i64> {
         let items = stream.from_generator(direct(peer, reader));
@@ -61,13 +80,17 @@ actor Maker {
 fn main() {
     let _clock = spawn Clock;
     let maker = spawn Maker;
-    let peer = spawn Peer;
+    let first_started = spawn Gate;
+    let first_reading = spawn Gate;
+    let peer = spawn Peer { started: first_started, reading: first_reading };
     let reader = spawn Reader;
-    println(f"to an actor {(maker.pass(peer, reader) handle _ { -1 }) < 0}");
-    let other = spawn Peer;
+    println(f"to an actor {(maker.pass(peer, reader, first_started, first_reading) handle _ { -1 }) < 0}");
+    let second_started = spawn Gate;
+    let second_reading = spawn Gate;
+    let other = spawn Peer { started: second_started, reading: second_reading };
     let last = spawn Reader;
     match maker.make(other, last) {
-        .Ok(items) => println(f"through main {(last.read(items) handle _ { -1 }) < 0}"),
+        .Ok(items) => println(f"through main {(last.read(items, second_reading) handle _ { -1 }) < 0}"),
         .Err(_) => println("no stream"),
     }
 }

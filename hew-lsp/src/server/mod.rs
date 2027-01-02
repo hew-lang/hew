@@ -345,7 +345,10 @@ impl HewLanguageServer {
     fn forget_test_results(&self, uri: &Url) {
         self.test_diagnostics.remove(uri);
         if let Some(path) = uri.to_checked_file_path() {
-            let prefix = format!("{}::", workspace::normalize_workspace_path(&path).display());
+            let prefix = format!(
+                "{}::",
+                hew_compile::display_path(&workspace::normalize_workspace_path(&path))
+            );
             self.test_seeds
                 .retain(|selector, _| !selector.starts_with(&prefix));
         }

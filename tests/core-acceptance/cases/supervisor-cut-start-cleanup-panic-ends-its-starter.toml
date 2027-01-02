@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-cut-start-cleanup-panic-ends-its-starter"
+intent = "A panic in the cleanup of a cancelled init crashes the actor that was starting it, also through a supervisor or a children set."
+source = "cases/supervisor-cut-start-cleanup-panic-ends-its-starter.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "plain spawn: crashed\nsupervisor: crashed\nmember: crashed\n"
+exit = 1

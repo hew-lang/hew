@@ -1,6 +1,8 @@
 //! Type-recipe execution shared by function bodies and container callbacks.
 
 use super::*;
+#[cfg(feature = "llvm")]
+use inkwell::values::BasicValue as _;
 
 /// Where a copy goes when an authored `clone` refuses it. By then the fault is
 /// in the release sink the caller armed, and every owner the copy had made is
@@ -17,6 +19,24 @@ pub(super) fn has_authored_clone(module: &PhysicalModule) -> bool {
         .managed_types
         .values()
         .any(|ty| matches!(ty.recipe.clone, Some(CloneAction::User(_))))
+}
+
+/// The bytes an indirect enum node has in front of it, for its owner count.
+fn node_front(glue: &PhysicalVariantGlue, align: u32) -> u64 {
+    if glue.shares_node {
+        u64::from(align).max(hew_cabi::value::VARIANT_NODE_OWNERS as u64)
+    } else {
+        0
+    }
+}
+
+/// What is left to free once the payload of an owned enum is taken.
+#[derive(Clone, Copy)]
+pub(super) enum NodeTake<'ctx> {
+    Nothing,
+    Node(PointerValue<'ctx>),
+    /// The node, where the flag says that no other value shares it.
+    Sole(IntValue<'ctx>, PointerValue<'ctx>),
 }
 
 impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
@@ -124,7 +144,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         let glue = self.variant_glue(glue_id)?;
         let layout = self.variant_layout(&glue.ty)?;
         let object = if layout.is_indirect {
-            self.alloc_variant_node(layout)?
+            self.alloc_variant_node(glue)?
         } else {
             destination
         };
@@ -233,23 +253,51 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
 
     fn variant_node_size(
         &self,
-        layout: &PhysicalVariantLayout,
-    ) -> [BasicMetadataValueEnum<'ctx>; 2] {
+        glue: &PhysicalVariantGlue,
+    ) -> CodegenResult<[BasicMetadataValueEnum<'ctx>; 2]> {
+        let object = &self.variant_layout(&glue.ty)?.object;
         let size_ty = self.ctx.i64_type();
-        [
-            size_ty.const_int(layout.object.size, false).into(),
-            size_ty
-                .const_int(u64::from(layout.object.align), false)
-                .into(),
-        ]
+        let front = node_front(glue, object.align);
+        // A shared node aligns to its owner count, or to more.
+        let align = u64::from(object.align).max(front);
+        Ok([
+            size_ty.const_int(front + object.size, false).into(),
+            size_ty.const_int(align, false).into(),
+        ])
+    }
+
+    /// The address `bytes` after `start`, or before it when negative.
+    fn byte_offset(
+        &self,
+        start: PointerValue<'ctx>,
+        bytes: i64,
+        name: &str,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        // SAFETY: the callers move between a node and the start of its own
+        // allocation.
+        unsafe {
+            self.builder.build_in_bounds_gep(
+                self.ctx.i8_type(),
+                start,
+                &[self.ctx.i64_type().const_int(bytes as u64, true)],
+                name,
+            )
+        }
+        .llvm_ctx("address an indirect variant node")
+    }
+
+    /// The owner count in front of a shared node.
+    fn node_owners(&self, node: PointerValue<'ctx>) -> CodegenResult<PointerValue<'ctx>> {
+        self.byte_offset(
+            node,
+            -(hew_cabi::value::VARIANT_NODE_OWNERS as i64),
+            "variant.node.owners",
+        )
     }
 
     /// Allocate one indirect enum node. The enum value owns it until its
     /// destructure, switch or drop glue releases it.
-    fn alloc_variant_node(
-        &self,
-        layout: &PhysicalVariantLayout,
-    ) -> CodegenResult<PointerValue<'ctx>> {
+    fn alloc_variant_node(&self, glue: &PhysicalVariantGlue) -> CodegenResult<PointerValue<'ctx>> {
         let size_ty = self.ctx.i64_type();
         let alloc = get_or_declare_external(
             self.llvm,
@@ -258,14 +306,24 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 .ptr_type(AddressSpace::default())
                 .fn_type(&[size_ty.into(), size_ty.into()], false),
         )?;
-        Ok(self
+        let allocation = self
             .builder
-            .build_call(alloc, &self.variant_node_size(layout), "variant.node.alloc")
+            .build_call(alloc, &self.variant_node_size(glue)?, "variant.node.alloc")
             .llvm_ctx("allocate indirect variant node")?
             .try_as_basic_value()
             .basic()
             .ok_or_else(|| CodegenError::FailClosed("node allocation returned void".into()))?
-            .into_pointer_value())
+            .into_pointer_value();
+        if !glue.shares_node {
+            return Ok(allocation);
+        }
+        let front = node_front(glue, self.variant_layout(&glue.ty)?.object.align);
+        let node = self.byte_offset(allocation, front as i64, "variant.node")?;
+        let word = self.ctx.ptr_sized_int_type(self.target_data, None);
+        self.builder
+            .build_store(self.node_owners(node)?, word.const_int(1, false))
+            .llvm_ctx("count the first owner of a variant node")?;
+        Ok(node)
     }
 
     /// Mark a node that is not filled yet. A walk stops at the first authored
@@ -344,14 +402,16 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
             .into_int_value())
     }
 
+    /// Free the storage of a node whose payload is gone. The caller is its
+    /// only owner.
     pub(super) fn free_variant_node(
         &self,
         node: PointerValue<'ctx>,
-        layout: &PhysicalVariantLayout,
+        glue: &PhysicalVariantGlue,
     ) -> CodegenResult<()> {
         let size_ty = self.ctx.i64_type();
         let hew_mir::physical::ManagedStorageShape::Variant { payload_bytes, .. } =
-            self.module.managed_types[&layout.ty].shape
+            self.module.managed_types[&glue.ty].shape
         else {
             return Err(CodegenError::FailClosed(
                 "indirect variant lacks canonical backing width".into(),
@@ -387,9 +447,15 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 false,
             ),
         )?;
-        let [size, align] = self.variant_node_size(layout);
+        let [size, align] = self.variant_node_size(glue)?;
+        let allocation = if glue.shares_node {
+            let front = node_front(glue, self.variant_layout(&glue.ty)?.object.align);
+            self.byte_offset(node, -(front as i64), "variant.node.allocation")?
+        } else {
+            node
+        };
         self.builder
-            .build_call(dealloc, &[node.into(), size, align], "")
+            .build_call(dealloc, &[allocation.into(), size, align], "")
             .llvm_ctx("release indirect variant node")?;
         Ok(())
     }
@@ -1624,6 +1690,16 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         let glue = self.variant_glue(id)?;
         let variant_layout = self.variant_layout(&glue.ty)?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
+        if glue.shares_node {
+            let retain = external_unary_ptr(self.ctx, self.llvm, "hew_variant_retain")?;
+            return self
+                .builder
+                .build_call(retain, &[value.into()], "variant.retain")
+                .llvm_ctx("share an indirect variant node")?
+                .try_as_basic_value()
+                .basic()
+                .ok_or_else(|| CodegenError::FailClosed("variant retain returned void".into()));
+        }
         let fallible = self.calls_clone(CloneAction::Variant(id));
         let failure = failure.filter(|_| fallible);
         if fallible && failure.is_none() {
@@ -1664,7 +1740,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
             // can hold its child before the child's own fields are copied and
             // a value of any depth copies in constant native stack.
             let fill = copy_glue(format!("__hew_variant_fill_{}", id.0))?;
-            let destination = self.alloc_variant_node(variant_layout)?;
+            let destination = self.alloc_variant_node(glue)?;
             if self.has_authored_clone() {
                 self.mark_unfilled_node(destination, variant_layout)?;
             }
@@ -1707,6 +1783,168 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         self.builder
             .build_load(object_ty, destination, "variant.clone.result")
             .llvm_ctx("load cloned physical variant")
+    }
+
+    /// The object an owned indirect enum hands its payload from. A node with
+    /// no other owner hands over its own payload, and [`Self::end_take`] frees
+    /// it afterwards. A node that other values share keeps its payload: the
+    /// object is a copy on the stack, and this value's reference is gone.
+    pub(super) fn begin_take(
+        &self,
+        node: PointerValue<'ctx>,
+        glue: &PhysicalVariantGlue,
+    ) -> CodegenResult<(PointerValue<'ctx>, NodeTake<'ctx>)> {
+        if !glue.is_indirect {
+            return Ok((node, NodeTake::Nothing));
+        }
+        if !glue.shares_node {
+            return Ok((node, NodeTake::Node(node)));
+        }
+        let layout = self.variant_layout(&glue.ty)?;
+        let word = self.ctx.ptr_sized_int_type(self.target_data, None);
+        let owners = self
+            .builder
+            .build_load(word, self.node_owners(node)?, "variant.owners")
+            .llvm_ctx("load variant owner count")?;
+        owners
+            .as_instruction_value()
+            .ok_or_else(|| {
+                CodegenError::FailClosed("variant owner count is not read by a load".into())
+            })?
+            .set_atomic_ordering(inkwell::AtomicOrdering::Acquire)
+            .map_err(|_| {
+                CodegenError::FailClosed("variant owner count refuses its ordering".into())
+            })?;
+        let sole = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                owners.into_int_value(),
+                word.const_int(1, false),
+                "variant.sole",
+            )
+            .llvm_ctx("test for the only owner of a variant node")?;
+        let object_ty = llvm_type(self.ctx, &layout.object.repr)?;
+        let copy = self.entry_scratch(object_ty, "variant.shared.copy")?;
+        let shared = self
+            .ctx
+            .append_basic_block(self.value, "variant.take.shared");
+        let taken = self.ctx.append_basic_block(self.value, "variant.take");
+        let before = self
+            .builder
+            .get_insert_block()
+            .ok_or_else(|| CodegenError::FailClosed("a variant is taken outside a block".into()))?;
+        self.builder
+            .build_conditional_branch(sole, taken, shared)
+            .llvm_ctx("branch on a shared variant node")?;
+        self.builder.position_at_end(shared);
+        self.builder
+            .build_call(
+                self.copy_out_glue(glue, layout)?,
+                &[node.into(), copy.into()],
+                "",
+            )
+            .llvm_ctx("copy a shared variant payload")?;
+        self.builder
+            .build_unconditional_branch(taken)
+            .llvm_ctx("finish copying a shared variant payload")?;
+        self.builder.position_at_end(taken);
+        let object = self
+            .builder
+            .build_phi(
+                self.ctx.ptr_type(AddressSpace::default()),
+                "variant.take.object",
+            )
+            .llvm_ctx("select the taken variant object")?;
+        object.add_incoming(&[(&node, before), (&copy, shared)]);
+        Ok((
+            object.as_basic_value().into_pointer_value(),
+            NodeTake::Sole(sole, node),
+        ))
+    }
+
+    /// Free the node whose payload [`Self::begin_take`] handed over.
+    pub(super) fn end_take(
+        &self,
+        take: NodeTake<'ctx>,
+        glue: &PhysicalVariantGlue,
+    ) -> CodegenResult<()> {
+        match take {
+            NodeTake::Nothing => Ok(()),
+            NodeTake::Node(node) => self.free_variant_node(node, glue),
+            NodeTake::Sole(sole, node) => {
+                let free = self.ctx.append_basic_block(self.value, "variant.take.free");
+                let done = self.ctx.append_basic_block(self.value, "variant.take.done");
+                self.builder
+                    .build_conditional_branch(sole, free, done)
+                    .llvm_ctx("branch on a node to free")?;
+                self.builder.position_at_end(free);
+                self.free_variant_node(node, glue)?;
+                self.builder
+                    .build_unconditional_branch(done)
+                    .llvm_ctx("finish freeing a variant node")?;
+                self.builder.position_at_end(done);
+                Ok(())
+            }
+        }
+    }
+
+    /// Glue that copies the object of a shared node and gives up the caller's
+    /// reference. The copy comes first, so it stays valid if the other owners
+    /// are gone by the time the reference is given up.
+    fn copy_out_glue(
+        &self,
+        glue: &PhysicalVariantGlue,
+        layout: &PhysicalVariantLayout,
+    ) -> CodegenResult<FunctionValue<'ctx>> {
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let function = self.glue_function(
+            &format!("__hew_variant_copy_out_{}", glue.id.0),
+            self.ctx.void_type().fn_type(&[pointer.into(); 2], false),
+            |emitter, function| {
+                let [node, copy] =
+                    [0, 1].map(|at| function.get_nth_param(at).unwrap().into_pointer_value());
+                emitter.clone_variant_object(node, copy, glue, layout, None)?;
+                let retain = get_or_declare_external(
+                    emitter.llvm,
+                    "hew_variant_retain_payload",
+                    emitter.ctx.void_type().fn_type(&[pointer.into(); 2], false),
+                )?;
+                emitter
+                    .builder
+                    .build_call(
+                        retain,
+                        &[
+                            node.into(),
+                            managed::managed_descriptor_for(
+                                emitter.module,
+                                emitter.llvm,
+                                &glue.ty,
+                            )?
+                            .into(),
+                        ],
+                        "",
+                    )
+                    .llvm_ctx("charge a copied variant payload")?;
+                let value = emitter.module.target.layout(&glue.ty).ok_or_else(|| {
+                    CodegenError::FailClosed("shared variant has no target layout".into())
+                })?;
+                emitter.destroy_variant_value(node.into(), value, glue.id)?;
+                emitter
+                    .builder
+                    .build_return(None)
+                    .llvm_ctx("finish copying a shared variant")?;
+                Ok(())
+            },
+        )?;
+        function.add_attribute(
+            inkwell::attributes::AttributeLoc::Function,
+            self.ctx.create_enum_attribute(
+                inkwell::attributes::Attribute::get_named_enum_kind_id("noinline"),
+                0,
+            ),
+        );
+        Ok(function)
     }
 
     /// Copy the active case of `source` into the uninitialized `destination`
@@ -1857,7 +2095,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                         walk.then_some(node),
                     )?;
                     if variant_layout.is_indirect && !walk {
-                        emitter.free_variant_node(node, variant_layout)?;
+                        emitter.free_variant_node(node, glue)?;
                     }
                     emitter
                         .builder
@@ -1874,6 +2112,27 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                         0,
                     ),
                 );
+            }
+            if glue.shares_node {
+                let release = get_or_declare_external(
+                    self.llvm,
+                    "hew_variant_release_shared",
+                    self.ctx.void_type().fn_type(&[pointer.into(); 4], false),
+                )?;
+                self.builder
+                    .build_call(
+                        release,
+                        &[
+                            value.into(),
+                            drop.as_global_value().as_pointer_value().into(),
+                            code_owner_slot(self.ctx, self.llvm).into(),
+                            managed::managed_descriptor_for(self.module, self.llvm, &glue.ty)?
+                                .into(),
+                        ],
+                        "",
+                    )
+                    .llvm_ctx("give up a reference to a variant node")?;
+                return Ok(());
             }
             if walk {
                 let free_walk = get_or_declare_external(
@@ -1960,7 +2219,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         if let Some((_, unfilled)) = unfilled {
             self.builder.position_at_end(unfilled);
             if let Some(node) = node {
-                self.free_variant_node(node, variant_layout)?;
+                self.free_variant_node(node, glue)?;
             }
             self.builder
                 .build_unconditional_branch(complete)
@@ -1971,7 +2230,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
             let recipe = &glue.variants[index];
             if recipe.fields.is_empty() {
                 if let Some(node) = node {
-                    self.free_variant_node(node, variant_layout)?;
+                    self.free_variant_node(node, glue)?;
                 }
             } else {
                 let payload_layout = &variant_layout.variants[index];
@@ -1980,7 +2239,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     .load_value(source_ptr, payload_layout, "variant.destroy.payload")?
                     .into_struct_value();
                 if let Some(node) = node {
-                    self.free_variant_node(node, variant_layout)?;
+                    self.free_variant_node(node, glue)?;
                 }
                 for (field_index, field, action) in
                     hew_mir::physical::release_fields(&recipe.fields)

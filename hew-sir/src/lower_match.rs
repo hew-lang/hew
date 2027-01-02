@@ -993,8 +993,11 @@ impl Builder<'_, '_> {
                     let fields =
                         self.probe_aggregate_fields(plan.scrutinee()?, *shape, &recipes, false)?;
                     self.redeclare_arm_bindings(arm, &fields)?;
-                    return self
-                        .transfer_selected_payloads(&fields, &arm.payload_variant_predicates);
+                    return self.transfer_selected_payloads(
+                        &fields,
+                        &arm.payload_variant_predicates,
+                        arm.body.site,
+                    );
                 }
                 if plan.borrowed
                     && arm.bindings.is_empty()
@@ -1045,11 +1048,17 @@ impl Builder<'_, '_> {
                         })
                     })
                     .collect::<Vec<_>>();
-                self.transfer_selected_payloads(&owned, &arm.payload_variant_predicates)
+                self.transfer_selected_payloads(
+                    &owned,
+                    &arm.payload_variant_predicates,
+                    arm.body.site,
+                )
             }
-            MatchShape::Variant { .. } => {
-                self.transfer_selected_payloads(fields, &arm.payload_variant_predicates)
-            }
+            MatchShape::Variant { .. } => self.transfer_selected_payloads(
+                fields,
+                &arm.payload_variant_predicates,
+                arm.body.site,
+            ),
         }
     }
 
@@ -1154,7 +1163,7 @@ impl Builder<'_, '_> {
                 })?;
             self.redeclare_binding(binding.binding, BindingTarget::Value(field.value))?;
         }
-        self.transfer_selected_payloads(&owned, &arm.payload_variant_predicates)?;
+        self.transfer_selected_payloads(&owned, &arm.payload_variant_predicates, arm.body.site)?;
         // The body runs with the fields free, so it may write them.
         if self.copy_loaned_bindings(plan, &plan.outer_bindings)? {
             self.end_loans_since(loans)?;
@@ -2558,6 +2567,7 @@ impl Builder<'_, '_> {
         &mut self,
         parent_fields: &[Option<BlockArg>],
         predicates: &[HirPayloadVariantPredicate],
+        arm: hew_hir::SiteId,
     ) -> Result<(), SirLoweringError> {
         for predicate in predicates {
             let source = parent_fields
@@ -2597,7 +2607,7 @@ impl Builder<'_, '_> {
                         variant: predicate.variant_idx,
                         source: Operand { value: source },
                     },
-                    provenance: Provenance::Synthesized,
+                    provenance: Provenance::Site(arm),
                 })?;
                 self.ops += 1;
                 self.owned_live.remove(&source);
@@ -2627,7 +2637,7 @@ impl Builder<'_, '_> {
                     })?;
                 self.redeclare_binding(binding.binding, BindingTarget::Value(slot.value))?;
             }
-            self.transfer_selected_payloads(&fields, &predicate.nested)?;
+            self.transfer_selected_payloads(&fields, &predicate.nested, arm)?;
         }
         Ok(())
     }

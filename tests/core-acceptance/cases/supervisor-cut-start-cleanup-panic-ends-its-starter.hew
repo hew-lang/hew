@@ -1,0 +1,80 @@
+// An actor is terminated while it starts a supervisor, or a member of one. The
+// `init` it waits for is cut, and its `defer` panics. The actor crashes, as with
+// a plain `spawn`.
+import std.failure.{CrashKind};
+import std.link_monitor.{DownReason};
+
+actor Gate {
+    var open: bool = false;
+
+    receive fn enter() {
+        open = true;
+    }
+
+    receive fn entered() -> bool {
+        open
+    }
+}
+
+fn wait_to_be_cut(gate: Gate) {
+    defer {
+        panic("cleanup fails");
+    }
+    gate.enter().expect("the gate answers");
+    sleep(1h);
+}
+
+fn until_entered(gate: Gate) {
+    while !gate.entered().expect("the gate answers") {
+        sleep(1ms);
+    }
+}
+
+actor Worker {
+    init(gate: Gate) {
+        wait_to_be_cut(gate);
+    }
+}
+
+supervisor Tree(gate: Gate) {
+    child worker: Worker { gate: gate };
+}
+
+supervisor Pool {
+    children workers: Worker;
+}
+
+actor Starter {
+    receive fn plain(gate: Gate) {
+        let _ = spawn Worker { gate: gate };
+    }
+
+    receive fn tree(gate: Gate) {
+        let _ = spawn Tree { gate: gate };
+    }
+
+    receive fn member(pool: Pool, gate: Gate) {
+        let _ = spawn pool.workers { gate: gate };
+    }
+}
+
+fn cut(starter: Starter, gate: Gate) -> string {
+    until_entered(gate);
+    terminate(starter);
+    match stopped(starter) {
+        DownReason.Stopped => "stopped",
+        DownReason.Crashed(CrashKind.Fault) => "crashed",
+        _ => "another end",
+    }
+}
+
+fn main() {
+    let gates = [spawn Gate, spawn Gate, spawn Gate];
+    let starters = [spawn Starter, spawn Starter, spawn Starter];
+    let _ = mailbox(starters[0]).plain(gates[0]);
+    println(f"plain spawn: {cut(starters[0], gates[0])}");
+    let _ = mailbox(starters[1]).tree(gates[1]);
+    println(f"supervisor: {cut(starters[1], gates[1])}");
+    let _ = mailbox(starters[2]).member(spawn Pool, gates[2]);
+    println(f"member: {cut(starters[2], gates[2])}");
+}

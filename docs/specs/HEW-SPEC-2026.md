@@ -3665,6 +3665,7 @@ indirect enum Expr {
 - `indirect` applies to the entire enum declaration (not individual variants)
 - All variant payloads are heap-allocated; the enum value itself is a pointer
 - Construction and pattern matching syntax are identical to regular enums
+- A copy is an independent value. Copies of an enum that holds only plain data may share their nodes until one of them is taken apart; a program cannot tell, except by the time and memory it uses
 - Memory is automatically freed when the value goes out of scope (RAII)
 - The compiler generates a drop function that walks the data structure
 
@@ -4180,9 +4181,11 @@ Deferred cleanup is block-scoped and LIFO, including each loop iteration. A
 deferred action cannot escape with `return` or `?` or suspend. It may inspect a
 fallible operation locally, but a result that must reach the caller belongs in
 an explicit completion operation before cleanup. A secondary cleanup fault
-must not replace the primary fault. A cancellation or an expired deadline of its
-function does not cut a deferred action short or refuse what it submits to an
-actor.
+must not replace the primary fault. A cancellation is not a fault, so a fault in
+the cleanup it causes is the primary one. This holds for an actor's `init` and
+start hook as well, whoever starts the actor. A cancellation or an expired
+deadline of its function does not cut a deferred action short or refuse what it
+submits to an actor.
 
 A deferred action runs at every exit of its scope, a failure included. When
 a step that can fail runs while a value is moved out, after the move and
@@ -8079,7 +8082,8 @@ ends the program's wait, leaves it out. An `init` that the cancellation finds
 still running, even in its last statement, is cancelled, and that child has no
 stop hook to run. A shutdown request or a termination signal (§5.9) does not
 wait either: a held stop applies at once and a replacement still in its
-`init` is cancelled, which leaves its crash unrecovered. A restart still
+`init` is cancelled, which leaves its crash unrecovered. If the cleanup of a
+cancelled replacement fails, that is a further crash of its role. A restart still
 stopping siblings is not cut: they finish within their own bounds and the
 replacements then start. A restart that begins after that point runs as
 usual. `main` returning is not such an
@@ -8291,7 +8295,8 @@ fn main() {
     retains them for replay (`permanent` or `transient`). It carries
     `.None` once a `temporary` member has taken its keys.
   - `Faulted(CrashInfo)` reports a fault in the member's own `init`. It
-    fails only that start. Supervisor shutdown is not an `init` fault.
+    fails only that start. Supervisor shutdown is not an `init` fault, but a
+    fault in the cleanup of an `init` that it cancels is one.
 
   Returned keys are sealed in a `StartKeys<A>` value. Calling `keys.retry()`
   consumes it to try the same start again. Dropping it releases the keys.

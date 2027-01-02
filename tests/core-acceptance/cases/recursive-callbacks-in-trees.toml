@@ -1,0 +1,11 @@
+[[case]]
+id = "recursive-callbacks-in-trees"
+intent = "A recursive function over a tree of closures, lists and maps compiles in moderate time and runs each closure."
+source = "cases/recursive-callbacks-in-trees.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "12\n26\n54\n"
+exit = 0

@@ -835,7 +835,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     })?;
                     let object = values.variant_object_ptr(slot, layout)?;
                     if *indirect {
-                        self.managed_backing(&values, object, *payload_bytes, true, visitor)?;
+                        // A shared node is the copy's node too.
+                        let shared = self
+                            .module
+                            .variant_glue
+                            .iter()
+                            .any(|glue| glue.ty == *ty && glue.shares_node);
+                        self.managed_backing(&values, object, *payload_bytes, !shared, visitor)?;
                     }
                     let tag = values.load_variant_tag(object, layout)?;
                     let invalid = self.ctx.append_basic_block(function, "invalid");

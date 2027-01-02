@@ -12,11 +12,11 @@ use super::{
     PhysicalMapId, PhysicalModule, PhysicalOffload, PhysicalOffloadSlot, PhysicalRepr,
     PhysicalResourceDescriptor, PhysicalResourceId, PhysicalSetDescriptor, PhysicalSetGlue,
     PhysicalSetId, PhysicalSharedDescriptor, PhysicalSharedGlue, PhysicalSharedId, PhysicalStorage,
-    PhysicalTarget, PhysicalTerminator, PhysicalTypeInventory, PhysicalVariantCase,
-    PhysicalVariantDescriptor, PhysicalVariantGlue, PhysicalVariantId, PhysicalVectorDescriptor,
-    PhysicalVectorGlue, PhysicalVectorId, PhysicalVtable, PhysicalVtableId, PhysicalVtableSlot,
-    ReleaseEffects, ResolvedTy, SemFunction, SemModule, SemTerminator, StorageId, StorageOrigin,
-    ValueId, VerifiedPhysicalModule,
+    PhysicalTarget, PhysicalTerminator, PhysicalTypeInventory, PhysicalValueRecipe,
+    PhysicalVariantCase, PhysicalVariantDescriptor, PhysicalVariantGlue, PhysicalVariantId,
+    PhysicalVectorDescriptor, PhysicalVectorGlue, PhysicalVectorId, PhysicalVtable,
+    PhysicalVtableId, PhysicalVtableSlot, ReleaseEffects, ResolvedTy, SemFunction, SemModule,
+    SemTerminator, StorageId, StorageOrigin, ValueId, VerifiedPhysicalModule,
 };
 
 /// An immutable semantic input and its exact demanded physical types.
@@ -26,6 +26,7 @@ pub struct PhysicalPlan<'a> {
     checked: hew_sir::CheckedModule<'a>,
     inventory: PhysicalTypeInventory,
     sources: BTreeMap<u32, super::PhysicalSourceFile>,
+    values_outlive_code: bool,
 }
 
 impl<'a> PhysicalPlan<'a> {
@@ -36,7 +37,18 @@ impl<'a> PhysicalPlan<'a> {
             checked,
             inventory,
             sources: BTreeMap::new(),
+            values_outlive_code: false,
         }
+    }
+
+    /// Plan code whose values other code takes over: a later input of a live
+    /// session, or another component that a C host passes them to. That code
+    /// can give a type of theirs an authored `clone` that this code lacks, so
+    /// no enum may count on copying as it does here: each keeps its own nodes.
+    #[must_use]
+    pub fn with_values_that_outlive_it(mut self) -> Self {
+        self.values_outlive_code = true;
+        self
     }
 
     /// Supply the source files bodies index, by file span index. A body whose
@@ -82,7 +94,7 @@ impl<'a> PhysicalPlan<'a> {
     /// Returns a recipe-resolution error if a verified semantic type lacks its
     /// expected physical glue descriptor.
     pub fn cost_report(&self) -> Result<super::cost::PhysicalCostReport, PhysicalError> {
-        super::cost::project_cost_report(&self.checked, &self.inventory)
+        super::cost::project_cost_report(&self.checked, &self.inventory, self.values_outlive_code)
     }
 
     /// Realize this plan with target layouts measured for its inventory.
@@ -90,7 +102,13 @@ impl<'a> PhysicalPlan<'a> {
     /// # Errors
     /// Returns a layout, ownership-realization or physical verification diagnostic.
     pub fn lower(self, target: PhysicalTarget) -> Result<VerifiedPhysicalModule, PhysicalError> {
-        lower_physical_with_inventory(&self.checked, &self.inventory, target, self.sources)
+        lower_physical_with_inventory(
+            &self.checked,
+            &self.inventory,
+            target,
+            self.sources,
+            self.values_outlive_code,
+        )
     }
 
     /// Realize target representations from primitive target scalars and lower
@@ -141,6 +159,7 @@ fn lower_physical_with_inventory(
     inventory: &PhysicalTypeInventory,
     target: PhysicalTarget,
     sources: BTreeMap<u32, super::PhysicalSourceFile>,
+    values_outlive_code: bool,
 ) -> Result<VerifiedPhysicalModule, PhysicalError> {
     let module = checked.module();
 
@@ -154,7 +173,7 @@ fn lower_physical_with_inventory(
         set_glue,
         shared_glue,
         ids,
-    } = build_glue(module, inventory)?;
+    } = build_glue(module, inventory, values_outlive_code)?;
 
     let semantic = suspend::semantic_callables(checked, target.stackful_polls());
     let resumable = semantic.resumable;
@@ -577,6 +596,7 @@ pub(crate) struct PhysicalGlue {
 pub(crate) fn build_glue(
     module: &SemModule,
     inventory: &PhysicalTypeInventory,
+    values_outlive_code: bool,
 ) -> Result<PhysicalGlue, PhysicalError> {
     let aggregates = inventory
         .aggregates()
@@ -692,7 +712,7 @@ pub(crate) fn build_glue(
             })
         })
         .collect::<Result<Vec<_>, PhysicalError>>()?;
-    let variant_glue = variants
+    let mut variant_glue = variants
         .into_iter()
         .map(|(descriptor, own)| {
             let shape = module
@@ -730,6 +750,7 @@ pub(crate) fn build_glue(
                 ty: descriptor.ty.clone(),
                 own,
                 is_indirect: descriptor.is_indirect,
+                shares_node: false,
                 variants,
                 runtime_tags: shape.runtime_tags.clone(),
             })
@@ -773,6 +794,24 @@ pub(crate) fn build_glue(
             })
         })
         .collect::<Result<Vec<_>, PhysicalError>>()?;
+    let sharing: Vec<_> = variant_glue
+        .iter()
+        .map(|glue| {
+            !values_outlive_code
+                && glue.is_indirect
+                && copies_only_plain_data(
+                    glue.id,
+                    &aggregate_glue,
+                    &variant_glue,
+                    &vector_glue,
+                    &map_glue,
+                    &set_glue,
+                )
+        })
+        .collect();
+    for (glue, shares_node) in variant_glue.iter_mut().zip(sharing) {
+        glue.shares_node = shares_node;
+    }
     let shared_glue = inventory
         .shared()
         .map(|descriptor| {
@@ -832,6 +871,59 @@ pub(crate) fn build_glue(
         shared_glue,
         ids,
     })
+}
+
+/// Whether everything a value of this enum can hold is plain data, whose copy
+/// runs no authored `clone` and whose owners a program cannot count.
+fn copies_only_plain_data(
+    root: PhysicalVariantId,
+    aggregates: &[PhysicalAggregateGlue],
+    variants: &[PhysicalVariantGlue],
+    vectors: &[PhysicalVectorGlue],
+    maps: &[PhysicalMapGlue],
+    sets: &[PhysicalSetGlue],
+) -> bool {
+    let mut seen = Vec::new();
+    let mut pending = vec![CloneAction::Variant(root)];
+    while let Some(action) = pending.pop() {
+        if seen.contains(&action) {
+            continue;
+        }
+        seen.push(action);
+        let held: Vec<&PhysicalValueRecipe> = match action {
+            CloneAction::Bitwise | CloneAction::StringRetain | CloneAction::BytesRetain => continue,
+            CloneAction::Aggregate(id) => aggregates[id.0 as usize].fields.iter().collect(),
+            CloneAction::Variant(id) => variants[id.0 as usize]
+                .variants
+                .iter()
+                .flat_map(|case| &case.fields)
+                .collect(),
+            CloneAction::Vector(id) | CloneAction::Array(id) => {
+                vec![&vectors[id.0 as usize].element]
+            }
+            CloneAction::Map(id) => {
+                let glue = &maps[id.0 as usize];
+                vec![&glue.key, &glue.value]
+            }
+            CloneAction::Set(id) => vec![&sets[id.0 as usize].element],
+            CloneAction::User(_)
+            | CloneAction::Encoding
+            | CloneAction::Callable
+            | CloneAction::ActorRetain
+            | CloneAction::ChildrenRetain
+            | CloneAction::RcRetain
+            | CloneAction::WeakRetain
+            | CloneAction::TraitObjectRetain
+            | CloneAction::TraitObjectDetach => return false,
+        };
+        for recipe in held {
+            match (recipe.clone, recipe.destroy) {
+                (_, Some(DestroyAction::Resource(_))) | (None, _) => return false,
+                (Some(action), _) => pending.push(action),
+            }
+        }
+    }
+    true
 }
 
 pub(crate) fn aggregate_shape_ref(

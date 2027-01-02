@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{hashmap::HewLayoutHashMap, runtime_sync::MutexGuard};
 use hew_cabi::{
-    managed::{HewManagedWalkKind, HEAP_EXCEEDED},
+    managed::{HewManagedValueDescriptor, HewManagedWalkKind, HEAP_EXCEEDED, UNDESCRIBED},
     vec::HewVec,
 };
 
@@ -18,6 +18,8 @@ enum Collection {
     /// The elements from this index on, without the backing.
     Elements(*const HewVec, usize),
     Map(*const HewLayoutHashMap),
+    /// A shared node of an indirect enum, with the description of its type.
+    Node(*const core::ffi::c_void, *const HewManagedValueDescriptor),
 }
 
 impl Collection {
@@ -36,6 +38,9 @@ impl Collection {
                     visit::visit_vector_range(v, start, (*v).len, false, &raw const visitor)
                 }
                 Self::Map(m) => visit::visit_map_range(m, 0, backing, &raw const visitor),
+                Self::Node(node, managed) => (*managed).visit.map_or(UNDESCRIBED, |visit| {
+                    visit((&raw const node).cast(), &raw const visitor)
+                }),
             }
         }
     }
@@ -92,6 +97,44 @@ pub(crate) unsafe fn prepare_shared_map_release(
 ) -> SharedRelease<'_> {
     // SAFETY: caller holds the map until the atomic decrement.
     unsafe { prepare_release(owner, Collection::Map(map)) }
+}
+
+/// # Safety
+/// The caller holds a reference to `node`, which `managed` describes, until
+/// the atomic decrement.
+pub(crate) unsafe fn prepare_shared_node_release<'a>(
+    owner: &'a ValueOwner,
+    node: *const core::ffi::c_void,
+    managed: &HewManagedValueDescriptor,
+) -> SharedRelease<'a> {
+    // SAFETY: forwarded node ownership.
+    unsafe { prepare_release(owner, Collection::Node(node, managed)) }
+}
+
+/// Count a second set of edges to what `node` holds, for a copy of its
+/// payload. The account holds the node already, so the copy adds no bytes.
+///
+/// # Safety
+/// The caller holds a reference to `node`, which `managed` describes.
+pub(crate) unsafe fn retain_node_payload(
+    owner: &ValueOwner,
+    node: *const core::ffi::c_void,
+    managed: &HewManagedValueDescriptor,
+) {
+    let mut ledger = owner.ledger();
+    let Some(held) = ledger.storage.remove(&(node as usize)) else {
+        debug_assert!(false, "an actor's account lacks a node it holds");
+        return;
+    };
+    // With the node out of the account, a walk enters it as if it were new.
+    ledger.live -= held.bytes;
+    let mut walk = Walk::new(owner, &mut ledger, HewManagedWalkKind::Retain);
+    walk.over_limit = true;
+    // SAFETY: the caller's reference pins the node and everything below it.
+    let status = unsafe { Collection::Node(node, managed).visit(&mut walk, true) };
+    assert_eq!(status, 0);
+    // The walk counted one reference to the node itself.
+    ledger.storage.insert(node as usize, held);
 }
 
 pub(crate) struct DetachPermit {

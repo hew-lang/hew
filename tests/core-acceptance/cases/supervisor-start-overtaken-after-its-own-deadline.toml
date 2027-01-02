@@ -1,0 +1,15 @@
+[[case]]
+id = "supervisor-start-overtaken-after-its-own-deadline"
+intent = "An init that failed by its own deadline counts as a crash though a terminate arrives during its cleanup."
+source = "cases/supervisor-start-overtaken-after-its-own-deadline.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = """
+plain: crashed
+tree: crashed
+member: crashed
+"""
+exit = 1

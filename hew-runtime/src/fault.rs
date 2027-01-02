@@ -493,6 +493,39 @@ impl HewFault {
         }
     }
 
+    /// Whether `code` marks the cancellation for `reason`. A deadline that was
+    /// not the reason is a failure of its own.
+    fn cancels(code: i32, reason: i32) -> bool {
+        code == HEW_FAULT_CANCELLED || code == reason && !is_failure(code)
+    }
+
+    /// What went wrong besides the cancellation for `reason`, without its marker
+    /// (HEW-SPEC-2026 §3.7.8.4). An error is the cancellation alone.
+    pub(crate) fn into_failure(mut self: Box<Self>, reason: i32) -> Result<Box<Self>, Box<Self>> {
+        let cancels = |diagnostic: &FaultDiagnostic| Self::cancels(diagnostic.code, reason);
+        if self.diagnostics().all(cancels) {
+            return Err(self);
+        }
+        self.secondary.retain(|diagnostic| !cancels(diagnostic));
+        if cancels(&self.primary) {
+            self.primary = self.secondary.remove(0);
+        }
+        Ok(self)
+    }
+
+    /// The fault of code that `cancellation` ended while it waited for what
+    /// failed with this one, cancelled for `reason`. A failure of its own comes
+    /// first, and one in its cleanup follows the cancellation.
+    pub(crate) fn after(self, mut cancellation: Self, reason: i32) -> Self {
+        if !Self::cancels(self.code(), reason) {
+            return self;
+        }
+        if let Ok(failure) = Box::new(self).into_failure(reason) {
+            cancellation.append(*failure);
+        }
+        cancellation
+    }
+
     /// A cancellation edge may observe a trap the runtime already raised.
     /// An ordinary failure with the same number is a distinct diagnostic.
     pub(crate) fn cancellation(code: i32, retained: Option<&Self>) -> Self {

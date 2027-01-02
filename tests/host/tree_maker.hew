@@ -1,0 +1,13 @@
+pub type Item {
+    name: string;
+}
+
+pub indirect enum Items {
+    Cons(Item, Items);
+    Nil;
+}
+
+pub fn make() -> Items {
+    let items: Items = .Cons(Item { name: f"a{1}" }, .Cons(Item { name: f"b{2}" }, .Nil));
+    items
+}

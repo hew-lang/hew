@@ -768,9 +768,12 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 fields,
                 glue,
             } => {
-                let (payload, layout, object) =
-                    self.load_variant_payload(*source, *variant, *glue)?;
-                if let Some(payload) = payload {
+                let values = self.value_emitter();
+                let recipe = values.variant_glue(*glue)?;
+                let layout = values.variant_layout(&recipe.ty)?;
+                let node = values.variant_object_ptr(self.slots[source.0 as usize], layout)?;
+                let (object, take) = values.begin_take(node, recipe)?;
+                if let Some(payload) = self.load_object_payload(object, layout, *variant)? {
                     for (index, field) in fields.iter().enumerate() {
                         let index = u32::try_from(index).map_err(|_| {
                             CodegenError::FailClosed("variant field index exceeds u32".into())
@@ -782,9 +785,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         self.store(*field, value)?;
                     }
                 }
-                if layout.is_indirect {
-                    self.value_emitter().free_variant_node(object, layout)?;
-                }
+                values.end_take(take, recipe)?;
                 self.clear_owned(*source)
             }
             PhysicalOp::Transfer { dest, source } => {
@@ -901,20 +902,16 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         Ok((tag, layout, object))
     }
 
-    /// Load one tested case's payload, absent for a payload-free case, with
-    /// the object it came from. A different runtime tag is corrupt
-    /// representation and traps, exactly like an unmatched switch arm.
-    fn load_variant_payload(
+    /// Load one tested case's payload from its object, absent for a
+    /// payload-free case. A different runtime tag is corrupt representation
+    /// and traps, exactly like an unmatched switch arm.
+    fn load_object_payload(
         &self,
-        source: StorageId,
+        object: PointerValue<'ctx>,
+        layout: &PhysicalVariantLayout,
         variant: u32,
-        glue_id: PhysicalVariantId,
-    ) -> CodegenResult<(
-        Option<StructValue<'ctx>>,
-        &PhysicalVariantLayout,
-        PointerValue<'ctx>,
-    )> {
-        let (tag, layout, object) = self.load_variant_tag(source, glue_id)?;
+    ) -> CodegenResult<Option<StructValue<'ctx>>> {
+        let tag = self.value_emitter().load_variant_tag(object, layout)?;
         let matches = self
             .builder
             .build_int_compare(
@@ -935,7 +932,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let payload_ty =
             llvm_type(self.ctx, &layout.variants[variant as usize].repr)?.into_struct_type();
         if payload_ty.count_fields() == 0 {
-            return Ok((None, layout, object));
+            return Ok(None);
         }
         let payload_ptr = self.value_emitter().variant_payload_ptr(object, layout)?;
         let payload = self
@@ -946,7 +943,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 "variant.project.payload",
             )?
             .into_struct_value();
-        Ok((Some(payload), layout, object))
+        Ok(Some(payload))
     }
 
     /// The payload a field projection reads; a projected case always has one.
@@ -956,8 +953,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         variant: u32,
         glue_id: PhysicalVariantId,
     ) -> CodegenResult<StructValue<'ctx>> {
-        self.load_variant_payload(source, variant, glue_id)?
-            .0
+        let values = self.value_emitter();
+        let layout = values.variant_layout(&values.variant_glue(glue_id)?.ty)?;
+        let object = values.variant_object_ptr(self.slots[source.0 as usize], layout)?;
+        self.load_object_payload(object, layout, variant)?
             .ok_or_else(|| {
                 CodegenError::FailClosed("variant projection reads a payload-free case".into())
             })
@@ -969,7 +968,19 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         glue_id: PhysicalVariantId,
         arms: &[PhysicalVariantArm],
     ) -> CodegenResult<()> {
-        let (tag, layout, object) = self.load_variant_tag(scrutinee, glue_id)?;
+        let values = self.value_emitter();
+        let glue = values.variant_glue(glue_id)?;
+        let layout = values.variant_layout(&glue.ty)?;
+        let node = values.variant_object_ptr(self.slots[scrutinee.0 as usize], layout)?;
+        // A switch through a loan projects borrowed fields. Its caller
+        // retains the backing node and may read or release it afterwards.
+        let owned = self.storage(scrutinee)?.own == OwnKind::Owned;
+        let (object, take) = if owned {
+            values.begin_take(node, glue)?
+        } else {
+            (node, NodeTake::Nothing)
+        };
+        let tag = values.load_variant_tag(object, layout)?;
         let invalid = self.ctx.append_basic_block(self.value, "variant.invalid");
         let arm_blocks = arms
             .iter()
@@ -1004,12 +1015,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     self.store(*field, value)?;
                 }
             }
-            // A switch through a loan projects borrowed fields. Its caller
-            // retains the backing node and may read or release it afterwards.
-            if self.storage(scrutinee)?.own == OwnKind::Owned {
-                if layout.is_indirect {
-                    self.value_emitter().free_variant_node(object, layout)?;
-                }
+            if owned {
+                values.end_take(take, glue)?;
                 self.clear_owned(scrutinee)?;
             }
             self.emit_edge(&arm.target)?;

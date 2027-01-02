@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-background-inits-wait-for-the-shutdown"
+intent = "The turn that spawns a background actor goes on after its init, or a task of it, has waited for the shutdown."
+source = "cases/program-end-background-inits-wait-for-the-shutdown.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "late starts\nlate answers Ok(3)\ntask ends\nforking answers Ok(4)\nspawner stopped\n"
+exit = 0
+reports = ""

@@ -42,12 +42,29 @@ struct Wait {
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
-/// Whether the running code belongs to a `#[background]` actor: a turn of it or
-/// a task that one forked.
+/// Whether the running code is on a turn of a `#[background]` actor. An actor's
+/// `init` runs on its spawner's, so it holds up the spawner's work.
 fn in_background() -> bool {
-    crate::actor_names::has_background()
-        && crate::lifetime::live_actors::pin_incarnation(crate::fault::owning_actor())
-            .is_some_and(|pin| pin.actor().is_background())
+    if !crate::actor_names::has_background() {
+        return false;
+    }
+    // SAFETY: the execution context, its task and its actor are live for this
+    // poll.
+    unsafe {
+        let context = crate::execution_context::current_context().as_ref();
+        if let Some(task) = context.and_then(|context| context.task_wait.as_ref()) {
+            task.turn_owner().is_some_and(is_background)
+        } else if let Some(actor) = context.and_then(|context| context.actor.as_ref()) {
+            actor.is_background()
+        } else {
+            is_background(crate::fault::owning_actor())
+        }
+    }
+}
+
+fn is_background(actor: ActorIncarnation) -> bool {
+    crate::lifetime::live_actors::pin_incarnation(actor)
+        .is_some_and(|pin| pin.actor().is_background())
 }
 
 pub(crate) struct Observers {

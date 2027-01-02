@@ -151,6 +151,11 @@ impl TaskWait {
         self.joined.load(Ordering::Relaxed)
     }
 
+    /// The actor whose turn the task is part of.
+    pub(crate) fn turn_owner(&self) -> Option<ActorIncarnation> {
+        Some(lock(&self.membership).upgrade()?.owner)
+    }
+
     /// Confirm `reg_seq` as pending. The actor whose turn it was the last
     /// task to park, unless a wake disarmed it first or another task runs on.
     pub(crate) fn try_mark_pending(&self, reg_seq: u64) -> Option<ActorIncarnation> {

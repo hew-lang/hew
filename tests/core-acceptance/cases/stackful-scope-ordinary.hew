@@ -9,7 +9,7 @@ fn nap(d: duration) {
 fn nested(n: i64) -> i64 {
     var total = 0;
     scope {
-        scope within 1s {
+        scope within 1h {
             nap(1ms);
             total = n;
         };

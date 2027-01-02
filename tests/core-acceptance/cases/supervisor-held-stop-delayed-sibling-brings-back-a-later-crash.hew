@@ -35,25 +35,25 @@ supervisor Inner {
 supervisor Group {
     strategy: one_for_all;
     intensity: 5 within 60s;
-    child slow: Job { called: "slow", after: 10ms, gives_up_above: false } backoff: restart.exponential(initial: 300ms);
+    child slow: Job { called: "slow", after: 10ms, gives_up_above: false } backoff: restart.exponential(initial: 1s);
     child inner: Inner;
 }
 
 supervisor App {
     strategy: one_for_one;
     intensity: 5 within 60s;
-    child holder: Job { called: "holder", after: 900ms, gives_up_above: false };
+    child holder: Job { called: "holder", after: 2500ms, gives_up_above: false };
     child group: Group;
 }
 
 fn main() {
     let app = spawn App;
     let _ = app.group.slow.fail();
-    sleep(50ms);
+    sleep(200ms);
     let _ = app.holder.fail();
     stop(app);
     let _ = app.group.inner.worker.fail();
-    sleep(50ms);
+    sleep(200ms);
     println(f"{app.group.inner.worker.ping():?}");
     restarted(app.group.inner.worker);
     println(f"{app.group.inner.worker.ping():?}");

@@ -8318,9 +8318,11 @@ fn main() {
   A crash the caller has already observed — its own completion
   call returned `Err` — is pending by then, so
   `let _ = child.fail(); restarted(sup.child);` waits for the ruling, and
-  `let _ = sup.sibling.fail(); restarted(sup.child);` waits for the group. A crash from a one-way mailbox submission that has not been
-  processed when `restarted` is entered is not yet pending and is not waited
-  for. Direct-incarnation and imported references have no local role replacement
+  `let _ = sup.sibling.fail(); restarted(sup.child);` waits for the group. If
+  the budget leaves no restart for that crash, it takes no sibling along, and
+  the call returns while the child still runs. A crash from a one-way mailbox
+  submission that has not been processed when `restarted` is entered is not yet
+  pending and is not waited for. Direct-incarnation and imported references have no local role replacement
   to settle and return immediately; this does not establish their liveness or
   remote readiness.
 - `stop(sup)` — requests a graceful stop of every child in reverse start

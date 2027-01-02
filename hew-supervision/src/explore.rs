@@ -229,10 +229,10 @@ struct World {
     next: u64,
     left: Budget,
     raised: BTreeMap<FaultId, Raised>,
-    /// Roles that read as gone, and how many supervisors above were ending.
+    /// Roles that read as gone, and which supervisors above were ending.
     /// That is final, except that the end of a supervisor whose own role
     /// returns brings all of its roles back.
-    gone: BTreeMap<(NodeId, RoleIx, usize), Option<[usize; 4]>>,
+    gone: BTreeMap<(NodeId, RoleIx, Vec<NodeId>), Option<[usize; 4]>>,
     built: BTreeMap<(NodeId, RoleIx), u64>,
     asked_roles: BTreeSet<(NodeId, RoleIx, Request)>,
     asked_nodes: BTreeSet<(NodeId, Request)>,
@@ -814,7 +814,7 @@ impl World {
                                     || forest.is_taken(parent, role))
                         })
                 })
-                .count();
+                .collect::<Vec<_>>();
             let mut members = BTreeMap::new();
             for (role, slot) in state.roles.walk() {
                 if slot.declared.set && forest.own_ruling(*node, role) != Ruling::Gone {
@@ -839,7 +839,7 @@ impl World {
                 let late = forest
                     .path((*node, *role))
                     .any(|(at, role)| forest.is_late(at, role));
-                let at = (*node, *role, ending);
+                let at = (*node, *role, ending.clone());
                 let since = [self.gave_up.len(), hooks, answered, to_ask];
                 if ruling == Ruling::Gone {
                     let before = late.then_some(since);
@@ -907,11 +907,13 @@ impl World {
         }
         let owed = forest.foreground_returns(true);
         // A crash that a restart answers stands for all that the restart takes.
+        let ordinary = |id| {
+            let mut crashes = forest.faults.answered_by(id);
+            crashes.any(|id| !forest.faults[&id].background)
+        };
         let crashed = |node: NodeId, role: RoleIx| {
-            forest.recoveries.of(node, role).any(|(id, _)| {
-                let mut crashes = forest.faults.answered_by(id);
-                crashes.any(|id| !forest.faults[&id].background)
-            })
+            let mut restarts = forest.recoveries.of(node, role);
+            restarts.any(|(id, _)| ordinary(id))
         };
         // Without the delays, as after a shutdown request, every other restart
         // still holds the program for each ordinary child it has yet to bring
@@ -921,12 +923,6 @@ impl World {
         let (delayed, active): (Vec<_>, Vec<_>) =
             restarts.partition(|(_, recovery)| matches!(recovery.phase, Phase::Delayed { .. }));
         for (id, recovery) in &active {
-            let ordinary = |id| {
-                forest
-                    .faults
-                    .answered_by(id)
-                    .any(|id| !forest.faults[&id].background)
-            };
             let node = recovery.node;
             for role in recovery.failed.iter().chain(&recovery.taken) {
                 let crash = forest
@@ -959,7 +955,18 @@ impl World {
                 let first = state.starting && forest.recoveries.of(*node, role).next().is_none();
                 // A stop is ahead of its restart. Only the crash of a
                 // `#[background]` child, which is no work, could bring it back.
-                let late = held
+                // Once a restart is to replace a supervisor above, which ends the
+                // stop, that restart stands for all below.
+                let replaced = || {
+                    let mut above = forest.path((*node, role)).skip(1);
+                    above.any(|(at, role)| {
+                        forest.recoveries.of(at, role).any(|(id, recovery)| {
+                            !recovery.back.contains(&role)
+                                && (owed.contains(&(at, role)) || ordinary(id))
+                        })
+                    })
+                };
+                let late = (held || replaced())
                     && (state.late.contains_key(&role)
                         || state.failing.get(&role).is_some_and(|failing| failing.late));
                 assert!(
@@ -2719,4 +2726,24 @@ fn every_ordering_of_a_hook_that_gives_up_or_escalates() {
     let answers = [Answer::GiveUp, Answer::Escalate];
     run(&flat_trees(), &[stop.clone(), child.clone()], &answers);
     run(&nested_trees(), &[stop, child], &answers);
+}
+
+/// A crash that finds no restart left takes no sibling along, also when the
+/// program is cut before that crash is over.
+#[test]
+fn every_ordering_of_a_late_crash_after_one_beyond_the_budget() {
+    let budget = Budget {
+        crashes: 3,
+        node_requests: vec![Request::Stop],
+        cut: true,
+        ..Budget::default()
+    };
+    let shapes: Vec<_> = [Strategy::RestForOne, Strategy::OneForAll]
+        .into_iter()
+        .map(|strategy| {
+            let shape = tree(strategy, 1, vec![actor(Permanent); 3]);
+            (format!("{strategy:?} of three"), shape)
+        })
+        .collect();
+    run(&shapes, &[budget], &[Answer::Restart]);
 }

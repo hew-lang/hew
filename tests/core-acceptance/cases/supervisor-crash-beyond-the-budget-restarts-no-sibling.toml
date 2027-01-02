@@ -1,0 +1,14 @@
+[[case]]
+id = "supervisor-crash-beyond-the-budget-restarts-no-sibling"
+intent = "A crash that no restart is left for takes no sibling along, so restarted on a running sibling returns while the crash hook still works."
+source = "cases/supervisor-crash-beyond-the-budget-restarts-no-sibling.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = """
+still here
+the group gave up
+"""
+exit = 1

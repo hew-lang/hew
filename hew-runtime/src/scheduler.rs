@@ -5184,6 +5184,52 @@ mod tests {
         assert_eq!(*arrived, workers, "every worker runs a job of the burst");
     }
 
+    /// End to end on two real workers: a turn queues a job whose wake is
+    /// skipped, gives way twice and then holds its worker until the job has
+    /// run. The worker must leave the job to its sleeping peer.
+    #[cfg(hew_stack_switch)]
+    #[test]
+    fn a_worker_with_a_started_turn_leaves_a_queued_job_to_its_peer() {
+        struct Job(std::sync::mpsc::Sender<thread::ThreadId>);
+        impl crate::wake::scheduled::ReadyWork for Job {
+            fn poll(self: std::sync::Arc<Self>) {
+                let _ = self.0.send(thread::current().id());
+            }
+        }
+        struct Turn(std::sync::mpsc::Sender<bool>);
+        impl crate::wake::scheduled::ReadyWork for Turn {
+            fn poll(self: std::sync::Arc<Self>) {
+                let sched = get_scheduler().expect("real scheduler installed");
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while sched.parked_workers.load(Ordering::SeqCst) == 0 && Instant::now() < deadline
+                {
+                    thread::yield_now();
+                }
+                let (ran_on, job_ran) = std::sync::mpsc::channel();
+                sched.spinning_workers.fetch_add(1, Ordering::SeqCst);
+                enqueue_work(std::sync::Arc::new(Job(ran_on)));
+                wake_handshake::leave_spinning(&sched.spinning_workers);
+                // A turn that gives way the first time resumes before the
+                // worker looks at the queues at all.
+                assert!(crate::fiber::park() && crate::fiber::park());
+                let peer_ran_it = job_ran
+                    .recv_timeout(Duration::from_secs(10))
+                    .is_ok_and(|thread| thread != thread::current().id());
+                let _ = self.0.send(peer_ran_it);
+            }
+        }
+
+        let _rt = crate::runtime_test_guard();
+        let _scheduler = RealSchedulerForTest::install_with_workers(2);
+        let (answer, answered) = std::sync::mpsc::channel();
+        enqueue_work(std::sync::Arc::new(Turn(answer)));
+        assert_eq!(
+            answered.recv_timeout(Duration::from_secs(30)),
+            Ok(true),
+            "the sleeping peer runs the queued job"
+        );
+    }
+
     /// A worker with a started turn wakes a sleeping peer for queued work
     /// instead of starting that work beside the turn.
     #[test]

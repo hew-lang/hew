@@ -731,7 +731,7 @@ pub unsafe extern "C" fn hew_quic_new_client(
         crate::tls::Trust::Bundled
     } else {
         // SAFETY: the caller keeps the value alive for this borrow.
-        crate::tls::Trust::Pem(unsafe { crate::tls::bytes_view(pem) })
+        crate::tls::Trust::Pem(unsafe { crate::managed_bytes::bytes_view(pem) })
     };
     let config = crate::tls::client_config(trust)
         .map_err(|failure| failure.message.into())

@@ -1,7 +1,7 @@
 use super::*;
 use crate::http::headers_vec::HewStringPair;
 use crate::test_operation::Pending;
-use crate::test_string::ManagedString;
+use crate::test_string::{ManagedBytes, ManagedString};
 use hew_cabi::string::string_release;
 use std::io::{Read as _, Write as _};
 use std::net::{Shutdown, TcpStream};
@@ -198,15 +198,20 @@ impl AcceptedRequest {
         take_body(&self.start_body())
     }
 
-    fn start_respond(&self, status: i32, content_type: &str, body: &str) -> Pending {
-        let (content_type, body) = (ManagedString::new(content_type), ManagedString::new(body));
-        // SAFETY: the request and both strings outlive the submission.
+    fn start_respond(&self, status: i32, content_type: &str, body: impl AsRef<[u8]>) -> Pending {
+        let (content_type, body) = (ManagedString::new(content_type), ManagedBytes::new(body));
+        // SAFETY: the request, the string and the body outlive the submission.
         Pending::start(|waker| unsafe {
             hew_async_http_respond(self.0, status, content_type.as_ptr(), body.as_ptr(), waker)
         })
     }
 
-    fn respond(&self, status: i32, content_type: &str, body: &str) -> Result<(), String> {
+    fn respond(
+        &self,
+        status: i32,
+        content_type: &str,
+        body: impl AsRef<[u8]>,
+    ) -> Result<(), String> {
         take_respond(&self.start_respond(status, content_type, body))
     }
 
@@ -674,6 +679,39 @@ fn a_body_that_is_not_text_is_an_error() {
 }
 
 #[test]
+fn a_binary_body_crosses_both_ways_unchanged() {
+    let every_byte: Vec<u8> = (0..=255).collect();
+    let server = Server::new();
+    let mut client = server.connect();
+    client
+        .write_all(
+            b"POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 256\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+    client.write_all(&every_byte).unwrap();
+    let request = server.accept();
+    let read = || {
+        let unset = crate::managed_bytes::bytes_of(b"");
+        // SAFETY: the operation is a body read, whose value the test owns.
+        ManagedBytes::owning(unsafe {
+            request
+                .start_body()
+                .take(unset, hew_async_http_take_body_bytes)
+        })
+    };
+    assert_eq!(read().as_slice(), every_byte);
+    assert_eq!(http_last_error_text(), "");
+    // The first read took all of it.
+    assert_eq!(read().as_slice(), b"");
+    request
+        .respond(200, "application/octet-stream", &every_byte)
+        .unwrap();
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).unwrap();
+    assert!(response.ends_with(&every_byte));
+}
+
+#[test]
 fn a_body_over_the_limit_is_refused() {
     let server = Server::new();
     // SAFETY: the server is live.
@@ -860,7 +898,7 @@ fn a_response_whose_client_left_is_over() {
     let mut client = server.connect();
     client.write_all(GET).unwrap();
     let request = server.accept();
-    let respond = request.start_respond(200, "", &large_body());
+    let respond = request.start_respond(200, "", large_body());
     drop(client);
     take_respond(&respond).unwrap();
 }

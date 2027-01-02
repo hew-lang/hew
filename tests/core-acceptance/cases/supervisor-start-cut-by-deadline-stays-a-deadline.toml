@@ -1,0 +1,15 @@
+[[case]]
+id = "supervisor-start-cut-by-deadline-stays-a-deadline"
+intent = "A deadline that cuts a start reads as a deadline, with a cleanup panic behind it, for an actor, a supervisor and a set member."
+source = "cases/supervisor-start-cut-by-deadline-stays-a-deadline.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = """
+plain: deadline: Deadline; secondary failure: UserPanic: cleanup fails
+tree: deadline: Deadline; secondary failure: UserPanic: cleanup fails
+member: deadline: Deadline; secondary failure: UserPanic: cleanup fails
+"""
+exit = 0

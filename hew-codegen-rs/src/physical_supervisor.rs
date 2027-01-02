@@ -1376,8 +1376,25 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(done)
             .llvm_ctx("return start result")?;
         self.builder.position_at_end(cancelled);
-        self.free_handle("hew_supervisor_member_free", op)?;
         self.initialize_cancellation_fault()?;
+        let cancellation = self
+            .builder
+            .build_load(ptr, self.active_fault, "cancel.fault")
+            .llvm_ctx("read start cancellation")?;
+        let with_member = get_or_declare_external(
+            self.llvm,
+            "hew_supervisor_member_cancelled",
+            ptr.fn_type(&[ptr.into(), ptr.into()], false),
+        )?;
+        let fault = call_value(
+            &self.builder,
+            with_member,
+            &[op.into(), cancellation.into()],
+            "start.cancelled",
+        )?;
+        let code = self.state_value("hew_fault_code", fault.into_pointer_value())?;
+        self.store_active_fault_value(fault, code)?;
+        self.free_handle("hew_supervisor_member_free", op)?;
         let status = self
             .builder
             .build_load(int, self.active_status, "cancel.status")

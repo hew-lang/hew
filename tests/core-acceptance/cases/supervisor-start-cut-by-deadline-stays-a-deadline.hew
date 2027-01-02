@@ -1,0 +1,49 @@
+// A deadline cuts a start whose `init` panics in its cleanup. What the `scope`
+// answers is the deadline, with the panic behind it, whoever starts the actor.
+
+actor Worker {
+    init() {
+        defer {
+            panic("cleanup fails");
+        }
+        sleep(1h);
+    }
+}
+
+supervisor Tree {
+    child worker: Worker;
+}
+
+supervisor Pool {
+    children workers: Worker;
+}
+
+fn start(what: string, pool: Pool) {
+    let end = scope within 20ms {
+        match what {
+            "plain" => {
+                let _ = spawn Worker;
+            }
+            "tree" => {
+                let _ = spawn Tree;
+            }
+            _ => {
+                let _ = spawn pool.workers {};
+            }
+        }
+        "started"
+    } handle failure {
+        match failure {
+            .Deadline { message: message } => f"deadline: {message}",
+            .Fault { message: message } => f"fault: {message}",
+        }
+    };
+    println(f"{what}: {end}");
+}
+
+fn main() {
+    let pool = spawn Pool;
+    start("plain", pool);
+    start("tree", pool);
+    start("member", pool);
+}

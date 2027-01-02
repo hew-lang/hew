@@ -82,6 +82,9 @@ pub struct HewMemberStart {
     built: Option<HewLocalPidId>,
     result: HewLocalPidId,
     failure: Option<Arc<FailureSnapshot>>,
+    /// Why there is no member, if the code that waits for the start was
+    /// cancelled and so takes no outcome.
+    unmade: Option<native::Unmade>,
     outcome: Option<Outcome>,
 }
 
@@ -186,6 +189,7 @@ pub unsafe extern "C" fn hew_supervisor_member_new(
         built: None,
         result: HewLocalPidId::INVALID,
         failure: None,
+        unmade: None,
         outcome: None,
     }))
 }
@@ -419,9 +423,9 @@ impl HewMemberStart {
             // SAFETY: this poll exclusively owns the boxed invocation and config.
             match unsafe { invocation.poll(Some(through)) }? {
                 Ok(token) => self.built = Some(token),
-                Err(fault) => {
+                Err(unmade) => {
                     self.invocation.take();
-                    return Some(self.init_faulted(sup, fault, caller, cancellation));
+                    return Some(self.init_faulted(sup, unmade, caller, cancellation));
                 }
             }
         }
@@ -462,20 +466,22 @@ impl HewMemberStart {
     fn init_faulted(
         &mut self,
         sup: &HewSupervisor,
-        fault: *mut crate::fault::HewFault,
+        unmade: native::Unmade,
         caller: *mut crate::cancel_token::HewCancellationToken,
         cancellation: i32,
     ) -> Outcome {
         let cancelled = start_cancelled(cancellation, caller);
-        // SAFETY: the invocation transferred its owned fault, while the
-        // config still retains the diagnostic's code image.
-        let fault = unsafe { Box::from_raw(fault) };
         if cancelled {
+            self.unmade = Some(unmade);
             return Outcome::Cancelled;
         }
-        if refuses_starts(sup) {
-            return self.stopped_during_init(&sup.roster.lock_or_recover());
-        }
+        let fault = match unmade.into_failure() {
+            Ok(failure) => failure,
+            Err(_) if refuses_starts(sup) => {
+                return self.stopped_during_init(&sup.roster.lock_or_recover());
+            }
+            Err(cancellation) => cancellation,
+        };
         // SAFETY: the defining image is retained until cleanup.
         self.failure = unsafe { fault.snapshot() }.or_else(|| {
             Some(Arc::new(FailureSnapshot::without_detail(
@@ -554,6 +560,29 @@ pub unsafe extern "C" fn hew_supervisor_member_take(
                 .map_or(ptr::null(), |info| ptr::from_ref(info).cast()),
         );
         start.outcome.unwrap_or_else(|| std::process::abort()) as i32
+    }
+}
+
+/// The fault of the code whose wait for the start `cancellation` ended, with
+/// what the member failed of.
+///
+/// # Safety
+/// The caller exclusively owns a final operation and transfers the non-null
+/// `cancellation`.
+#[no_mangle]
+pub unsafe extern "C" fn hew_supervisor_member_cancelled(
+    op: *mut HewMemberStart,
+    cancellation: *mut crate::fault::HewFault,
+) -> *mut crate::fault::HewFault {
+    // SAFETY: the caller transfers both, and the operation's config retains the
+    // fault's code image while its description is captured.
+    unsafe {
+        let Some(unmade) = (*op).unmade.take() else {
+            return cancellation;
+        };
+        let fault = Box::into_raw(Box::new(unmade.after(*Box::from_raw(cancellation))));
+        crate::fault::hew_fault_rethrow_construction(fault);
+        fault
     }
 }
 

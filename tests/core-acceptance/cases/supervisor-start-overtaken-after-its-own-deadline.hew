@@ -1,0 +1,86 @@
+// An `init` fails by its own deadline, and its cleanup still computes when a
+// `terminate` comes. The start had failed by then, so it counts as a crash.
+import std.failure.{CrashKind};
+import std.link_monitor.{DownReason};
+
+actor Gate {
+    var open: bool = false;
+
+    receive fn enter() {
+        open = true;
+    }
+
+    receive fn entered() -> bool {
+        open
+    }
+}
+
+fn compute() {
+    var x = 1;
+    for i in 0..30000000 {
+        x = (x * 31 + i) % 1000003;
+    }
+    if x == -1 {
+        println("never");
+    }
+}
+
+actor Worker {
+    init(gate: Gate) {
+        scope within 10ms {
+            defer {
+                compute();
+            }
+            gate.enter().expect("the gate answers");
+            sleep(1h);
+        }
+    }
+}
+
+supervisor Tree(gate: Gate) {
+    child worker: Worker { gate: gate };
+}
+
+supervisor Pool {
+    children workers: Worker;
+}
+
+actor Starter {
+    receive fn plain(gate: Gate) {
+        let _ = spawn Worker { gate: gate };
+    }
+
+    receive fn tree(gate: Gate) {
+        let _ = spawn Tree { gate: gate };
+    }
+
+    receive fn member(pool: Pool, gate: Gate) {
+        match spawn pool.workers { gate: gate } {
+            .Err(.Faulted(info)) => panic(info.message),
+            _ => {}
+        }
+    }
+}
+
+fn cut(starter: Starter, gate: Gate) -> string {
+    while !gate.entered().expect("the gate answers") {
+        sleep(1ms);
+    }
+    sleep(20ms);
+    terminate(starter);
+    match stopped(starter) {
+        DownReason.Crashed(CrashKind.Fault) => "crashed",
+        _ => "another end",
+    }
+}
+
+fn main() {
+    let gates = [spawn Gate, spawn Gate, spawn Gate];
+    let starters = [spawn Starter, spawn Starter, spawn Starter];
+    let _ = mailbox(starters[0]).plain(gates[0]);
+    println(f"plain: {cut(starters[0], gates[0])}");
+    let _ = mailbox(starters[1]).tree(gates[1]);
+    println(f"tree: {cut(starters[1], gates[1])}");
+    let _ = mailbox(starters[2]).member(spawn Pool, gates[2]);
+    println(f"member: {cut(starters[2], gates[2])}");
+}

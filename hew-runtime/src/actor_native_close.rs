@@ -20,6 +20,8 @@ pub(crate) struct NativeActor {
     /// `#[background]`: its turns, waits and timers are not work, and it is
     /// terminated when the program is done.
     pub(crate) background: bool,
+    /// Whether only background work waits for this actor's construction.
+    pub(crate) starts_in_background: bool,
     /// Wake target shared by every turn of this incarnation, created on the
     /// first turn instead of once per message.
     pub(crate) turn_wake:

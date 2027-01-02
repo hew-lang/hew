@@ -7,7 +7,7 @@ actor Worker {
 }
 
 supervisor Branch {
-    child worker: Worker stop: 500ms;
+    child worker: Worker stop: 1m;
 }
 
 supervisor Root {

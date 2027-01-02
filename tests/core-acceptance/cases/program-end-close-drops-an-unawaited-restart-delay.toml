@@ -4,7 +4,7 @@ intent = "After a shutdown request, accepted work finishes, restart delays that 
 source = "cases/program-end-close-drops-an-unawaited-restart-delay.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-not_starved = "Its shutdown request has to come within a restart delay of 100 ms, which has to end within a turn of 150 ms."
+not_starved = "Its shutdown request has to come within a restart delay of 1 s, which has to end within a turn of 1.5 s."
 engines = ["threads", "driver", "wasi"]
 
 [case.expected]

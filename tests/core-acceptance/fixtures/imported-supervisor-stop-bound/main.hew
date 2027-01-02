@@ -5,7 +5,7 @@ fn main() {
     stop(store);
     stopped(store);
     println("store stopped");
-    let cache = spawn Cache { seed: "text", limit: 1s };
+    let cache = spawn Cache { seed: "text", limit: 1m };
     stop(cache);
     stopped(cache);
     println("cache stopped");

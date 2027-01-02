@@ -38,6 +38,10 @@ while [ "$#" -gt 0 ]; do
         *) url=$1; shift ;;
     esac
 done
+if [ -z "${destination:-}" ]; then
+    cat "$HEW_FIXTURE/releases.json"
+    exit
+fi
 cp "$HEW_FIXTURE/${url##*/}" "$destination"
 """)
         curl.chmod(0o755)
@@ -69,17 +73,9 @@ cp "$HEW_FIXTURE/${url##*/}" "$destination"
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         (self.fixture / "hew-v0.10.0-checksums.txt").write_text(f"{digest}  {name}\n")
 
-    def run_installer(self, *args):
+    def run_installer(self, *args, version=("--version", "0.10.0")):
         return subprocess.run(
-            [
-                "sh",
-                str(INSTALLER),
-                "--version",
-                "0.10.0",
-                "--prefix",
-                str(self.prefix),
-                *args,
-            ],
+            ["sh", str(INSTALLER), *version, "--prefix", str(self.prefix), *args],
             env=self.env,
             text=True,
             capture_output=True,
@@ -190,6 +186,55 @@ cp "$HEW_FIXTURE/${url##*/}" "$destination"
         result = self.run_installer("--dry-run")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("amd64", result.stderr)
+
+    def publish(self, *tags):
+        listing = "".join(f'    "tag_name": "{tag}",\n' for tag in tags)
+        (self.fixture / "releases.json").write_text(listing)
+
+    def install_version(self, version):
+        (self.prefix / "bin").mkdir(parents=True, exist_ok=True)
+        binary = self.prefix / "bin/hew"
+        binary.write_text("existing")
+        binary.chmod(0o755)
+        (self.prefix / ".hew-version").write_text(version)
+
+    def test_candidates_are_installed_only_when_asked_for(self):
+        self.publish("v0.11.0-rc1", "observe-desktop-v0.2.0", "v0.10.0", "v0.9.0")
+        for args, tag in (
+            ([], "v0.10.0"),
+            (["--stable"], "v0.10.0"),
+            (["--next"], "v0.11.0-rc1"),
+            (["--version", "0.11.0-rc1"], "v0.11.0-rc1"),
+        ):
+            with self.subTest(args=args):
+                result = self.run_installer("--dry-run", version=args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertRegex(result.stdout, rf"tag: +{tag}\n")
+        result = self.run_installer("--next", "--stable", version=())
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_an_installed_candidate_is_kept_until_a_version_is_named(self):
+        self.archive()
+        self.publish("v0.11.0-rc1", "v0.10.0")
+        self.install_version("0.11.0-rc1")
+        result = self.run_installer(version=())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("v0.11.0-rc1", result.stdout)
+        self.assertIn("newer than v0.10.0, so it stays", result.stdout)
+        self.assertIn("--version 0.10.0", result.stdout)
+        self.assertEqual((self.prefix / "bin/hew").read_text(), "existing")
+
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.prefix / ".hew-version").read_text().strip(), "0.10.0")
+
+    def test_a_candidate_is_replaced_by_its_finished_release(self):
+        self.archive()
+        self.publish("v0.10.0", "v0.10.0-rc2")
+        self.install_version("0.10.0-rc2")
+        result = self.run_installer(version=())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.prefix / ".hew-version").read_text().strip(), "0.10.0")
 
     def test_dry_run_does_not_create_installation(self):
         result = self.run_installer("--dry-run")

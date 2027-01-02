@@ -19,12 +19,14 @@
       irm https://hew.sh/install.ps1 | iex
 
 .PARAMETER Version
-    Specific version to install (e.g. "0.1.0"). Default: newest release
-    including release candidates.
+    Specific version to install (e.g. "0.1.0"). Default: the newest
+    finished release.
+
+.PARAMETER Next
+    Install the newest release, candidates included.
 
 .PARAMETER Stable
-    Install the newest final (non-rc) release instead of the newest release
-    candidate.
+    Install the newest finished release, as by default.
 
 .PARAMETER Prefix
     Installation directory. Defaults to $env:HEW_HOME or $env:USERPROFILE\.hew
@@ -43,18 +45,19 @@
     .\install.ps1 -Version 0.1.0
 
 .EXAMPLE
-    .\install.ps1 -Stable
+    .\install.ps1 -Next
 
 .EXAMPLE
     .\install.ps1 -Prefix C:\tools\hew
 #>
 
-# By default install the newest release, including release candidates.
-# Pass -Stable to select the newest final release.
+# By default install the newest finished release. Pass -Next to install a
+# release candidate when one is newer.
 
 param(
     [string]$Version,
     [switch]$Stable,
+    [switch]$Next,
     [string]$Prefix,
     [switch]$DryRun,
     [switch]$Help,
@@ -192,8 +195,9 @@ function Show-Help {
     Write-Host "    install.ps1 [OPTIONS]"
     Write-Host ""
     Write-Host "  OPTIONS:" -ForegroundColor White
-    Write-Host "    -Version <ver>   Install a specific version. Default: newest release, including release candidates"
-    Write-Host "    -Stable          Install the newest final release"
+    Write-Host "    -Version <ver>   Install a specific version. Default: the newest finished release"
+    Write-Host "    -Next            Install the newest release, candidates included"
+    Write-Host "    -Stable          Install the newest finished release, as by default"
     Write-Host "    -Prefix  <dir>   Installation directory. Default: `$env:HEW_HOME or `$env:USERPROFILE\.hew"
     Write-Host "    -DryRun          Print what would be installed without installing it"
     Write-Host "    -Help            Show this help message"
@@ -201,7 +205,7 @@ function Show-Help {
     Write-Host "  EXAMPLES:" -ForegroundColor White
     Write-Host "    irm https://hew.sh/install.ps1 | iex"
     Write-Host "    .\install.ps1 -Version 0.10.0"
-    Write-Host "    .\install.ps1 -Stable"
+    Write-Host "    .\install.ps1 -Next"
     Write-Host "    .\install.ps1 -Prefix C:\tools\hew"
     Write-Host ""
 }
@@ -280,18 +284,24 @@ function Get-MissingRequiredBinary {
     return $null
 }
 
+# The version of a usable installation in $InstallDir, if there is one.
+function Get-InstalledVersion {
+    param([Parameter(Mandatory = $true)][string]$InstallDir)
+
+    $versionFile = Join-Path $InstallDir ".hew-version"
+    if (-not (Test-Path -LiteralPath $versionFile) -or (Get-MissingRequiredBinary -InstallDir $InstallDir)) {
+        return $null
+    }
+    return (Get-Content -LiteralPath $versionFile -Raw).Trim()
+}
+
 function Test-ToolchainInstallationComplete {
     param(
         [Parameter(Mandatory = $true)][string]$InstallDir,
         [Parameter(Mandatory = $true)][string]$Version
     )
 
-    $versionFile = Join-Path $InstallDir ".hew-version"
-    if (-not (Test-Path -LiteralPath $versionFile)) {
-        return $false
-    }
-    $installedVersion = (Get-Content -LiteralPath $versionFile -Raw).Trim()
-    return $installedVersion -eq $Version -and -not (Get-MissingRequiredBinary -InstallDir $InstallDir)
+    return (Get-InstalledVersion -InstallDir $InstallDir) -eq $Version
 }
 
 function Confirm-ArchiveChecksum {
@@ -615,8 +625,11 @@ function Install-Hew {
     $GITHUB_ORG = "hew-lang"
     $GITHUB_REPO = "hew"
 
-    if ($Version -and $Stable) {
-        Write-ErrorAndExit "-Version and -Stable are mutually exclusive"
+    if ($Version -and ($Stable -or $Next)) {
+        Write-ErrorAndExit "-Version cannot be combined with -Stable or -Next"
+    }
+    if ($Stable -and $Next) {
+        Write-ErrorAndExit "-Stable and -Next are mutually exclusive"
     }
 
     if ($Help) {
@@ -647,11 +660,10 @@ function Install-Hew {
     #
     # Picks the newest tag by semver (major.minor.patch[-rcN]), not by GitHub's
     # release-creation order, since a hotfix tagged later could otherwise shadow
-    # a newer version. Both the default (rc-inclusive) and -Stable pick from the
-    # same /releases listing so there is one authority for "what tags exist";
-    # -Stable just drops any tag containing '-', mirroring how the release
-    # workflow itself decides final vs. pre-release, and how install.sh's
-    # --stable behaves.
+    # a newer version. Both the default and -Next pick from the same /releases
+    # listing so there is one authority for "what tags exist"; the default drops
+    # any tag containing '-', mirroring how the release workflow itself decides
+    # final vs. pre-release, and how install.sh behaves.
     #
     # SHORTCUT: the semver comparison below only understands this repo's actual
     # tag scheme, `vX.Y.Z` or `vX.Y.Z-rcN` — WHY: that is the only scheme the
@@ -662,7 +674,8 @@ function Install-Hew {
     # prerelease kinds.
     # ---------------------------------------------------------------------------
 
-    if (-not $Version) {
+    $named = [bool]$Version
+    if (-not $named) {
         Write-Step -Label "Fetching version" -NoNewline
         try {
             # per_page=100 is a SHORTCUT: WHY — the repo has well under 100
@@ -678,7 +691,7 @@ function Install-Hew {
             $releases = Invoke-RestMethod -Uri $releasesUrl -Headers $headers -UseBasicParsing
             $tags = $releases | ForEach-Object { $_.tag_name -replace '^v', '' } | Where-Object { $_ -match '^\d' }
 
-            if ($Stable) {
+            if (-not $Next) {
                 # Final releases only, matching the workflow's own final-vs-rc test.
                 $tags = $tags | Where-Object { $_ -notmatch '-' }
             }
@@ -697,6 +710,21 @@ function Install-Hew {
     else {
         # Strip leading 'v' if provided
         $Version = $Version -replace '^v', ''
+    }
+
+    # Only a named version replaces an installation with an older one.
+    $installedVersion = Get-InstalledVersion -InstallDir $InstallDir
+    if (-not $named -and $installedVersion -and $installedVersion -ne $Version -and
+        (Select-NewestTag -Tags @($Version, $installedVersion)) -eq $installedVersion) {
+        Write-Host ""
+        Write-Host "  Hew v${installedVersion} at ${InstallDir} is newer than v${Version}, so it stays." -ForegroundColor Yellow
+        Write-Host ""
+        if (-not $Next) {
+            Write-Host "  For the newest release candidate, run the installer with -Next."
+        }
+        Write-Host "  To go back to v${Version}, run it with -Version ${Version}."
+        Write-Host ""
+        return
     }
 
     if ($DryRun) {

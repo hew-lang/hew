@@ -8,12 +8,15 @@ Installation options for [Hew](https://hew.sh).
 curl -fsSL https://hew.sh/install | sh
 ```
 
-This installs the newest published release, including release candidates. Pass `--stable` to install the
-newest final release instead:
+This installs the newest finished release. Pass `--next` to install a release
+candidate when one is newer:
 
 ```sh
-curl -fsSL https://hew.sh/install | sh -s -- --stable
+curl -fsSL https://hew.sh/install | sh -s -- --next
 ```
+
+The installer never replaces a newer Hew with an older one unless you name the
+older version.
 
 Other `install.sh` flags: `--version <ver>` (pin an exact version),
 `--prefix <dir>` (installation directory), `--dry-run` (print what would be
@@ -96,16 +99,16 @@ build and link checks; an ARM64 SDK archive is not currently shipped.
 irm https://hew.sh/install.ps1 | iex
 ```
 
-This installs the newest published release, including release candidates. Pass `-Stable` to install the newest final release instead:
+This installs the newest finished release. Pass `-Next` to install a release candidate when one is newer:
 
 ```powershell
-& ([scriptblock]::Create((irm https://hew.sh/install.ps1))) -Stable
+& ([scriptblock]::Create((irm https://hew.sh/install.ps1))) -Next
 ```
 
 Or download the script and run it with flags directly:
 
 ```powershell
-.\install.ps1 -Stable
+.\install.ps1 -Next
 ```
 
 Other `install.ps1` flags: `-Version <ver>` (pin an exact version),

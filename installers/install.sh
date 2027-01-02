@@ -4,10 +4,10 @@
 #        fetch -o - https://hew.sh/install | sh        (FreeBSD — no extra packages needed)
 #        wget -qO- https://hew.sh/install | sh         (wget fallback)
 #        irm https://hew.sh/install.ps1 | iex          (Windows PowerShell)
-#        sh install.sh [--version <ver>] [--stable] [--prefix <dir>] [--dry-run] [--help]
+#        sh install.sh [--version <ver>] [--next] [--prefix <dir>] [--dry-run] [--help]
 #
-# By default install the newest release, including release candidates.
-# Pass --stable to select the newest final release.
+# By default install the newest finished release. Pass --next to install a
+# release candidate when one is newer.
 set -eu
 
 GITHUB_ORG="hew-lang"
@@ -60,10 +60,10 @@ USAGE:
 sh install.sh [OPTIONS]
 
 OPTIONS:
-    --version <ver>    Install a specific version (e.g. 0.1.3). Default: newest
-                        release including release candidates
-    --stable           Install the newest final (non-rc) release instead of
-                        the newest release candidate
+    --version <ver>    Install a specific version (e.g. 0.1.3). Default: the
+                        newest finished release
+    --next             Install the newest release, candidates included
+    --stable           Install the newest finished release, as by default
     --prefix  <dir>    Installation directory. Default: \$HEW_HOME or \$HOME/.hew
     --dry-run          Resolve the version and print what would be installed,
                         without downloading or installing anything
@@ -77,7 +77,8 @@ EOF
 # ---------------------------------------------------------------------------
 REQUESTED_VERSION=""
 INSTALL_PREFIX=""
-STABLE_ONLY=""
+STABLE=""
+NEXT=""
 DRY_RUN=""
 
 parse_args() {
@@ -89,7 +90,11 @@ parse_args() {
             shift 2
             ;;
         --stable)
-            STABLE_ONLY="1"
+            STABLE="1"
+            shift
+            ;;
+        --next)
+            NEXT="1"
             shift
             ;;
         --prefix)
@@ -109,8 +114,11 @@ parse_args() {
             ;;
         esac
     done
-    if [ -n "$REQUESTED_VERSION" ] && [ -n "$STABLE_ONLY" ]; then
-        err "--version and --stable are mutually exclusive"
+    if [ -n "$REQUESTED_VERSION" ] && [ -n "$STABLE$NEXT" ]; then
+        err "--version cannot be combined with --stable or --next"
+    fi
+    if [ -n "$STABLE" ] && [ -n "$NEXT" ]; then
+        err "--stable and --next are mutually exclusive"
     fi
 }
 
@@ -189,11 +197,11 @@ http_download() {
 #
 # Picks the newest tag by semver (major.minor.patch[-rcN]), not by GitHub's
 # release-creation order, since a hotfix tagged later could otherwise shadow
-# a newer version. Both the default (rc-inclusive) and --stable pick from the
-# same /releases listing so there is one authority for "what tags exist";
-# --stable just drops any tag containing '-', mirroring how the release
-# workflow itself decides final vs. pre-release (release.yml, RELEASE_TAG
-# check before attaching Linux packages).
+# a newer version. Both the default and --next pick from the same /releases
+# listing so there is one authority for "what tags exist"; the default drops
+# any tag containing '-', mirroring how the release workflow itself decides
+# final vs. pre-release (release.yml, RELEASE_TAG check before attaching Linux
+# packages).
 #
 # SHORTCUT: the semver comparison below only understands this repo's actual
 # tag scheme, `vX.Y.Z` or `vX.Y.Z-rcN` — WHY: that is the only scheme the
@@ -242,11 +250,11 @@ resolve_version() {
         err "could not determine available versions"
     fi
 
-    if [ -n "$STABLE_ONLY" ]; then
+    if [ -z "$NEXT" ]; then
         # Final releases only, matching the workflow's own final-vs-rc test.
         _rv_tags="$(printf '%s\n' "$_rv_tags" | grep -v -- '-')"
         if [ -z "$_rv_tags" ]; then
-            err "could not determine a stable version"
+            err "could not find a finished release"
         fi
     fi
 
@@ -255,6 +263,23 @@ resolve_version() {
     if [ -z "$VERSION" ]; then
         err "could not determine newest version"
     fi
+}
+
+# Only a named version replaces an installation with an older one.
+keep_newer_install() {
+    [ -z "$REQUESTED_VERSION" ] || return 0
+    [ -x "$INSTALL_PREFIX/bin/hew" ] && [ -f "$INSTALL_PREFIX/.hew-version" ] || return 0
+    installed="$(cat "$INSTALL_PREFIX/.hew-version")"
+    [ "$installed" != "$VERSION" ] || return 0
+    [ "$(printf '%s\n' "$VERSION" "$installed" | pick_newest_tag)" = "$installed" ] || return 0
+
+    printf "\n  Hew v%s at %s is newer than v%s, so it stays.\n\n" \
+        "$installed" "$INSTALL_PREFIX" "$VERSION"
+    if [ -z "$NEXT" ]; then
+        printf "  For the newest release candidate, run the installer with --next.\n"
+    fi
+    printf "  To go back to v%s, run it with --version %s.\n\n" "$VERSION" "$VERSION"
+    exit 0
 }
 
 # ---------------------------------------------------------------------------
@@ -310,6 +335,7 @@ main() {
     fi
 
     resolve_version
+    keep_newer_install
 
     archive_name="hew-v${VERSION}-${OS}-${ARCH}.tar.gz"
     base_url="https://github.com/${GITHUB_ORG}/${GITHUB_REPO}/releases/download/v${VERSION}"

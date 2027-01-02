@@ -288,7 +288,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 result,
                 normal,
                 failure,
-            } => self.emit_runtime_call(*action, args, *result, normal, failure.as_ref()),
+            } => self.emit_runtime_call(block.id, *action, args, *result, normal, failure.as_ref()),
             PhysicalTerminator::ExternCall {
                 failure_domain,
                 symbol,

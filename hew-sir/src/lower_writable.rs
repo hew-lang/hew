@@ -404,6 +404,28 @@ impl Builder<'_, '_> {
         Ok(parent)
     }
 
+    /// Whether the path ends at a plain field of a vector element that owns
+    /// something else. Reading the field and writing it back then each open
+    /// the slot for moves alone, which costs less than holding the element
+    /// outside its vector while the operator runs.
+    fn reads_plain_leaf(&mut self, path: &WritablePath) -> Result<bool, SirLoweringError> {
+        let [step] = path.steps.as_slice() else {
+            return Ok(false);
+        };
+        if !matches!(step.storage, WritableIndex::Vector | WritableIndex::Array) {
+            return Ok(false);
+        }
+        let element = self.ty(&step.expression.ty);
+        let mut plain = [false; 2];
+        for (plain, ty) in plain.iter_mut().zip([&step.leaf_ty, &element]) {
+            self.service.require_type_facts(ty)?;
+            *plain = self.service.checked_facts.rows()[&hew_types::TypeInstanceKey(ty.clone())]
+                .class
+                == hew_types::ValueClass::BitCopy;
+        }
+        Ok(plain == [true, false])
+    }
+
     pub(super) fn lower_indexed_compound(
         &mut self,
         target: &HirExpr,
@@ -415,7 +437,9 @@ impl Builder<'_, '_> {
         let seat = matches!(self.binding_target(root)?, super::BindingTarget::Place(place) if self.is_seat(place));
         let provenance = Provenance::Site(target.site);
         let ty = self.ty(&target.ty);
-        let (displaced, writeback, replacement) = if Self::independent_operand(value, root, seat) {
+        let keeps_open =
+            Self::independent_operand(value, root, seat) && !self.reads_plain_leaf(&path)?;
+        let (displaced, writeback, replacement) = if keeps_open {
             let (old, writeback) = self.acquire_indexed_path(path, &provenance)?;
             let replacement = self.with_slot_recovery(old, &writeback, |builder| {
                 builder.compound_result(target, operator, old, value)

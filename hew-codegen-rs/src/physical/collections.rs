@@ -74,19 +74,60 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     fn make_vector_unique(
         &self,
         copies: bool,
-        slot: PointerValue<'ctx>,
+        vector: PointerValue<'ctx>,
         failure: &PhysicalEdge,
-    ) -> CodegenResult<()> {
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let unique = self.vector_buffer_unique_inline(vector)?;
+        let shared = self
+            .ctx
+            .append_basic_block(self.value, "vector.detach.shared");
+        let done = self
+            .ctx
+            .append_basic_block(self.value, "vector.detach.done");
+        let fast_bb = self.builder.get_insert_block().ok_or_else(|| {
+            CodegenError::FailClosed("vector detach lacks an active basic block".into())
+        })?;
+        let branch = self
+            .builder
+            .build_conditional_branch(unique, done, shared)
+            .llvm_ctx("select unshared vector fast path")?;
+        attach_branch_weights(self.ctx, branch, 1 << 12, 1)?;
+        self.builder.position_at_end(shared);
+        let scratch = self
+            .value_emitter()
+            .entry_scratch(pointer.into(), "vector.detach.slot")?;
+        self.builder
+            .build_store(scratch, vector)
+            .llvm_ctx("stage shared vector handle for detach")?;
         let function = runtime_abi::declare(self.ctx, self.llvm, "hew_vec_make_unique_managed")?;
         let status = self
             .copying_call(
                 copies,
                 function,
-                &[slot.into(), self.invocation_state().into()],
+                &[scratch.into(), self.invocation_state().into()],
                 "vector.detach.status",
             )?
             .into_int_value();
-        self.check_budget_status(status, failure)
+        self.check_budget_status(status, failure)?;
+        let detached = self
+            .builder
+            .build_load(pointer, scratch, "vector.detached")
+            .llvm_ctx("load detached vector pointer")?
+            .into_pointer_value();
+        let slow_bb = self.builder.get_insert_block().ok_or_else(|| {
+            CodegenError::FailClosed("vector detach slow path lacks an active basic block".into())
+        })?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish shared vector detach")?;
+        self.builder.position_at_end(done);
+        let phi = self
+            .builder
+            .build_phi(pointer, "vector.unique")
+            .llvm_ctx("merge unique vector handle")?;
+        phi.add_incoming(&[(&vector, fast_bb), (&detached, slow_bb)]);
+        Ok(phi.as_basic_value().into_pointer_value())
     }
 
     fn clear_table(
@@ -134,31 +175,41 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .builder
             .build_struct_gep(header, vector, vector_header::OWNERS, "vector.owners.slot")
             .llvm_ctx("address vector owner count")?;
-        let owners = self
-            .builder
-            .build_load(word, owners_slot, "vector.owners")
-            .llvm_ctx("load vector owner count")?;
-        let load = owners.as_instruction_value().ok_or_else(|| {
-            CodegenError::FailClosed("vector owner count is not read by a load".into())
-        })?;
-        load.set_atomic_ordering(inkwell::AtomicOrdering::Acquire)
-            .map_err(|_| {
-                CodegenError::FailClosed(
-                    "failed to set acquire ordering on vector owner load".into(),
-                )
-            })?;
-        load.set_alignment(target.get_abi_alignment(&word))
-            .map_err(|_| {
-                CodegenError::FailClosed("failed to set alignment on vector owner load".into())
-            })?;
+        let owners = self.load_owner_count(word, owners_slot, "vector.owners")?;
         self.builder
             .build_int_compare(
                 IntPredicate::EQ,
-                owners.into_int_value(),
+                owners,
                 word.const_int(1, false),
                 "vector.buffer.unique",
             )
             .llvm_ctx("test unique vector owner count")
+    }
+
+    /// Read a shared buffer's owner count. A count of one acquires what the
+    /// other owners did before they let go.
+    pub(super) fn load_owner_count(
+        &self,
+        word: inkwell::types::IntType<'ctx>,
+        slot: PointerValue<'ctx>,
+        name: &str,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let owners = self
+            .builder
+            .build_load(word, slot, name)
+            .llvm_ctx("load owner count")?;
+        let load = owners
+            .as_instruction_value()
+            .ok_or_else(|| CodegenError::FailClosed("owner count is not read by a load".into()))?;
+        load.set_atomic_ordering(inkwell::AtomicOrdering::Acquire)
+            .map_err(|_| {
+                CodegenError::FailClosed("failed to set acquire ordering on owner count".into())
+            })?;
+        load.set_alignment(self.target_data.get_abi_alignment(&word))
+            .map_err(|_| {
+                CodegenError::FailClosed("failed to set alignment on owner count".into())
+            })?;
+        Ok(owners.into_int_value())
     }
 
     /// A plain element's value when it fits a register. Storing the value, not
@@ -643,6 +694,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     )]
     pub(super) fn emit_vector_call(
         &self,
+        block: BlockId,
         action: (PhysicalVectorOp, PhysicalVectorId),
         transfers: &[ArgumentTransfer],
         result: StorageId,
@@ -668,6 +720,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             CodegenError::FailClosed("vector element lacks its target layout".into())
         })?;
         let inline_plain = glue.has_inline_plain_access(element_layout);
+        // An element stays in its slot while it is open when nothing can release
+        // the vector before the refill, or when a release would skip it.
+        let in_place = glue.element.destroy.is_none() || self.direct_refills.contains(&block);
         let copies = self.recipes_call_clone(&[&glue.element]);
         if operation == PhysicalVectorOp::New {
             let descriptor = self
@@ -786,37 +841,37 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let right = self.load(source(2)?, "vector.swap.right")?.into_int_value();
                 self.emit_vector_index_guard(vector, left, failure()?, true)?;
                 self.emit_vector_index_guard(vector, right, failure()?, true)?;
-                self.make_vector_unique(copies, slot, failure()?)?;
-                let function = get_or_declare_external(
-                    self.llvm,
-                    "hew_vec_swap",
-                    self.ctx
-                        .void_type()
-                        .fn_type(&[pointer.into(), i64_ty.into(), i64_ty.into()], false),
-                )?;
-                self.runtime_call_void(
-                    function,
-                    &[slot.into(), left.into(), right.into()],
-                    "vector.swap",
-                )?;
-                self.publish_collection(receiver, result)?;
+                let unique_vec = self.make_vector_unique(copies, vector, failure()?)?;
+                if element_layout.size > 0 {
+                    let element_ty = llvm_type(self.ctx, &element_layout.repr)?;
+                    let left_slot = self.vector_element_slot(unique_vec, left, element_ty)?;
+                    let right_slot = self.vector_element_slot(unique_vec, right, element_ty)?;
+                    // The slots are one or disjoint, as a memcpy requires.
+                    let scratch = values.entry_scratch(element_ty, "vector.swap.tmp")?;
+                    self.copy_slot(scratch, left_slot, element_layout)?;
+                    self.copy_slot(left_slot, right_slot, element_layout)?;
+                    self.copy_slot(right_slot, scratch, element_layout)?;
+                }
+                self.store(result, unique_vec.into())?;
+                self.clear_owned(receiver)?;
             }
             PhysicalVectorOp::OpenSlot { result: pair } => {
                 let index = self.load(source(1)?, "vector.open.index")?.into_int_value();
                 self.emit_vector_index_guard(vector, index, failure()?, false)?;
-                self.make_vector_unique(copies, slot, failure()?)?;
+                let unique_vec = self.make_vector_unique(copies, vector, failure()?)?;
                 let element_ty = llvm_type(self.ctx, &element_layout.repr)?;
-                let output = values.entry_scratch(element_ty, "vector.open.element")?;
-                let open = runtime_abi::declare(self.ctx, self.llvm, "hew_vec_open_slot")?;
-                self.runtime_call_void(
-                    open,
-                    &[
-                        self.load(receiver, "vector.private")?.into(),
-                        index.into(),
-                        output.into(),
-                    ],
-                    "vector.open",
-                )?;
+                let output = if in_place {
+                    self.vector_element_slot(unique_vec, index, element_ty)?
+                } else {
+                    let output = values.entry_scratch(element_ty, "vector.open.element")?;
+                    let open = runtime_abi::declare(self.ctx, self.llvm, "hew_vec_open_slot")?;
+                    self.runtime_call_void(
+                        open,
+                        &[unique_vec.into(), index.into(), output.into()],
+                        "vector.open",
+                    )?;
+                    output
+                };
                 let element = values.load_value(output, element_layout, "vector.open.value")?;
                 let payload = &values.aggregate_glue(pair)?.fields[1].ty;
                 let tuple = llvm_type(self.ctx, &self.layout(payload)?.repr)?.into_struct_type();
@@ -830,19 +885,23 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .build_insert_value(record, element, 1, "vector.open.record")
                     .llvm_ctx("save vector element owner")?
                     .into_struct_value();
-                self.store_receiver_pair(result, receiver, record.into())?;
+                self.store_receiver_pair_value(result, receiver, unique_vec.into(), record.into())?;
             }
             PhysicalVectorOp::RefillSlot => {
-                let refill = runtime_abi::declare(self.ctx, self.llvm, "hew_vec_refill_slot")?;
-                self.runtime_call_void(
-                    refill,
-                    &[
-                        vector.into(),
-                        self.load(source(1)?, "vector.position")?.into(),
-                        self.slots[source(2)?.0 as usize].into(),
-                    ],
-                    "vector.refill",
-                )?;
+                let index = self.load(source(1)?, "vector.position")?.into_int_value();
+                let element = self.slots[source(2)?.0 as usize];
+                if in_place {
+                    let element_ty = llvm_type(self.ctx, &element_layout.repr)?;
+                    let slot = self.vector_element_slot(vector, index, element_ty)?;
+                    self.copy_slot(slot, element, element_layout)?;
+                } else {
+                    let refill = runtime_abi::declare(self.ctx, self.llvm, "hew_vec_refill_slot")?;
+                    self.runtime_call_void(
+                        refill,
+                        &[vector.into(), index.into(), element.into()],
+                        "vector.refill",
+                    )?;
+                }
                 if matches!(transfers.get(2), Some(ArgumentTransfer::Move(_))) {
                     self.clear_owned(source(2)?)?;
                 }
@@ -1236,7 +1295,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     failure()?,
                     false,
                 )?;
-                self.make_vector_unique(copies, slot, failure()?)?;
+                let unique_vec = self.make_vector_unique(copies, vector, failure()?)?;
+                self.builder
+                    .build_store(slot, unique_vec)
+                    .llvm_ctx("sync detached vector handle for pop/remove")?;
                 let status = if let Some(index) = index {
                     let function = get_or_declare_external(
                         self.llvm,
@@ -1416,15 +1478,21 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         receiver: StorageId,
         value: BasicValueEnum<'ctx>,
     ) -> CodegenResult<()> {
+        let updated = self.load(receiver, "collection.updated")?;
+        self.store_receiver_pair_value(result, receiver, updated, value)
+    }
+
+    fn store_receiver_pair_value(
+        &self,
+        result: StorageId,
+        receiver: StorageId,
+        updated: BasicValueEnum<'ctx>,
+        value: BasicValueEnum<'ctx>,
+    ) -> CodegenResult<()> {
         let pair_ty = llvm_type(self.ctx, &self.slot_layout(result)?.repr)?.into_struct_type();
         let pair = self
             .builder
-            .build_insert_value(
-                pair_ty.const_zero(),
-                self.load(receiver, "collection.updated")?,
-                0,
-                "collection.pair.receiver",
-            )
+            .build_insert_value(pair_ty.const_zero(), updated, 0, "collection.pair.receiver")
             .llvm_ctx("construct updated collection result")?
             .into_struct_value();
         let pair = self

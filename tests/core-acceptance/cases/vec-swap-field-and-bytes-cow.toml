@@ -1,0 +1,40 @@
+[[case]]
+id = "vec-swap-field-and-bytes-cow"
+intent = "Inline Vec.swap, plain vector element field updates, and unique bytes set/push preserve COW, authored Clone, resource close, bounds faults, and max_heap refusals."
+source = "cases/vec-swap-field-and-bytes-cow.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+workers = [2]
+
+[case.expected]
+stdout = """
+unique:200:b:202:1:aa
+clone:200
+clone:1
+after-shared-swap:rows=1,200 snap1=200,1
+clone:1
+clone:200
+after-shared-field:rows=999 snap2=10
+res:25:15
+close:2
+close:1
+clone:1
+clone:2
+compound:5:30:a! snap=2:10:a
+added:9223372036854775807
+added:5
+shared:22
+clone:5
+clone:9223372036854775807
+5a10 9223372036854775807b22\u0020
+bytes:b5=55 snap5=99 blen=41 sub0=200 sublast=201 snap10=10
+oob:swap-oob:field-oob:bytes-oob
+close:7
+close:8
+field-overflow
+swap-heap-refused:0
+field-heap-refused:0
+bset-heap-refused:bpush-heap-refused:0:160
+"""
+exit = 1

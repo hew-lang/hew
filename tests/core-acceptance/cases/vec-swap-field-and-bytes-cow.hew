@@ -1,0 +1,277 @@
+// Behavioural coverage for inline Vec.swap, plain in-place vector field writes,
+// and inline unique bytes set/push across shared COW, authored Clone, resource
+// close, bounds faults, and #[max_heap] refusals.
+
+type Inner {
+    tag: i64;
+}
+
+type Tracked {
+    id: i64;
+    label: string;
+    inner: Inner;
+}
+
+impl Clone for Tracked {
+    fn clone(self) -> Tracked {
+        println(f"clone:{self.id}");
+        Tracked {
+            id: self.id,
+            label: self.label,
+            inner: self.inner,
+        }
+    }
+}
+
+#[resource]
+type Handle {
+    id: i64;
+}
+
+impl Handle {
+    fn close(consume self) {
+        println(f"close:{self.id}");
+    }
+}
+
+type ResourceRow {
+    count: i64;
+    handle: Handle;
+}
+
+actor BoundsProbe {
+    receive fn oob_swap() -> i64 {
+        var xs: Vec<i64> = [1, 2];
+        xs.swap(0, 5);
+        xs[0]
+    }
+
+    receive fn oob_field() -> i64 {
+        var rows: Vec<Tracked> = [
+            Tracked { id: 1, label: "a", inner: Inner { tag: 10 } },
+        ];
+        let neg = -1;
+        rows[neg].id = 0;
+        rows[0].id
+    }
+
+    receive fn overflow_field() -> i64 {
+        var rows: Vec<ResourceRow> = [
+            ResourceRow { count: 9223372036854775807, handle: Handle { id: 7 } },
+            ResourceRow { count: 1, handle: Handle { id: 8 } },
+        ];
+        rows[0].count += rows[1].count;
+        rows[0].count
+    }
+
+    receive fn oob_bytes() -> u8 {
+        var b: bytes = bytes.new();
+        b.push(1 as u8);
+        b[10] = 2 as u8;
+        b[0]
+    }
+}
+
+// A failing operator leaves each element in its list, whatever it owns.
+actor Ledger {
+    var rows: Vec<Tracked>;
+
+    receive fn add(at: i64, amount: i64) -> i64 {
+        rows[at].id += amount;
+        rows[at].id
+    }
+
+    receive fn share(at: i64, by: i64) -> i64 {
+        rows[at].inner.tag += rows[0].id / by;
+        rows[at].inner.tag
+    }
+
+    receive fn show() -> string {
+        var out = "";
+        for row in rows {
+            out += f"{row.id}{row.label}{row.inner.tag} ";
+        }
+        out
+    }
+}
+
+#[max_heap(320)]
+actor TightSwap {
+    var xs: Vec<i64>;
+    receive fn mutate() -> i64 {
+        xs.swap(0, 23);
+        xs[0]
+    }
+    receive fn head() -> i64 {
+        xs[0]
+    }
+}
+
+#[max_heap(360)]
+actor TightField {
+    var rows: Vec<Tracked>;
+    receive fn mutate() -> i64 {
+        rows[0].id = 99;
+        rows[0].id
+    }
+    receive fn head() -> i64 {
+        rows[0].id
+    }
+}
+
+#[max_heap(320)]
+actor TightBytesSet {
+    var b: bytes;
+    receive fn mutate() -> u8 {
+        b[0] = 77 as u8;
+        b[0]
+    }
+}
+
+#[max_heap(320)]
+actor TightBytesPush {
+    var b: bytes;
+    receive fn mutate() -> i64 {
+        b.push(88 as u8);
+        b.len()
+    }
+}
+
+fn test_tracked_swap_and_field() {
+    var rows: Vec<Tracked> = [
+        Tracked { id: 1, label: "a", inner: Inner { tag: 10 } },
+        Tracked { id: 2, label: "b", inner: Inner { tag: 20 } },
+    ];
+    // Unique swaps and plain/nested field writes must not call Clone.
+    rows.swap(0, 1);
+    rows.swap(1, 1);
+    rows[0].id = 200;
+    rows[0].inner.tag = 202;
+    rows[1].label = "aa";
+    println(f"unique:{rows[0].id}:{rows[0].label}:{rows[0].inner.tag}:{rows[1].id}:{rows[1].label}");
+
+    // Shared swap and shared plain field write must detach via authored Clone
+    // and leave the snapshot untouched.
+    let snap1 = rows;
+    rows.swap(0, 1);
+    println(f"after-shared-swap:rows={rows[0].id},{rows[1].id} snap1={snap1[0].id},{snap1[1].id}");
+    let snap2 = rows;
+    rows[0].inner.tag = 999;
+    println(f"after-shared-field:rows={rows[0].inner.tag} snap2={snap2[0].inner.tag}");
+}
+
+fn test_resource_swap_and_field() {
+    var rows: Vec<ResourceRow> = [
+        ResourceRow { count: 10, handle: Handle { id: 1 } },
+        ResourceRow { count: 20, handle: Handle { id: 2 } },
+    ];
+    rows.swap(0, 1);
+    rows[0].count = 25;
+    rows[1].count = 15;
+    println(f"res:{rows[0].count}:{rows[1].count}");
+}
+
+fn test_compound_field() {
+    var rows: Vec<Tracked> = [
+        Tracked { id: 1, label: "a", inner: Inner { tag: 10 } },
+        Tracked { id: 2, label: "b", inner: Inner { tag: 20 } },
+    ];
+    let snap = rows;
+    rows[1].id += rows[0].id + rows[1].id;
+    rows[0].inner.tag *= 3;
+    rows[0].label += "!";
+    println(f"compound:{rows[1].id}:{rows[0].inner.tag}:{rows[0].label} snap={snap[1].id}:{snap[0].inner.tag}:{snap[0].label}");
+    let ledger = spawn Ledger { rows: [
+        Tracked { id: 1, label: "a", inner: Inner { tag: 10 } },
+        Tracked { id: 9223372036854775806, label: "b", inner: Inner { tag: 20 } },
+    ] };
+    for (at, amount) in [(1, 1), (0, 4)] {
+        match ledger.add(at, amount) {
+            .Ok(id) => println(f"added:{id}"),
+            .Err(_) => println("add failed"),
+        }
+    }
+    match ledger.share(1, 2) {
+        .Ok(tag) => println(f"shared:{tag}"),
+        .Err(_) => println("share failed"),
+    }
+    println(ledger.show() handle _ { "gone" });
+}
+
+fn test_bytes_cow_and_slice() {
+    var b: bytes = bytes.new();
+    for i in 0..40 {
+        b.push(i as u8);
+    }
+    b[5] = 99 as u8;
+    let snap = b;
+    b[5] = 55 as u8;
+    b.push(40 as u8);
+    var sub = snap[10..20];
+    sub[0] = 200 as u8;
+    sub.push(201 as u8);
+    println(f"bytes:b5={b[5]} snap5={snap[5]} blen={b.len()} sub0={sub[0]} sublast={sub[10]} snap10={snap[10]}");
+}
+
+fn main() {
+    test_tracked_swap_and_field();
+    test_resource_swap_and_field();
+    test_compound_field();
+    test_bytes_cow_and_slice();
+    let p1 = spawn BoundsProbe;
+    let r1 = match p1.oob_swap() {
+        .Ok(_) => "ok",
+        .Err(_) => "swap-oob",
+    };
+    let p2 = spawn BoundsProbe;
+    let r2 = match p2.oob_field() {
+        .Ok(_) => "ok",
+        .Err(_) => "field-oob",
+    };
+    let p3 = spawn BoundsProbe;
+    let r3 = match p3.oob_bytes() {
+        .Ok(_) => "ok",
+        .Err(_) => "bytes-oob",
+    };
+    println(f"oob:{r1}:{r2}:{r3}");
+    let p4 = spawn BoundsProbe;
+    println(match p4.overflow_field() {
+        .Ok(_) => "ok",
+        .Err(_) => "field-overflow",
+    });
+    var xs: Vec<i64> = Vec.new();
+    for i in 0..24 {
+        xs.push(i);
+    }
+    let ts = spawn TightSwap { xs: xs };
+    let ts_r = match ts.mutate() {
+        .Ok(_) => "ok",
+        .Err(_) => "swap-heap-refused",
+    };
+    println(f"{ts_r}:{xs[0]}");
+    var rows: Vec<Tracked> = Vec.new();
+    for i in 0..6 {
+        rows.push(Tracked { id: i, label: f"row-{i}", inner: Inner { tag: i * 10 } });
+    }
+    let tf = spawn TightField { rows: rows };
+    let tf_r = match tf.mutate() {
+        .Ok(_) => "ok",
+        .Err(_) => "field-heap-refused",
+    };
+    println(f"{tf_r}:{rows[0].id}");
+    var b: bytes = bytes.new();
+    for i in 0..160 {
+        b.push((i % 251) as u8);
+    }
+    let tbs = spawn TightBytesSet { b: b };
+    let tbs_r = match tbs.mutate() {
+        .Ok(_) => "ok",
+        .Err(_) => "bset-heap-refused",
+    };
+    let tbp = spawn TightBytesPush { b: b };
+    let tbp_r = match tbp.mutate() {
+        .Ok(_) => "ok",
+        .Err(_) => "bpush-heap-refused",
+    };
+    println(f"{tbs_r}:{tbp_r}:{b[0]}:{b.len()}");
+}

@@ -45,8 +45,11 @@ mod defer;
 mod extern_abi;
 #[path = "physical_loops.rs"]
 mod loops;
+#[path = "physical_refills.rs"]
+mod refills;
 #[path = "physical_storage_uses.rs"]
 mod storage_uses;
+pub use refills::direct_refills;
 #[path = "physical_transports.rs"]
 mod transports;
 pub use extern_abi::{CParameterAbi, PhysicalExternResultAbi};

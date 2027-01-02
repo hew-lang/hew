@@ -324,6 +324,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             last_releases: BTreeMap::new(),
             releasing_last: std::cell::Cell::new(false),
             authored_clone: self.authored_clone,
+            direct_refills: self.direct_refills.clone(),
             chunk_invocation: Some(
                 value
                     .get_nth_param(6)

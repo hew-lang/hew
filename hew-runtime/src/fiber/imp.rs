@@ -275,10 +275,17 @@ fn take_shared() -> Stack {
     Stack::carve(base)
 }
 
+/// Return a stack nothing runs on. The pool keeps the memory of one deep run,
+/// for programs that recurse in turn after turn; a further deep stack gives
+/// its memory back here.
 fn give(stack: Stack) {
     POOL.with(|pool| {
         let mut pool = pool.borrow_mut();
         if pool.len() < POOL_DEPTH {
+            #[cfg(not(hew_asan))]
+            if stack.is_deep() && pool.iter().any(Stack::is_deep) {
+                trim_stack_below(&stack, stack.high());
+            }
             pool.push(stack);
         }
     });
@@ -1509,6 +1516,31 @@ mod park_tests {
         };
         assert!(finished(&parked.resume()));
         assert!(resumed_ok.get());
+    }
+
+    /// A thread keeps the memory of one deep run for its next turn, and none
+    /// once it goes idle.
+    #[cfg(not(hew_asan))]
+    #[test]
+    fn a_pool_keeps_the_memory_of_one_deep_run() {
+        fn nest(levels: usize) -> bool {
+            let shallow = stack_limit::thread_slot_value();
+            assert_eq!(stack_limit::trip_thread_slot(shallow - 64), 0);
+            levels == 0 || on_pooled_stack(|| nest(levels - 1))
+        }
+        fn deep_stacks() -> usize {
+            POOL.with(|pool| pool.borrow().iter().filter(|stack| stack.is_deep()).count())
+        }
+
+        std::thread::spawn(|| {
+            thread_stack::register_current_thread(thread_stack::ThreadLabel::Other);
+            assert!(on_pooled_stack(|| nest(3)));
+            assert_eq!(deep_stacks(), 1);
+            trim_pool();
+            assert_eq!(deep_stacks(), 0);
+        })
+        .join()
+        .expect("the thread ran");
     }
 
     #[test]

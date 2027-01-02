@@ -27,6 +27,11 @@ def api(path):
     return json.loads(subprocess.check_output(["gh", "api", endpoint]))
 
 
+# ci.yml runs this job only for a pull request that changes proven code. The
+# nightly formal verification runs the same proofs.
+PULL_REQUEST_PROOFS = "Runtime proofs"
+
+
 def check_run(run_id, sha, workflow, required):
     """Return the run's jobs and what it still lacks."""
     run = api(str(run_id))
@@ -69,6 +74,7 @@ def check_linux(run_id, sha):
 
     A push runs the complete suite. A pull request run skips the jobs its plan
     leaves out, so a skipped job means that this run was not a complete one.
+    The runtime proofs are the exception: no push runs them.
     """
     required = (
         "Clippy & format",
@@ -82,6 +88,8 @@ def check_linux(run_id, sha):
         # another run of this commit here. The job that writes this run's report
         # is required, and it fails when a test does.
         if re.fullmatch(r"https://github\.com/hew-lang/hew/runs/\d+", job["html_url"]):
+            continue
+        if job["name"] == PULL_REQUEST_PROOFS and job["conclusion"] == "skipped":
             continue
         if job["name"] not in required and job["conclusion"] != "success":
             missing.append(f"{job['name']} ({job['conclusion'] or 'pending'})")

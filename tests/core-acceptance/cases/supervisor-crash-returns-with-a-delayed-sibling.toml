@@ -1,6 +1,7 @@
 [[case]]
 id = "supervisor-crash-returns-with-a-delayed-sibling"
 intent = "A child that crashes with the restart budget spent still reads as restarting while a sibling's restart delay will bring it back."
+not_starved = "Its crashes and restarts have to keep their order within a window of two seconds."
 source = "cases/supervisor-crash-returns-with-a-delayed-sibling.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

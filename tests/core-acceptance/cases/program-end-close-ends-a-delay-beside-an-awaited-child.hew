@@ -39,7 +39,7 @@ actor Client {
 }
 
 supervisor Tree {
-    child worker: Worker backoff: restart.exponential(initial: 2s, maximum: 2s);
+    child worker: Worker backoff: restart.exponential(initial: 30s, maximum: 30s);
     child stuck: Stuck;
 }
 

@@ -1,6 +1,7 @@
 [[case]]
 id = "program-end-deadline-cuts-a-group-restart"
 intent = "A shutdown deadline cuts a group restart that waits for a background child, and the report names the ordinary child."
+not_starved = "Its restart has to begin within the shutdown deadline of 300 ms."
 source = "cases/program-end-deadline-cuts-a-group-restart.hew"
 suites = ["acceptance"]
 timeout_seconds = 20

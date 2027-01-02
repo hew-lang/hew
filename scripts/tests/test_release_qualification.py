@@ -250,6 +250,21 @@ class PublishedEvidence(unittest.TestCase):
                 self.shard.update(conclusion=state, status="in_progress")
                 self.check()
 
+    def test_linux_accepts_only_a_skip_of_the_pull_request_proofs(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        name = qualification.PULL_REQUEST_PROOFS
+        self.assertEqual(ci.count(f"    name: {name}\n"), 1)
+        proofs = dict(self.shard, name=name, conclusion="skipped")
+        self.ci_jobs.append(proofs)
+        self.check().assert_called_with("qualified")
+        for state in (None, "cancelled", "failure"):
+            with (
+                self.subTest(state=state),
+                self.assertRaisesRegex(SystemExit, name),
+            ):
+                proofs.update(conclusion=state, status="in_progress")
+                self.check()
+
     def test_linux_ignores_the_report_of_another_run(self):
         report = {
             "name": "Compiled Hew Test Results",

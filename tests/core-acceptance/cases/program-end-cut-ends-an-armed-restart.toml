@@ -1,6 +1,7 @@
 [[case]]
 id = "program-end-cut-ends-an-armed-restart"
 intent = "A shutdown deadline cuts a restart armed an hour away that an accepted turn waits for: the stop order stops its supervisor without waiting out the backoff, the other child's stop hook runs and the run exits 1."
+not_starved = "Its client has to wait within the shutdown deadline of one second."
 source = "cases/program-end-cut-ends-an-armed-restart.hew"
 suites = ["acceptance"]
 timeout_seconds = 20

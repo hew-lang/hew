@@ -6,14 +6,11 @@ const EADDRINUSE = 3;
 const ENOTSUP = 58;
 const FIRST_FREE_PORT = 49152;
 const MAX_TIMER_MS = 0x7fffffff;
-/** What the native client allows a response. */
-const MAX_BODY_BYTES = 10 * 1024 * 1024;
 
 // HTTP_ERR_* in hew-std/src/http/client.rs.
 const INVALID_REQUEST = 1;
 const CONNECT = 2;
 const PROTOCOL = 4;
-const BODY_TOO_LARGE = 5;
 
 const NO_BYTES = new Uint8Array(0);
 const encoder = new TextEncoder();
@@ -53,10 +50,9 @@ const isPrivate = (host) =>
     : PRIVATE_V4.test(host) || PRIVATE_NAME.test(host.replace(/\.$/, ""));
 
 class Failure extends Error {
-  constructor(kind, message, limit) {
+  constructor(kind, message) {
     super(message);
     this.kind = kind;
-    this.limit = limit;
   }
 }
 
@@ -79,6 +75,7 @@ export function createNet({ outside = false, onListen, onWait, elapse, fetch: go
   const listeners = new Set();
   const inbox = [];
   const exchanges = new Map();
+  /** What each fetch in progress needs: its abort and, once it is answered, its body. */
   const fetches = new Map();
   let nextExchange = 1;
   let taken = NO_BYTES;
@@ -136,17 +133,32 @@ export function createNet({ outside = false, onListen, onWait, elapse, fetch: go
     exchange.resolve({ status, headers, body: concat(chunks) });
   };
 
+  /** The head of a listener's answer, and its body as a stream. */
   const local = (url, message, body, signal) =>
-    request(
-      {
-        port: Number(url.port || 80),
-        method: message.method,
-        target: url.pathname + url.search,
-        headers: [["host", url.host], ...message.headers],
-        body,
-      },
-      { signal },
-    );
+    new Promise((resolve, reject) => {
+      let out;
+      const stream = new ReadableStream({ start: (controller) => (out = controller) });
+      request(
+        {
+          port: Number(url.port || 80),
+          method: message.method,
+          target: url.pathname + url.search,
+          headers: [["host", url.host], ...message.headers],
+          body,
+        },
+        {
+          onHead: (head) => resolve({ ...head, body: stream }),
+          onChunk: (chunk) => out.enqueue(chunk),
+          signal,
+        },
+      ).then(
+        () => out.close(),
+        (error) => {
+          out.error(error);
+          reject(error);
+        },
+      );
+    });
 
   const away = async (url, message, body, signal) => {
     const where = `${url.protocol}//${url.host}`;
@@ -176,33 +188,27 @@ export function createNet({ outside = false, onListen, onWait, elapse, fetch: go
     if (url.protocol === "https:" && response.url?.startsWith("http:")) {
       throw new Failure(PROTOCOL, "refusing HTTPS to HTTP redirect downgrade");
     }
-    const chunks = [];
-    let size = 0;
-    const reader = response.body?.getReader();
-    for (;;) {
-      const { done, value: chunk } = (await reader?.read()) ?? { done: true };
-      if (done) break;
-      size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
-        reader.cancel().catch(() => {});
-        throw new Failure(
-          BODY_TOO_LARGE,
-          "failed to read response body: exceeds the 10 MiB limit",
-          MAX_BODY_BYTES,
-        );
-      }
-      chunks.push(chunk);
-    }
     return {
       status: response.status,
       headers: [...response.headers],
-      body: concat(chunks),
+      body: response.body,
     };
+  };
+
+  const failed = (id, error) => {
+    fetches.delete(id);
+    deliver({
+      type: "failed",
+      id,
+      kind: error.kind ?? PROTOCOL,
+      message: String(error.message ?? error),
+    });
   };
 
   const fetchFor = async (message, body) => {
     const abort = new AbortController();
-    fetches.set(message.id, abort);
+    const open = { abort, reader: null };
+    fetches.set(message.id, open);
     try {
       let url;
       try {
@@ -216,21 +222,43 @@ export function createNet({ outside = false, onListen, onWait, elapse, fetch: go
       const answer = LOOPBACK.test(url.hostname)
         ? await local(url, message, body, abort.signal)
         : await away(url, message, body, abort.signal);
-      deliver(
-        { type: "response", id: message.id, status: answer.status, headers: answer.headers },
-        answer.body,
-      );
-    } catch (error) {
+      // The program may have given up while the answer was on its way.
+      if (abort.signal.aborted) return;
+      open.reader = (answer.body ?? new Blob().stream()).getReader();
       deliver({
-        type: "failed",
+        type: "response",
         id: message.id,
-        kind: error.kind ?? PROTOCOL,
-        limit: error.limit,
-        message: String(error.message ?? error),
+        status: answer.status,
+        headers: answer.headers,
       });
-    } finally {
-      fetches.delete(message.id);
+    } catch (error) {
+      failed(message.id, error);
     }
+  };
+
+  /** Deliver the next chunk of a fetch's body, or its end. */
+  const readFor = async (id) => {
+    const open = fetches.get(id);
+    try {
+      const { done, value: chunk } = await open.reader.read();
+      if (!done) return deliver({ type: "chunk", id }, chunk);
+      fetches.delete(id);
+      deliver({ type: "end", id });
+    } catch (error) {
+      failed(
+        id,
+        error instanceof Failure
+          ? error
+          : new Failure(PROTOCOL, `failed to read response body: ${error.message ?? error}`),
+      );
+    }
+  };
+
+  const cancel = (id) => {
+    const open = fetches.get(id);
+    fetches.delete(id);
+    open?.abort.abort();
+    open?.reader?.cancel().catch(() => {});
   };
 
   const receive = (message, body) => {
@@ -240,7 +268,10 @@ export function createNet({ outside = false, onListen, onWait, elapse, fetch: go
         fetchFor(message, body);
         return;
       case "cancel":
-        fetches.get(message.id)?.abort();
+        cancel(message.id);
+        return;
+      case "read":
+        readFor(message.id);
         return;
       case "close":
         listeners.delete(message.port);
@@ -340,7 +371,7 @@ export function createNet({ outside = false, onListen, onWait, elapse, fetch: go
       memory = guest;
     },
     end: () => {
-      for (const abort of fetches.values()) abort.abort();
+      for (const id of fetches.keys()) cancel(id);
       for (const { reject } of exchanges.values()) {
         reject(new Failure(PROTOCOL, "the program ended before it answered"));
       }

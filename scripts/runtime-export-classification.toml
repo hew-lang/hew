@@ -133,6 +133,8 @@ public-host-stdlib = [
 non-declarable-stdlib = [
   "hew_async_http_request_body",
   "hew_async_http_respond",
+  "hew_async_http_response_body",
+  "hew_async_http_response_chunk",
   "hew_async_http_send",
   "hew_async_http_server_recv",
   "hew_async_http_take_body",
@@ -140,6 +142,8 @@ non-declarable-stdlib = [
   "hew_async_http_take_request",
   "hew_async_http_take_respond",
   "hew_async_http_take_response",
+  "hew_async_http_take_response_bytes",
+  "hew_async_http_take_response_text",
   "hew_async_quic_accept",
   "hew_async_quic_accept_stream",
   "hew_async_quic_connect",
@@ -649,13 +653,12 @@ stable-stdlib = [
   "hew_http_request_method",
   "hew_http_request_path",
   "hew_http_respond_stream",
-  "hew_http_response_body",
-  "hew_http_response_body_bytes",
   "hew_http_response_free",
   "hew_http_response_has_header",
   "hew_http_response_header",
   "hew_http_response_headers",
   "hew_http_response_status",
+  "hew_http_response_take_body",
   "hew_http_server_cancel_connections",
   "hew_http_server_close",
   "hew_http_server_is_valid",
@@ -4083,7 +4086,7 @@ resource-result-type = "std.net.http.client.Response"
 release-symbol = "hew_http_response_free"
 discharge-depth = "deep"
 result-retention = "resource-transfer"
-result-retention-basis = "build_response returns one Box::into_raw(HewHttpResponse); getters copy managed values and hew_http_response_free reclaims the box, raw body and header storage"
+result-retention-basis = "build_response returns one Box::into_raw(HewHttpResponse); getters copy managed values and hew_http_response_free reclaims the box and headers and gives up a body still arriving"
 
 [[ownership.contracts]]
 symbol = "hew_http_response_body"
@@ -4096,6 +4099,15 @@ result-retention = "transferred"
 
 [[ownership.contracts]]
 symbol = "hew_http_response_body_bytes"
+result = "fresh"
+params = ["borrow"]
+resource-param-types = ["std.net.http.client.Response"]
+release-symbol = "hew_bytes_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
+
+[[ownership.contracts]]
+symbol = "hew_http_response_chunk"
 result = "fresh"
 params = ["borrow"]
 resource-param-types = ["std.net.http.client.Response"]
@@ -4149,6 +4161,17 @@ discharge-depth = "none"
 # received payload inside the connection; take_text/take_binary hand it out as
 # a fresh managed string or bytes. Active-mode registration is
 # declaration-owned.
+[[ownership.contracts]]
+symbol = "hew_http_response_take_body"
+result = "fresh"
+params = ["borrow"]
+resource-result-type = "std.net.http.client.Response"
+resource-param-types = ["std.net.http.client.Response"]
+release-symbol = "hew_http_response_free"
+discharge-depth = "deep"
+result-retention = "resource-transfer"
+result-retention-basis = "moves the body into one fresh Box::into_raw(HewHttpResponse), which hew_http_response_free reclaims"
+
 [[ownership.contracts]]
 symbol = "hew_ws_close"
 result = "none"

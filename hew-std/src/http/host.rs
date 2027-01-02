@@ -62,7 +62,8 @@ fn pump(max_wait: Option<Duration>) {
         let (header, body) = parse(&frame);
         match header["type"].as_str() {
             Some("request") => super::server::arrived(&header, body),
-            Some("response" | "failed") => super::host_client::answered(&header, body),
+            Some("response" | "failed") => super::host_client::answered(&header),
+            Some("chunk" | "end") => super::host_client::body_arrived(&header, body),
             _ => {}
         }
     }

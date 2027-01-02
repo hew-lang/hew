@@ -151,6 +151,9 @@ pub enum AsyncIoOp {
     HttpRequestBodyBytes,
     HttpRespond,
     HttpSend,
+    HttpResponseBody,
+    HttpResponseBodyBytes,
+    HttpResponseChunk,
     QuicConnect,
     QuicAccept,
     QuicEndpointEvent,
@@ -195,6 +198,9 @@ impl AsyncIoOp {
             | Self::HttpRequestBody
             | Self::HttpRequestBodyBytes
             | Self::HttpRespond
+            | Self::HttpResponseBody
+            | Self::HttpResponseBodyBytes
+            | Self::HttpResponseChunk
             | Self::QuicConnect
             | Self::QuicAccept
             | Self::QuicEndpointEvent
@@ -231,6 +237,9 @@ impl AsyncIoOp {
             | Self::HttpRequestBodyBytes
             | Self::HttpRespond
             | Self::HttpSend
+            | Self::HttpResponseBody
+            | Self::HttpResponseBodyBytes
+            | Self::HttpResponseChunk
             | Self::SmtpConnect
             | Self::SmtpSend => AsyncIoLoan::UntilSubmitReturns,
             Self::TcpRead
@@ -279,6 +288,9 @@ impl AsyncIoOp {
             Self::HttpRequestBodyBytes => "hew_http_request_body_bytes",
             Self::HttpRespond => "hew_http_respond",
             Self::HttpSend => "hew_http_request_hew",
+            Self::HttpResponseBody => "hew_http_response_body",
+            Self::HttpResponseBodyBytes => "hew_http_response_body_bytes",
+            Self::HttpResponseChunk => "hew_http_response_chunk",
             Self::QuicConnect => "hew_quic_endpoint_connect",
             Self::QuicAccept => "hew_quic_endpoint_accept",
             Self::QuicEndpointEvent => "hew_quic_endpoint_on_event",
@@ -323,6 +335,8 @@ impl AsyncIoOp {
             Self::HttpRequestBody | Self::HttpRequestBodyBytes => "hew_async_http_request_body",
             Self::HttpRespond => "hew_async_http_respond",
             Self::HttpSend => "hew_async_http_send",
+            Self::HttpResponseBody | Self::HttpResponseBodyBytes => "hew_async_http_response_body",
+            Self::HttpResponseChunk => "hew_async_http_response_chunk",
             Self::QuicConnect => "hew_async_quic_connect",
             Self::QuicAccept => "hew_async_quic_accept",
             Self::QuicEndpointEvent => "hew_async_quic_endpoint_event",
@@ -364,6 +378,10 @@ impl AsyncIoOp {
             Self::HttpRequestBodyBytes => AsyncIoResume::Library("hew_async_http_take_body_bytes"),
             Self::HttpRespond => AsyncIoResume::Library("hew_async_http_take_respond"),
             Self::HttpSend => AsyncIoResume::Library("hew_async_http_take_response"),
+            Self::HttpResponseBody => AsyncIoResume::Library("hew_async_http_take_response_text"),
+            Self::HttpResponseBodyBytes | Self::HttpResponseChunk => {
+                AsyncIoResume::Library("hew_async_http_take_response_bytes")
+            }
             Self::QuicConnect | Self::QuicAccept => {
                 AsyncIoResume::Library("hew_async_quic_take_connection")
             }
@@ -423,6 +441,10 @@ impl AsyncIoOp {
         };
         const HTTP_REQUEST: RuntimeArgumentContract = RuntimeArgumentContract {
             ty: IoHandle(IoHandleKind::HttpRequest),
+            effect: RuntimeArgumentEffect::Borrow,
+        };
+        const HTTP_RESPONSE: RuntimeArgumentContract = RuntimeArgumentContract {
+            ty: IoHandle(IoHandleKind::HttpResponse),
             effect: RuntimeArgumentEffect::Borrow,
         };
         const QUIC_ENDPOINT: RuntimeArgumentContract = RuntimeArgumentContract {
@@ -506,9 +528,15 @@ impl AsyncIoOp {
             }
             Self::HttpSend => runtime_semantic_contract(
                 &[PATH, PATH, DATA, HEADERS],
-                FreshOwned(IoHandle(IoHandleKind::HttpResponse)),
+                FreshOwned(HTTP_RESPONSE.ty),
                 &[],
             ),
+            Self::HttpResponseBody => {
+                runtime_semantic_contract(&[HTTP_RESPONSE], FreshOwned(String), &[])
+            }
+            Self::HttpResponseBodyBytes | Self::HttpResponseChunk => {
+                runtime_semantic_contract(&[HTTP_RESPONSE], FreshOwned(Bytes), &[])
+            }
             Self::QuicConnect => runtime_semantic_contract(
                 &[QUIC_ENDPOINT, PATH, PATH],
                 FreshOwned(QUIC_CONNECTION.ty),

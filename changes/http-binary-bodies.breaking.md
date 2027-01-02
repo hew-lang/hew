@@ -16,5 +16,4 @@ let image = response.body_bytes()?;
 
 - `hew_async_http_send` and `hew_async_http_respond` take the body as a `bytes`
   value (`const BytesTriple *`) instead of a managed string. Rebuild objects
-  that an older compiler made. `HewHttpResponse.body` may hold bytes that are
-  not UTF-8, so use `body_len` rather than `strlen`.
+  that an older compiler made.

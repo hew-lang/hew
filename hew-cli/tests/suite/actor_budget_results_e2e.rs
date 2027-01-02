@@ -36,7 +36,10 @@ fn family_probe(family: F) -> Option<Probe> {
             | AsyncIoOp::TlsRead
             | AsyncIoOp::QuicRecv
             | AsyncIoOp::HttpRequestBody
-            | AsyncIoOp::HttpRequestBodyBytes,
+            | AsyncIoOp::HttpRequestBodyBytes
+            | AsyncIoOp::HttpResponseBody
+            | AsyncIoOp::HttpResponseBodyBytes
+            | AsyncIoOp::HttpResponseChunk,
         )
         | F::Service(hew_types::runtime_call::ServiceOp::Peer)
         | F::NodeStart

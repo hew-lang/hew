@@ -34,11 +34,21 @@ function guest(options) {
     send({ type: 'fetch', id: 7, method: 'GET', url, headers: [], ...extra });
     return next();
   };
-  return { net, send, next, fetched };
+  /** Read the rest of a fetch's body, one chunk for each ask. */
+  const rest = async (id) => {
+    let text = '';
+    for (;;) {
+      send({ type: 'read', id });
+      const part = await next();
+      if (part.type !== 'chunk') return [text, part.type, part.message];
+      text += part.body;
+    }
+  };
+  return { net, send, next, fetched, rest };
 }
 
 test('a program reaches its own listener by any loopback name', async () => {
-  const { net, send, next } = guest();
+  const { net, send, next, rest } = guest();
   assert.equal(net.imports.listen(80), 80);
   assert.equal(net.imports.listen(80), -3); // EADDRINUSE
   for (const host of ['localhost', '127.0.0.1', '127.8.8.8', '[::1]', 'app.localhost', '0.0.0.0']) {
@@ -48,7 +58,8 @@ test('a program reaches its own listener by any loopback name', async () => {
     assert.deepEqual(new Map(headers).get('host'), host);
     send({ type: 'respond', id, status: 201, content_type: 'text/plain' }, 'out');
     const reply = await next();
-    assert.deepEqual([reply.type, reply.id, reply.status, reply.body], ['response', 1, 201, 'out']);
+    assert.deepEqual([reply.type, reply.id, reply.status, reply.body], ['response', 1, 201, '']);
+    assert.deepEqual(await rest(1), ['out', 'end', undefined]);
   }
 });
 
@@ -65,7 +76,8 @@ test('outside requests need the page to allow them and carry no identity', async
     },
   });
   const reply = await open.fetched('https://example.com/x');
-  assert.deepEqual([reply.status, reply.body], [203, 'hi']);
+  assert.equal(reply.status, 203);
+  assert.deepEqual(await open.rest(7), ['hi', 'end', undefined]);
   assert.deepEqual(calls, [['https://example.com/x', 'omit', 'no-referrer']]);
 });
 
@@ -77,10 +89,41 @@ test('private addresses stay out of reach, however they are written', async () =
   }
 });
 
-test('a body beyond 10 MiB fails with the limit', async () => {
-  const { fetched } = guest({ outside: true, fetch: async () => new Response(new Uint8Array(10 * 1024 * 1024 + 1)) });
-  const reply = await fetched('https://example.com/');
-  assert.deepEqual([reply.type, reply.kind, reply.limit], ['failed', 5, 10 * 1024 * 1024]);
+test('a body arrives as the program reads it, and stops when it does', async () => {
+  let pulled = 0;
+  let cancelled = false;
+  const endless = new ReadableStream(
+    {
+      pull: (out) => out.enqueue(new Uint8Array([48 + pulled++])),
+      cancel: () => (cancelled = true),
+    },
+    { highWaterMark: 0 },
+  );
+  const { fetched, send, next } = guest({ outside: true, fetch: async () => new Response(endless) });
+  assert.equal((await fetched('https://example.com/')).type, 'response');
+  assert.equal(pulled, 0);
+  for (const chunk of ['0', '1']) {
+    send({ type: 'read', id: 7 });
+    assert.deepEqual(await next(), { type: 'chunk', id: 7, body: chunk });
+  }
+  assert.equal(await next(0n), null);
+  assert.equal(pulled, 2);
+  send({ type: 'cancel', id: 7 });
+  assert.equal(await next(20n), null);
+  assert.equal(cancelled, true);
+});
+
+test('a listener that goes breaks off the body it was sending', async () => {
+  const { net, send, next, fetched, rest } = guest();
+  net.imports.listen(80);
+  const { id } = await fetched('http://localhost/');
+  send({ type: 'respond', id, status: 200, stream: true });
+  send({ type: 'chunk', id }, 'x');
+  assert.equal((await next()).type, 'response');
+  send({ type: 'read', id: 7 });
+  assert.equal((await next()).body, 'x');
+  send({ type: 'cancel_connections', port: 80 });
+  assert.deepEqual(await rest(7), ['', 'failed', 'the server closed the connection']);
 });
 
 test('a redirect from HTTPS to HTTP is refused', async () => {

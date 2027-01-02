@@ -5,11 +5,13 @@
 //!
 //! Requests and body decoding return checked errors with operation detail.
 //!
-//! A request body is text or `bytes`.
+//! A request body is text or `bytes`. A request returns once the response's
+//! status and headers are here, and its body is read on demand.
 //!
-//! Response accessors: `status()`, `body()` for text, `body_bytes()` for any
-//! content, `header(name)`, `content_type()`, `headers()` (all headers as
-//! `Vec<(string, string)>`), and `close()`.
+//! Response accessors: `status()`, `header(name)`, `content_type()`,
+//! `headers()` (all headers as `Vec<(string, string)>`), `body()` for text,
+//! `body_bytes()` for any content, `body_stream()` for content as it arrives,
+//! and `close()`.
 //!
 //! # Examples
 //!
@@ -36,11 +38,14 @@ import std.fs;
 
 import std.net.mime;
 
+import std.stream;
+
 /// An opaque HTTP response handle.
 ///
 /// Obtained from `client.request(...)`, `client.get(...)`, or
-/// `client.post(...)`. Responses close automatically at scope exit; call
-/// `close()` to release one early.
+/// `client.post(...)` as soon as the status and headers are here. Responses
+/// close automatically at scope exit, which gives up a body still arriving;
+/// call `close()` to release one early.
 #[resource]
 #[opaque]
 pub type Response {
@@ -55,16 +60,18 @@ pub enum HttpError {
     /// Establishing a network connection or TLS session failed (e.g. DNS
     /// lookup, connection refused, unreachable host or TLS handshake).
     Connect(string);
-    /// The request or response body read exceeded its deadline.
+    /// The request or the read of a response body exceeded its deadline.
     TimedOut(string);
     /// The peer violated HTTP, exceeded redirect limits or broke the stream.
     Protocol(string);
-    /// The response body exceeded the configured byte limit.
+    /// The response body is too long to read as one value.
     BodyTooLarge(i64);
     /// A response body or header could not be decoded as UTF-8.
     InvalidUtf8(string);
     /// The program closed admission before the request began.
     Cancelled;
+    /// `body_stream()` has already taken the response body.
+    BodyTaken;
 }
 
 impl Error for HttpError {}
@@ -79,6 +86,7 @@ impl Display for HttpError {
             .BodyTooLarge(limit) => f"BodyTooLarge: the response body passes {limit} bytes",
             .InvalidUtf8(detail) => f"InvalidUtf8: {detail}",
             .Cancelled => "Cancelled: cancelled by a shutdown request",
+            .BodyTaken => "BodyTaken: the response body was taken as a stream",
         }
     }
 }
@@ -100,6 +108,8 @@ const HTTP_ERR_INVALID_UTF8: i32 = 6;
 
 const HTTP_ERR_CANCELLED: i32 = 7;
 
+const HTTP_ERR_BODY_TAKEN: i32 = 8;
+
 fn http_error_from_parts(kind: i32, limit: i64, detail: string) -> HttpError {
     if kind == HTTP_ERR_INVALID_REQUEST {
         HttpError.InvalidRequest(detail)
@@ -115,8 +125,53 @@ fn http_error_from_parts(kind: i32, limit: i64, detail: string) -> HttpError {
         HttpError.InvalidUtf8(detail)
     } else if kind == HTTP_ERR_CANCELLED {
         HttpError.Cancelled
+    } else if kind == HTTP_ERR_BODY_TAKEN {
+        HttpError.BodyTaken
     } else {
         HttpError.Protocol(detail)
+    }
+}
+
+/// The failure of the HTTP call just made, if it failed.
+fn last_failure() -> Option<HttpError> {
+    let kind = unsafe {
+        hew_http_last_error_kind()
+    };
+    if kind == HTTP_ERR_NONE {
+        return .None;
+    }
+    .Some(http_error_from_parts(kind, unsafe {
+        hew_http_last_error_limit()
+    }, unsafe {
+        hew_http_last_error()
+    }))
+}
+
+/// A read that fails is the stream's last item.
+gen fn arriving_chunks(consume response: Response) -> Result<bytes, fs.IoError> {
+    loop {
+        let chunk = unsafe {
+            hew_http_response_chunk(response)
+        };
+        match last_failure() {
+            .None => {}
+            .Some(.TimedOut(_)) => {
+                yield .Err(.TimedOut(0));
+                return;
+            }
+            .Some(.Cancelled) => {
+                yield .Err(.Cancelled(0));
+                return;
+            }
+            .Some(failure) => {
+                yield .Err(.Message(f"{failure}"));
+                return;
+            }
+        }
+        if chunk.is_empty() {
+            return;
+        }
+        yield .Ok(chunk);
     }
 }
 
@@ -129,29 +184,25 @@ impl Response {
         }
     }
 
-    /// Return a copy of the response body as text. A body that is not UTF-8
-    /// returns `InvalidUtf8`, and `body_bytes()` still reads it.
+    /// Wait for the whole response body and return it as text. A body that is
+    /// not UTF-8 returns `InvalidUtf8`, and `body_bytes()` still reads it.
+    ///
+    /// The response keeps the body, so it can be read again. A body over 10 MiB
+    /// returns `BodyTooLarge`, and `body_stream()` still reads it. A read that
+    /// ran out of time can be tried again.
+    #[io_timeout]
     pub fn body(self) -> string fails HttpError {
         let body = unsafe {
             hew_http_response_body(self)
         };
-        let kind = unsafe {
-            hew_http_last_error_kind()
-        };
-        let detail = unsafe {
-            hew_http_last_error()
-        };
-        if kind != HTTP_ERR_NONE || !detail.is_empty() {
-            let limit = unsafe {
-                hew_http_last_error_limit()
-            };
-            let message = if !detail.is_empty() { detail } else { "failed to read response body" };
-            return error http_error_from_parts(kind, limit, message);
+        if let .Some(failure) = last_failure() {
+            return error failure;
         }
         body
     }
 
-    /// Return a copy of the response body as it arrived.
+    /// Wait for the whole response body and return it as it arrived. It fails
+    /// as `body()` does, except that any content is accepted.
     ///
     /// # Examples
     ///
@@ -164,19 +215,47 @@ impl Response {
     ///     fs.write("logo.png", image.body_bytes().expect("read the image")).expect("save the image");
     /// }
     /// ```
+    #[io_timeout]
     pub fn body_bytes(self) -> bytes fails HttpError {
         let body = unsafe {
             hew_http_response_body_bytes(self)
         };
-        let kind = unsafe {
-            hew_http_last_error_kind()
-        };
-        if kind != HTTP_ERR_NONE {
-            return error http_error_from_parts(kind, 0, unsafe {
-                hew_http_last_error()
-            });
+        if let .Some(failure) = last_failure() {
+            return error failure;
         }
         body
+    }
+
+    /// Take the response body as a stream of `bytes` of any length, in pieces
+    /// of up to 64 KiB as they arrive. The peer sends no faster than the program reads.
+    ///
+    /// The stream owns the body: later reads of this response's body return
+    /// `BodyTaken`, and closing the stream gives up what has not arrived. A
+    /// connection that breaks or a read that runs out of time yields one error,
+    /// and the stream ends there.
+    ///
+    /// # Examples
+    ///
+    /// ```hew,no_run
+    /// import std.net.http.client;
+    ///
+    /// fn main() {
+    ///     let backup = client.get("https://example.com/backup.tar").expect("request succeeds");
+    ///     var size = 0;
+    ///     for chunk in backup.body_stream().expect("unread body") {
+    ///         size += chunk.expect("read the body").len();
+    ///     }
+    ///     println(f"{size} bytes");
+    /// }
+    /// ```
+    pub fn body_stream(self) -> Stream<Result<bytes, fs.IoError>> fails HttpError {
+        let taken = unsafe {
+            hew_http_response_take_body(self)
+        };
+        if let .Some(failure) = last_failure() {
+            return error failure;
+        }
+        stream.from_generator(arriving_chunks(taken))
     }
 
     /// Look up a response header by name (case-insensitive).
@@ -255,7 +334,9 @@ impl Response {
 }
 
 // ── Module-level functions ────────────────────────────────────────────
-/// Perform an HTTP request and return a `Response` handle.
+/// Perform an HTTP request and return its `Response` once the status and
+/// headers are here. A `timeout:` covers that wait; reading the body is a wait
+/// of its own.
 ///
 /// Once admitted, a request waits for its response across shutdown.
 ///
@@ -277,27 +358,8 @@ pub fn request(method: string, url: string, body: dyn fs.Contents = "", headers:
     let response = unsafe {
         hew_http_request_hew(method, url, body.contents(), headers)
     };
-    if response.status() < 0 {
-        let kind = unsafe {
-            hew_http_last_error_kind()
-        };
-        let limit = unsafe {
-            hew_http_last_error_limit()
-        };
-        let detail = unsafe {
-            hew_http_last_error()
-        };
-        if kind == HTTP_ERR_CANCELLED {
-            return error HttpError.Cancelled;
-        }
-        let message = if !detail.is_empty() {
-            detail
-        } else {
-            unsafe {
-                hew_http_response_body(response)
-            }
-        };
-        return error http_error_from_parts(kind, limit, message);
+    if let .Some(failure) = last_failure() {
+        return error failure;
     }
     response
 }
@@ -348,6 +410,8 @@ extern "C" {
     fn hew_http_response_status(resp: Response) -> i32;
     fn hew_http_response_body(resp: Response) -> string;
     fn hew_http_response_body_bytes(resp: Response) -> bytes;
+    fn hew_http_response_chunk(resp: Response) -> bytes;
+    fn hew_http_response_take_body(resp: Response) -> Response;
     fn hew_http_response_header(resp: Response, name: string) -> string;
     fn hew_http_response_has_header(resp: Response, name: string) -> bool;
     fn hew_http_response_headers(resp: Response) -> Vec<(string, string)>;

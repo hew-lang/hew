@@ -54,8 +54,41 @@ fn main() {
 
 On the server, `request.body_bytes()` reads an upload, and
 `request.respond(200, image, .Other("image/png"))` sends one. A response is
-plain text unless you name its content type. The client and the server hold a
-whole body in memory and refuse one over 10 MiB.
+plain text unless you name its content type. Each of these holds the whole body
+in memory and refuses one over 10 MiB.
+
+## Read a response as it arrives
+
+A request returns once the response's status and headers are here. `body()` and
+`body_bytes()` then wait for the whole body, and the response keeps it for later
+calls. `body_stream()` reads a body of any length in pieces, and the peer sends
+no faster than the program reads:
+
+```hew,no_run
+import std.net.http.client;
+
+fn size(url: string) -> i64 fails client.HttpError {
+    let response = client.get(url, timeout: 10s)?;
+    var size = 0;
+    for chunk in response.body_stream()? {
+        size += chunk.expect("read the body").len();
+    }
+    size
+}
+
+fn main() {
+    println(size("https://example.com/backup.tar").expect("download"));
+}
+```
+
+A `timeout:` on the request covers the wait for the headers only. Give `body()`
+and `body_bytes()` one of their own. In a stream, a connection that breaks or a
+read that runs out of time is the last item, an `Err(fs.IoError)`.
+
+The stream owns the body, so later reads of that response's body return
+`HttpError.BodyTaken`. Closing the response or the stream, which leaving its
+scope does, gives up the rest of the body and its connection. Read or close
+every response: until then a server may wait to send the rest.
 
 ## Bound a server and drain accepted requests
 

@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-call-scope-closes-result"
+intent = "A caller waits for a handler whose scope closes an untaken result, and no wait cycle is reported."
+source = "cases/actor-call-scope-closes-result.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2]
+
+[case.expected]
+stdout = "closed true\n1\n3\n"
+exit = 0

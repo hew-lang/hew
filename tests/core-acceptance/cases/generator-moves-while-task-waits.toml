@@ -1,0 +1,21 @@
+[[case]]
+id = "generator-moves-while-task-waits"
+intent = "A generator moves to another actor while a task it forked waits in an ordinary function."
+source = "cases/generator-moves-while-task-waits.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+direct: 7
+direct: 8
+called: 7
+called: 8
+nested: 7
+nested: 8
+at once: true
+asking: 7
+asking: 8
+"""
+exit = 0

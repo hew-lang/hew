@@ -1,0 +1,36 @@
+// A forked task waits for room in a pipe that nobody reads, in an actor's
+// handler and then in `main`. Neither wait can end.
+import std.stream;
+
+fn fill(consume out: stream.Sink<i64>) {
+    for i in 0..5 {
+        let _ = out.send(i);
+    }
+    out.close();
+}
+
+fn stuck() {
+    let (out, back): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    scope {
+        fork fill(out);
+    };
+    println("not reached");
+    back.close();
+}
+
+actor Worker {
+    receive fn work() {
+        stuck();
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    scope {
+        fork {
+            let _ = worker.work();
+        };
+        stuck();
+    };
+    println("not reached");
+}

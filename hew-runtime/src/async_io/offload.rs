@@ -3,7 +3,7 @@
 //! The compiler stores the call's arguments in a heap environment and
 //! generates two thunks for each offloaded extern: `run` calls the C function
 //! with those arguments and stores its result in the environment, and
-//! `release` destroys the arguments and, when asked, the result. The job owns
+//! `release` destroys the arguments or, when asked, the result. The job owns
 //! the environment until the caller takes the result. A resource loan also
 //! keeps the caller parked through both the C call and any interrupt.
 
@@ -15,8 +15,8 @@ use crate::wake::HewWaker;
 
 /// Calls the extern with the environment's arguments and stores its result.
 pub type OffloadRun = unsafe extern "C" fn(env: *mut u8);
-/// Destroys the environment's arguments, and its result when `result_live`.
-pub type OffloadRelease = unsafe extern "C" fn(env: *mut u8, result_live: i32);
+/// Destroys the environment's arguments, or its result when `result`.
+pub type OffloadRelease = unsafe extern "C" fn(env: *mut u8, result: i32);
 
 /// The runtime I/O error slot set by the extern on the pool thread. It travels
 /// with the result and is restored on the caller's thread before it resumes.
@@ -115,6 +115,9 @@ pub(crate) struct OffloadEnv {
     run: OffloadRun,
     release: OffloadRelease,
     result_live: bool,
+    /// The account that holds the arguments. A cancelled call leaves them to
+    /// the pool, whose thread runs for no actor.
+    value_owner: Option<crate::owned_value_budget::ValueOwner>,
     pub(crate) error: CarriedError,
 }
 
@@ -151,9 +154,14 @@ impl OffloadEnv {
 
 impl Drop for OffloadEnv {
     fn drop(&mut self) {
+        use crate::owned_value_budget::with_value_owner;
         // SAFETY: `release` matches this layout; the allocation is ours.
         unsafe {
-            (self.release)(self.env, i32::from(self.result_live));
+            if self.result_live {
+                // Nobody took the result, so no account holds it.
+                with_value_owner(&None, || (self.release)(self.env, 1));
+            }
+            with_value_owner(&self.value_owner, || (self.release)(self.env, 0));
             std::alloc::dealloc(self.env, self.layout);
         }
     }
@@ -293,6 +301,7 @@ unsafe fn submit(
         run,
         release,
         result_live: false,
+        value_owner: crate::owned_value_budget::current_owner(),
         error: CarriedError::default(),
     };
     // Only the standard library's infallible predicates have no error carrier.

@@ -689,17 +689,18 @@ impl Verifier {
                 }
             }
             HirExprKind::ArrayLiteral { elements } => {
-                if !matches!(&expr.ty, ResolvedTy::Array(element, len)
-                    if usize::try_from(*len).ok() == Some(elements.len())
-                        && elements.iter().all(|value| value.ty == **element))
+                // Lowering to SIR converts each element to the array's type.
+                if !matches!(&expr.ty, ResolvedTy::Array(_, len)
+                    if usize::try_from(*len).ok() == Some(elements.len()))
                 {
                     self.diagnostics.push(self.diagnostic(
                         HirDiagnosticKind::CheckerBoundaryViolation {
                             name: "fixed array literal".into(),
-                            reason: "literal elements disagree with the checked array type".into(),
+                            reason:
+                                "the literal's length disagrees with the checked array type".into(),
                         },
                         expr.span.clone(),
-                        "fixed array literal must preserve its exact checked type",
+                        "fixed array literal must have its checked length",
                     ));
                 }
                 for element in elements {
@@ -707,14 +708,14 @@ impl Verifier {
                 }
             }
             HirExprKind::ArrayRepeat { value } => {
-                if !matches!(&expr.ty, ResolvedTy::Array(element, _) if value.ty == **element) {
+                if !matches!(&expr.ty, ResolvedTy::Array(_, _)) {
                     self.diagnostics.push(self.diagnostic(
                         HirDiagnosticKind::CheckerBoundaryViolation {
                             name: "fixed array repeat".into(),
-                            reason: "seed disagrees with the checked array element type".into(),
+                            reason: "the repeat has no array type".into(),
                         },
                         expr.span.clone(),
-                        "fixed array repeat must preserve its exact checked type",
+                        "fixed array repeat must have an array type",
                     ));
                 }
                 self.expr(value);

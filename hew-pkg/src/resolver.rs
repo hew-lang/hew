@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 
 use crate::index::IndexEntry;
@@ -49,7 +50,7 @@ pub struct ResolvedPackage {
 }
 
 /// Source selected for a resolved package.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PackageSource {
     /// A package version in the global registry cache.
     Registry {
@@ -192,12 +193,14 @@ pub enum ResolveError {
         /// Each excluded `(version, hew range)`.
         excluded: Vec<(String, String)>,
     },
-    /// A resolver pass repeated without changing its accumulated state.
-    NoProgress,
-    /// Resolution exceeded its finite pass limit.
-    ProgressLimitExceeded {
-        /// Maximum number of passes attempted.
+    /// A registry did not supply a package or its versions.
+    Registry(Box<crate::failure::Failure>),
+    /// The search for versions that fit together was given up.
+    SearchLimitExceeded {
+        /// How many conflicts the search met.
         limit: usize,
+        /// The conflict that it tried to avoid.
+        conflict: Option<Box<ResolveError>>,
     },
 }
 
@@ -327,13 +330,18 @@ impl fmt::Display for ResolveError {
                 }
                 Ok(())
             }
-            Self::NoProgress => {
-                f.write_str("dependency resolution repeated without making progress")
+            Self::Registry(failure) => f.write_str(&failure.message),
+            Self::SearchLimitExceeded { limit, conflict } => {
+                write!(
+                    f,
+                    "found no versions that fit together before giving up after {limit} conflicts; \
+                     a narrower requirement in hew.toml leaves fewer versions to try"
+                )?;
+                match conflict {
+                    Some(conflict) => write!(f, "\n  the first one: {conflict}"),
+                    None => Ok(()),
+                }
             }
-            Self::ProgressLimitExceeded { limit } => write!(
-                f,
-                "dependency resolution exceeded the finite limit of {limit} passes"
-            ),
         }
     }
 }
@@ -358,9 +366,20 @@ impl std::error::Error for ResolveError {
             | Self::UnresolvableDeps { .. }
             | Self::CompilerRange { .. }
             | Self::WorkspaceRequirement(_)
-            | Self::NoProgress
-            | Self::ProgressLimitExceeded { .. } => None,
+            | Self::Registry(_)
+            | Self::SearchLimitExceeded { .. } => None,
         }
+    }
+}
+
+impl ResolveError {
+    /// Whether a package could not be fetched or read, which choosing another
+    /// version would only hide.
+    fn is_about_a_copy(&self) -> bool {
+        matches!(
+            self,
+            Self::Registry(_) | Self::ManifestRead { .. } | Self::RegistryPathDependency { .. }
+        )
     }
 }
 
@@ -392,21 +411,13 @@ impl VersionReq {
             });
         }
 
-        let has_operator = trimmed.starts_with('^')
-            || trimmed.starts_with('~')
-            || trimmed.starts_with('>')
-            || trimmed.starts_with('<')
-            || trimmed.starts_with('=');
-
-        let req_str = if has_operator {
-            let (prefix, version_part) = split_operator(trimmed);
-            let normalized = normalize_version(version_part.trim());
-            format!("{prefix}{normalized}")
-        } else {
+        let version = trimmed.trim_start_matches(['^', '~', '>', '<', '=']);
+        let operator = match &trimmed[..trimmed.len() - version.len()] {
             // Bare version → exact match.
-            let normalized = normalize_version(trimmed);
-            format!("={normalized}")
+            "" => "=",
+            operator => operator,
         };
+        let req_str = format!("{operator}{}", normalize_version(version.trim()));
 
         let inner =
             semver::VersionReq::parse(&req_str).map_err(|e| ResolveError::InvalidVersionReq {
@@ -423,7 +434,7 @@ impl VersionReq {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 struct PackageState {
     requirements: BTreeSet<String>,
     direct_requirement: Option<String>,
@@ -432,13 +443,6 @@ struct PackageState {
     registry_selector: Option<String>,
     source: Option<PackageSource>,
     direct_path: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ExpandedState {
-    version: String,
-    requested_features: BTreeSet<String>,
-    use_default_features: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -451,13 +455,6 @@ struct DepRequest {
     registry_selector: Option<String>,
     source: PackageSource,
     direct_path: Option<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct FailureState {
-    requirements: BTreeSet<String>,
-    registry: String,
-    registry_selector: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -552,39 +549,8 @@ impl RegistrySources {
     }
 
     /// The version of `package` that this graph keeps, if there is one.
-    fn kept(&self, registry: &str, package: &str) -> Option<&semver::Version> {
+    pub(crate) fn kept(&self, registry: &str, package: &str) -> Option<&semver::Version> {
         self.kept.get(&(registry.to_owned(), package.to_owned()))
-    }
-
-    /// The entry in `registry` that a graph takes for `package`: the version
-    /// it keeps, also if that was yanked since, or else the best one.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ResolveError`] when a requirement does not parse or every
-    /// version that they admit excludes this compiler.
-    pub(crate) fn select_entry(
-        &self,
-        registry: &str,
-        package: &str,
-        entries: &[IndexEntry],
-        requirements: &[String],
-    ) -> Result<Option<ResolvedEntry>, ResolveError> {
-        let kept = self.kept(registry, package).and_then(|kept| {
-            let entry = entries
-                .iter()
-                .find(|entry| semver::Version::parse(&entry.vers).is_ok_and(|v| v == *kept))?;
-            let admitted = std::iter::once((kept.clone(), ()));
-            best_compatible(package, requirements, admitted, |_, ()| {
-                Ok(entry.hew.clone())
-            })
-            .ok()??;
-            Some(resolved_entry(entry.vers.clone(), entry))
-        });
-        if kept.is_some() {
-            return Ok(kept);
-        }
-        resolve_version_from_entries_with_requirements(entries, requirements)
     }
 
     /// Use the packages that `manifest`, the root's at `root`, names by path
@@ -669,228 +635,569 @@ impl RegistrySources {
     }
 }
 
-enum VisitControl {
-    Continue,
-    Restart,
+/// A version of a package that a registry offers.
+#[derive(Debug, Clone)]
+pub(crate) struct OfferedVersion {
+    pub(crate) version: semver::Version,
+    /// The compiler range, where the registry tells it without the package.
+    pub(crate) hew: Option<String>,
 }
 
-enum PassOutcome {
-    Resolved(BTreeMap<String, ResolvedPackage>),
-    Restart(BTreeMap<String, PackageState>),
-    Unresolved(Vec<UnresolvedDep>),
+/// Where a graph's registry packages come from.
+pub(crate) trait Packages {
+    /// Every version of `package` that the graph may use.
+    fn versions(
+        &mut self,
+        registry: &str,
+        selector: Option<&str>,
+        package: &str,
+    ) -> Result<Vec<OfferedVersion>, ResolveError>;
+
+    /// The directory that holds one of those versions.
+    fn directory(
+        &mut self,
+        registry: &str,
+        package: &str,
+        version: &str,
+    ) -> Result<PathBuf, ResolveError>;
 }
 
-struct ResolverPass<'a> {
+/// Packages that are on disk already.
+struct Installed<'a> {
     registry: &'a Registry,
+    versions: BTreeMap<(String, String), Vec<semver::Version>>,
+    /// The only directories to use, by registry, name and version.
+    pinned: Option<&'a BTreeMap<(String, String, String), PathBuf>>,
+}
+
+impl<'a> Installed<'a> {
+    fn cached(
+        registry: &'a Registry,
+        sources: &RegistrySources,
+        confirmed: Option<&BTreeMap<(String, String), BTreeSet<String>>>,
+    ) -> Self {
+        Self {
+            registry,
+            versions: available_versions(registry, sources, confirmed),
+            pinned: None,
+        }
+    }
+
+    fn pinned(
+        registry: &'a Registry,
+        paths: &'a BTreeMap<(String, String, String), PathBuf>,
+    ) -> Self {
+        let mut versions = BTreeMap::<(String, String), Vec<semver::Version>>::new();
+        for (registry, name, version) in paths.keys() {
+            if let Ok(version) = semver::Version::parse(version) {
+                versions
+                    .entry((registry.clone(), name.clone()))
+                    .or_default()
+                    .push(version);
+            }
+        }
+        Self {
+            registry,
+            versions,
+            pinned: Some(paths),
+        }
+    }
+}
+
+impl Packages for Installed<'_> {
+    fn versions(
+        &mut self,
+        registry: &str,
+        _selector: Option<&str>,
+        package: &str,
+    ) -> Result<Vec<OfferedVersion>, ResolveError> {
+        let versions = self
+            .versions
+            .get(&(registry.to_owned(), package.to_owned()));
+        Ok(versions
+            .into_iter()
+            .flatten()
+            .map(|version| OfferedVersion {
+                version: version.clone(),
+                hew: None,
+            })
+            .collect())
+    }
+
+    fn directory(
+        &mut self,
+        registry: &str,
+        package: &str,
+        version: &str,
+    ) -> Result<PathBuf, ResolveError> {
+        Ok(self.pinned.map_or_else(
+            || self.registry.package_dir_for(registry, package, version),
+            |paths| {
+                paths
+                    .get(&(registry.to_owned(), package.to_owned(), version.to_owned()))
+                    .expect("a pinned version has a path")
+                    .clone()
+            },
+        ))
+    }
+}
+
+/// Chooses a version of every package in a graph.
+///
+/// Each package gets the highest version that all its requesters admit, if the
+/// graph has such an answer. Otherwise a search tries lower versions, and the
+/// graph is refused only when no combination fits.
+struct Resolver<'a> {
+    packages: &'a mut dyn Packages,
     registry_sources: &'a RegistrySources,
     root: &'a Path,
     /// The root package's name, the requester of its direct dependencies.
     root_name: &'a str,
-    pinned_registry_paths: Option<&'a BTreeMap<(String, String, String), PathBuf>>,
-    available_versions: BTreeMap<(String, String), Vec<semver::Version>>,
-    package_states: BTreeMap<String, PackageState>,
-    selected_versions: BTreeMap<String, String>,
-    expanded_states: BTreeMap<String, ExpandedState>,
-    failures: BTreeMap<String, FailureState>,
     manifest_cache: BTreeMap<(PackageSource, String, String), CachedManifest>,
 }
 
-impl<'a> ResolverPass<'a> {
-    fn with_seed(
-        registry: &'a Registry,
+/// Packages whose chosen versions rule an answer out together.
+type Conflict = BTreeSet<String>;
+type Resolved = BTreeMap<String, ResolvedPackage>;
+
+/// One walk of the graph from the root.
+#[derive(Default)]
+struct Walk {
+    /// What the packages met in the previous walk ask of each other.
+    previous: BTreeMap<String, PackageState>,
+    /// What the packages met in this walk ask of each other.
+    states: BTreeMap<String, PackageState>,
+    /// The version chosen for each package, or `None` when there is none.
+    selected: BTreeMap<String, Option<String>>,
+    /// The first error. It stands only if the walk repeats the previous one:
+    /// until then it can come from a version that is not in the answer.
+    error: Option<ResolveError>,
+    /// The search to take versions from. Without it each package gets the
+    /// highest one that fits.
+    search: Option<Search>,
+}
+
+/// A search through the versions of every package. The versions decided on are
+/// fixed, so what the packages ask of each other only grows from walk to walk,
+/// and the first conflict ends the walk.
+#[derive(Default)]
+struct Search {
+    decisions: Vec<Decision>,
+    /// Versions that no answer contains, by registry, name and version.
+    dead: BTreeSet<(String, String, String)>,
+    /// What each package's requesters ask of it. `None` is the root.
+    requesters: BTreeMap<String, BTreeMap<Option<String>, String>>,
+    /// Packages whose dependencies depend on what features they are asked for.
+    with_features: BTreeSet<String>,
+    conflict: Option<Conflict>,
+    /// The first error that no other version of the same package avoids.
+    first_error: Option<ResolveError>,
+    /// The first package that a later requirement left without a version.
+    first_clash: Option<UnresolvedDep>,
+}
+
+struct Decision {
+    package: String,
+    version: String,
+    /// The versions to try after this one.
+    rest: std::collections::VecDeque<OfferedVersion>,
+    state: PackageState,
+    /// Each requirement known when the package was met, and who made it.
+    asked: Vec<(String, Conflict)>,
+    /// Why the versions tried before this one failed.
+    conflict: Conflict,
+}
+
+impl<'a> Resolver<'a> {
+    /// How many conflicts a search may meet before it gives up.
+    const MAX_CONFLICTS: usize = 2000;
+
+    fn new(
+        packages: &'a mut dyn Packages,
         registry_sources: &'a RegistrySources,
         root: &'a Path,
         root_name: &'a str,
-        confirmed_versions: Option<&'a BTreeMap<(String, String), BTreeSet<String>>>,
-        pinned_registry_paths: Option<&'a BTreeMap<(String, String, String), PathBuf>>,
-        package_states: BTreeMap<String, PackageState>,
     ) -> Self {
-        let available_versions = pinned_registry_paths.map_or_else(
-            || available_versions(registry, registry_sources, confirmed_versions),
-            |paths| {
-                let mut versions = BTreeMap::<(String, String), Vec<semver::Version>>::new();
-                for (registry, name, version) in paths.keys() {
-                    if let Ok(version) = semver::Version::parse(version) {
-                        versions
-                            .entry((registry.clone(), name.clone()))
-                            .or_default()
-                            .push(version);
-                    }
-                }
-                versions
-            },
-        );
         Self {
-            registry,
+            packages,
             registry_sources,
             root,
             root_name,
-            pinned_registry_paths,
-            available_versions,
-            package_states,
-            selected_versions: BTreeMap::new(),
-            expanded_states: BTreeMap::new(),
-            failures: BTreeMap::new(),
             manifest_cache: BTreeMap::new(),
         }
     }
 
-    fn resolve_manifest(mut self, manifest: &HewManifest) -> Result<PassOutcome, ResolveError> {
-        for request in root_requests(manifest, self.root, self.registry_sources)? {
-            match self.visit_request(request, &[])? {
-                VisitControl::Continue => {}
-                VisitControl::Restart => return Ok(PassOutcome::Restart(self.package_states)),
+    fn resolve(mut self, manifest: &HewManifest) -> Result<Resolved, ResolveError> {
+        let requests = root_requests(manifest, self.root, self.registry_sources)?;
+        let refusal = match self.settle(&requests, None)? {
+            Some(walk) => match walk.finish() {
+                Ok(resolved) => return Ok(resolved),
+                Err(error) if error.is_about_a_copy() => return Err(error),
+                Err(error) => Some(error),
+            },
+            None => None,
+        };
+        match self.search(&requests)? {
+            Ok(resolved) => Ok(resolved),
+            Err(ResolveError::SearchLimitExceeded { limit, conflict }) => {
+                Err(ResolveError::SearchLimitExceeded {
+                    limit,
+                    conflict: refusal.map(Box::new).or(conflict),
+                })
             }
-        }
-
-        if self.failures.is_empty() {
-            let resolved = self
-                .selected_versions
-                .iter()
-                .map(|(name, version)| {
-                    let state = self
-                        .package_states
-                        .get(name)
-                        .expect("selected package must have accumulated state");
-                    (
-                        name.clone(),
-                        ResolvedPackage {
-                            version: version.clone(),
-                            requirements: state.requirements.iter().cloned().collect(),
-                            direct_requirement: state.direct_requirement.clone(),
-                            source: state
-                                .source
-                                .clone()
-                                .expect("selected package must have a source"),
-                            direct_path: state.direct_path.clone(),
-                        },
-                    )
-                })
-                .collect();
-            Ok(PassOutcome::Resolved(resolved))
-        } else {
-            let failures = self
-                .failures
-                .into_iter()
-                .map(|(package, failure)| UnresolvedDep {
-                    package,
-                    requirements: failure.requirements.into_iter().collect(),
-                    registry: failure.registry,
-                    registry_selector: failure.registry_selector,
-                })
-                .collect();
-            Ok(PassOutcome::Unresolved(failures))
+            Err(conflict) => Err(refusal.unwrap_or(conflict)),
         }
     }
 
-    fn visit_request(
+    /// Walk the graph until a walk repeats the previous one. Each walk works
+    /// with the requirements that the previous one met, so a requirement counts
+    /// only while the version that makes it is chosen. `None` means that the
+    /// walks go round in circles, which takes packages with versions that
+    /// depend on each other.
+    fn settle(
         &mut self,
+        requests: &[DepRequest],
+        mut search: Option<Search>,
+    ) -> Result<Option<Walk>, ResolveError> {
+        const MAX_WALKS: usize = 1024;
+
+        // The root's own requirements are known from the start, so no version
+        // that it rules out is fetched.
+        let mut previous = BTreeMap::<String, PackageState>::new();
+        for request in requests {
+            previous
+                .entry(request.name.clone())
+                .or_default()
+                .add(request)?;
+            if let Some(search) = &mut search {
+                let asked = search.requesters.entry(request.name.clone()).or_default();
+                asked.insert(None, request.requirement.clone());
+            }
+        }
+        let mut earlier = BTreeSet::new();
+        loop {
+            // Walks of a search can't circle: they only add to each other.
+            if search.is_none() {
+                let mut hasher = std::hash::DefaultHasher::new();
+                previous.hash(&mut hasher);
+                if earlier.len() == MAX_WALKS || !earlier.insert(hasher.finish()) {
+                    return Ok(None);
+                }
+            }
+            let mut walk = Walk {
+                previous,
+                search,
+                ..Walk::default()
+            };
+            self.visit_all(&mut walk, requests.to_vec(), &mut Vec::new())?;
+            if walk.met_conflict() || walk.states == walk.previous {
+                return Ok(Some(walk));
+            }
+            search = walk.search;
+            previous = walk.states;
+        }
+    }
+
+    /// Find versions that fit together, trying higher ones first. Versions that
+    /// have no part in a conflict are not varied to avoid it. The inner error
+    /// says why there is no answer.
+    fn search(
+        &mut self,
+        requests: &[DepRequest],
+    ) -> Result<Result<Resolved, ResolveError>, ResolveError> {
+        let mut search = Search::default();
+        for _ in 0..Self::MAX_CONFLICTS {
+            let mut walk = self
+                .settle(requests, Some(search))?
+                .expect("walks of a search do not circle");
+            search = walk.search.take().expect("the walk had a search");
+            let Some(conflict) = search.conflict.take() else {
+                return Ok(Ok(walk.finish()?));
+            };
+            if !self.avoid(&mut search, conflict)? {
+                return Ok(Err(search.first_error.unwrap_or_else(|| {
+                    ResolveError::UnresolvableDeps {
+                        failures: search.first_clash.into_iter().collect(),
+                    }
+                })));
+            }
+        }
+        Ok(Err(ResolveError::SearchLimitExceeded {
+            limit: Self::MAX_CONFLICTS,
+            conflict: search.first_error.map(Box::new),
+        }))
+    }
+
+    /// Change the latest decision that `conflict` is about. `false` means that
+    /// none is left to change.
+    fn avoid(&mut self, search: &mut Search, mut conflict: Conflict) -> Result<bool, ResolveError> {
+        while let Some(index) = search
+            .decisions
+            .iter()
+            .rposition(|decision| conflict.contains(&decision.package))
+        {
+            search.decisions.truncate(index + 1);
+            let mut decision = search.decisions.pop().expect("the index is in the list");
+            conflict.remove(&decision.package);
+            if conflict.is_empty() {
+                let version = decision.version.clone();
+                search
+                    .dead
+                    .insert(decision.state.release(&decision.package, version));
+            }
+            decision.conflict.append(&mut conflict);
+            if self.advance(search, &mut decision)? {
+                search.decisions.push(decision);
+                // What the dropped versions asked for does not count.
+                search.requesters.clear();
+                return Ok(true);
+            }
+            conflict = self.exhausted(search, decision)?;
+        }
+        Ok(false)
+    }
+
+    /// Move `decision` to the next version that an answer could contain.
+    fn advance(
+        &mut self,
+        search: &mut Search,
+        decision: &mut Decision,
+    ) -> Result<bool, ResolveError> {
+        let source = decision.state.source.clone();
+        let source = source.expect("a visited package has a source");
+        while let Some(offered) = decision.rest.pop_front() {
+            let release = decision
+                .state
+                .release(&decision.package, offered.version.to_string());
+            if search.dead.contains(&release) {
+                continue;
+            }
+            match self.compiler_range(&decision.package, &offered, &source) {
+                Ok(range) if compiler_admits(range.as_deref()) => {
+                    decision.version = release.2;
+                    return Ok(true);
+                }
+                Ok(_) => {}
+                Err(error) if error.is_about_a_copy() => return Err(error),
+                Err(error) => {
+                    search.first_error.get_or_insert(error);
+                }
+            }
+            search.dead.insert(release);
+        }
+        Ok(false)
+    }
+
+    /// Why no version of a package is left: one requester whose requirement
+    /// alone admits only dead versions, or else everything that had a part.
+    fn exhausted(
+        &mut self,
+        search: &mut Search,
+        decision: Decision,
+    ) -> Result<Conflict, ResolveError> {
+        let Decision {
+            package,
+            state,
+            asked,
+            mut conflict,
+            ..
+        } = decision;
+        self.note_conflict(search, &package, &state)?;
+        let offered = self.packages.versions(
+            state.registry(),
+            state.registry_selector.as_deref(),
+            &package,
+        )?;
+        for (requirement, by) in &asked {
+            let requirement = VersionReq::parse(requirement)?;
+            let alive = offered.iter().any(|offered| {
+                let version = offered.version.to_string();
+                requirement.matches(&offered.version)
+                    && !search.dead.contains(&state.release(&package, version))
+            });
+            if !alive {
+                return Ok(by.clone());
+            }
+        }
+        for (_, by) in asked {
+            conflict.extend(by);
+        }
+        Ok(conflict)
+    }
+
+    /// Keep why `package` has no version, for the report if nothing fits.
+    fn note_conflict(
+        &mut self,
+        search: &mut Search,
+        package: &str,
+        state: &PackageState,
+    ) -> Result<(), ResolveError> {
+        if search.first_error.is_none() {
+            search.first_error = match self.highest_version(package, state) {
+                Ok(Some(_)) => None,
+                Ok(None) => Some(ResolveError::UnresolvableDeps {
+                    failures: vec![state.unresolved(package)],
+                }),
+                Err(error) if error.is_about_a_copy() => return Err(error),
+                Err(error) => Some(error),
+            };
+        }
+        search
+            .first_clash
+            .get_or_insert_with(|| state.unresolved(package));
+        Ok(())
+    }
+
+    /// Decide on the first version of `package` to try, if there is one.
+    fn decide(
+        &mut self,
+        search: &mut Search,
+        package: &str,
+        state: &PackageState,
+    ) -> Result<Option<String>, ResolveError> {
+        let asked: Vec<_> = search.requesters[package]
+            .iter()
+            .map(|(requester, requirement)| {
+                (requirement.clone(), search.decided(requester.as_ref()))
+            })
+            .collect();
+        let mut state = state.clone();
+        state.requirements = asked.iter().map(|(text, _)| text.clone()).collect();
+        let mut candidates = self.candidates(package, &state)?;
+        // Stable, so the others stay in order behind the version to keep.
+        let kept = self.registry_sources.kept(state.registry(), package);
+        candidates.sort_by_key(|offered| Some(&offered.version) != kept);
+        let mut decision = Decision {
+            package: package.to_owned(),
+            version: String::new(),
+            rest: candidates.into(),
+            state,
+            asked,
+            conflict: Conflict::new(),
+        };
+        if self.advance(search, &mut decision)? {
+            let version = decision.version.clone();
+            search.decisions.push(decision);
+            return Ok(Some(version));
+        }
+        search.conflict = Some(self.exhausted(search, decision)?);
+        Ok(None)
+    }
+
+    /// Visit every request, until a search meets a conflict. Otherwise only a
+    /// registry's failure ends the walk early.
+    fn visit_all(
+        &mut self,
+        walk: &mut Walk,
+        requests: Vec<DepRequest>,
+        path: &mut Vec<String>,
+    ) -> Result<(), ResolveError> {
+        for request in requests {
+            let package = request.name.clone();
+            match self.visit(walk, request, path) {
+                Ok(()) => {}
+                Err(error @ ResolveError::Registry(_)) => return Err(error),
+                Err(error) if walk.search.is_some() && error.is_about_a_copy() => {
+                    return Err(error);
+                }
+                Err(error) => {
+                    if let Some(search) = &mut walk.search {
+                        let on_path = path.iter().cloned().map(Some);
+                        let asking = search.requesters.get(&package).into_iter().flatten();
+                        let involved: Vec<_> = on_path
+                            .chain(asking.map(|(requester, _)| requester.clone()))
+                            .chain([Some(package)])
+                            .collect();
+                        let conflict = involved
+                            .iter()
+                            .flat_map(|name| search.decided(name.as_ref()));
+                        search.conflict = Some(conflict.collect());
+                        search.first_error.get_or_insert(error);
+                    } else {
+                        walk.error.get_or_insert(error);
+                    }
+                }
+            }
+            if walk.met_conflict() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn visit(
+        &mut self,
+        walk: &mut Walk,
         request: DepRequest,
-        path: &[String],
-    ) -> Result<VisitControl, ResolveError> {
+        path: &mut Vec<String>,
+    ) -> Result<(), ResolveError> {
         validate_package_name(&request.name)?;
 
+        let request = self.bind_workspace_member(request, path)?;
+        if let Some(search) = &mut walk.search {
+            search
+                .requesters
+                .entry(request.name.clone())
+                .or_default()
+                .insert(path.last().cloned(), request.requirement.clone());
+        }
+        walk.states
+            .entry(request.name.clone())
+            .or_default()
+            .add(&request)?;
         if let Some(index) = path.iter().position(|node| node == &request.name) {
             let mut cycle = path[index..].to_vec();
-            cycle.push(request.name.clone());
+            cycle.push(request.name);
             return Err(ResolveError::CircularDependency { cycle });
         }
-
-        let request = self.bind_workspace_member(request, path)?;
-
-        let request_source = request.source.clone();
-        let (requirements, requested_features, use_default_features) = {
-            let state = self.package_states.entry(request.name.clone()).or_default();
-            if state
-                .source
-                .as_ref()
-                .is_some_and(|source| source != &request_source)
-            {
-                return Err(ResolveError::ConflictingSources {
-                    package: request.name,
-                    first: state.source.clone().expect("checked existing source"),
-                    second: request_source,
-                });
+        if let Some(version) = walk.selected.get(&request.name) {
+            if let (Some(search), Some(version)) = (&mut walk.search, version) {
+                self.check_decision(search, &request, version, path.last())?;
             }
-            state.source.get_or_insert_with(|| request_source.clone());
-            state.requirements.insert(request.requirement.clone());
-            if state.direct_requirement.is_none() {
-                state
-                    .direct_requirement
-                    .clone_from(&request.direct_requirement);
-            }
-            if state.registry_selector.is_none() {
-                state
-                    .registry_selector
-                    .clone_from(&request.registry_selector);
-            }
-            if state.direct_path.is_none() {
-                state.direct_path.clone_from(&request.direct_path);
-            }
-            state
-                .requested_features
-                .extend(request.features.iter().cloned());
-            state.use_default_features |= request.use_default_features;
-            (
-                state.requirements.iter().cloned().collect::<Vec<_>>(),
-                state.requested_features.clone(),
-                state.use_default_features,
-            )
-        };
-
-        let Some(version) = self.select_version(&request, &request_source, &requirements)? else {
-            return Ok(VisitControl::Continue);
-        };
-
-        self.failures.remove(&request.name);
-        self.selected_versions
-            .insert(request.name.clone(), version.clone());
-
-        let expanded = ExpandedState {
-            version: version.clone(),
-            requested_features,
-            use_default_features,
-        };
-
-        if let Some(previous) = self.expanded_states.get(&request.name) {
-            if previous.version != expanded.version {
-                return Ok(VisitControl::Restart);
-            }
-            if previous == &expanded {
-                return Ok(VisitControl::Continue);
-            }
+            return Ok(());
         }
+        walk.selected.insert(request.name.clone(), None);
 
-        let state_snapshot = self
-            .package_states
+        let mut state = walk
+            .previous
             .get(&request.name)
-            .expect("package state must exist after merging request")
-            .clone();
-        let dependency_requests = {
-            let registry_sources = self.registry_sources.clone();
-            let cached = self.load_manifest(&request.name, &version, &request_source)?;
-            dependency_requests_from_manifest(
-                &cached.manifest,
-                &state_snapshot,
-                &cached.root,
-                &request_source,
-                &registry_sources,
-            )?
+            .cloned()
+            .unwrap_or_default();
+        if walk.search.is_none() {
+            // The versions that met this source may be gone in this walk.
+            state.source = None;
+        }
+        state.add(&request)?;
+        let Some(version) = self.select_version(walk, &request, &state, path)? else {
+            return Ok(());
         };
+        walk.selected
+            .insert(request.name.clone(), Some(version.clone()));
 
-        self.expanded_states.insert(request.name.clone(), expanded);
-
-        let mut next_path = path.to_vec();
-        next_path.push(request.name);
-
-        for dependency_request in dependency_requests {
-            match self.visit_request(dependency_request, &next_path)? {
-                VisitControl::Continue => {}
-                VisitControl::Restart => return Ok(VisitControl::Restart),
+        let registry_sources = self.registry_sources;
+        let cached = self.load_manifest(&request.name, &version, &request.source)?;
+        if let Some(search) = &mut walk.search {
+            if cached
+                .manifest
+                .dependencies
+                .values()
+                .any(dependency_is_optional)
+            {
+                search.with_features.insert(request.name.clone());
             }
         }
+        let dependencies = dependency_requests_from_manifest(
+            &cached.manifest,
+            &state,
+            &cached.root,
+            &request.source,
+            registry_sources,
+        )?;
 
-        Ok(VisitControl::Continue)
+        path.push(request.name);
+        let visited = self.visit_all(walk, dependencies, path);
+        path.pop();
+        visited
     }
 
     /// Check a request that resolved to a workspace member against the
@@ -920,74 +1227,115 @@ impl<'a> ResolverPass<'a> {
 
     fn select_version(
         &mut self,
+        walk: &mut Walk,
         request: &DepRequest,
-        source: &PackageSource,
-        requirements: &[String],
+        state: &PackageState,
+        path: &[String],
     ) -> Result<Option<String>, ResolveError> {
-        match source {
-            PackageSource::Registry { registry } | PackageSource::Local { registry } => {
-                let version =
-                    self.registry_version(registry, &request.name, source, requirements)?;
-                if version.is_none() {
-                    self.failures
-                        .entry(request.name.clone())
-                        .and_modify(|failure| {
-                            failure.requirements.extend(requirements.iter().cloned());
-                            if failure.registry_selector.is_none() {
-                                failure
-                                    .registry_selector
-                                    .clone_from(&request.registry_selector);
-                            }
-                        })
-                        .or_insert_with(|| FailureState {
-                            requirements: requirements.iter().cloned().collect(),
-                            registry: registry.clone(),
-                            registry_selector: request.registry_selector.clone(),
-                        });
-                }
-                Ok(version)
-            }
-            PackageSource::Path(path) => self
-                .load_path_manifest(&request.name, path, requirements)
-                .map(Some),
+        if let PackageSource::Path(path) = &request.source {
+            return self
+                .load_path_manifest(&request.name, path, &state.requirement_list())
+                .map(Some);
         }
+        let Some(search) = &mut walk.search else {
+            return self.highest_version(&request.name, state);
+        };
+        let decided = search.decision(&request.name).map(|d| d.version.clone());
+        let Some(version) = decided else {
+            return self.decide(search, &request.name, state);
+        };
+        self.check_decision(search, request, &version, path.last())?;
+        Ok(search.conflict.is_none().then_some(version))
     }
 
-    fn registry_version(
+    /// Note a conflict if `request` does not admit the version decided on.
+    fn check_decision(
         &mut self,
-        registry: &str,
-        package: &str,
-        source: &PackageSource,
-        requirements: &[String],
-    ) -> Result<Option<String>, ResolveError> {
-        // Read the manifest from the same pinned generation that will supply
-        // the package. A lock narrows the candidates, never the compiler check.
-        let versions = self
-            .available_versions
-            .get(&(registry.to_owned(), package.to_owned()))
-            .cloned()
-            .unwrap_or_default();
-        let kept = self
-            .registry_sources
-            .kept(registry, package)
-            .filter(|kept| versions.contains(kept))
-            .cloned();
-        let mut select = |versions: Vec<semver::Version>| {
-            let selected = best_compatible(
-                package,
-                requirements,
-                versions.into_iter().map(|version| (version, ())),
-                |version, ()| {
-                    let cached = self.load_manifest(package, &version.to_string(), source)?;
-                    Ok(cached.manifest.package.hew.clone())
-                },
-            )?;
-            Ok(selected.map(|(version, ())| version.to_string()))
-        };
-        if let Some(Ok(Some(version))) = kept.map(|kept| select(vec![kept])) {
-            return Ok(Some(version));
+        search: &mut Search,
+        request: &DepRequest,
+        version: &str,
+        requester: Option<&String>,
+    ) -> Result<(), ResolveError> {
+        let version = semver::Version::parse(version).expect("a chosen version parses");
+        if matches!(request.source, PackageSource::Path(_))
+            || VersionReq::parse(&request.requirement)?.matches(&version)
+        {
+            return Ok(());
         }
-        select(versions)
+        let mut state = PackageState::default();
+        state.add(request)?;
+        let asked = search.requesters[&request.name].values();
+        state.requirements = asked.cloned().collect();
+        self.note_conflict(search, &request.name, &state)?;
+        let mut conflict = search.decided(requester);
+        conflict.insert(request.name.clone());
+        search.conflict = Some(conflict);
+        Ok(())
+    }
+
+    /// The version to keep, or else the highest one that `state` and the
+    /// compiler admit.
+    fn highest_version(
+        &mut self,
+        package: &str,
+        state: &PackageState,
+    ) -> Result<Option<String>, ResolveError> {
+        let source = state
+            .source
+            .clone()
+            .expect("a visited package has a source");
+        let candidates = self.candidates(package, state)?;
+        let kept = self.registry_sources.kept(state.registry(), package);
+        if let Some(kept) = candidates
+            .iter()
+            .find(|offered| Some(&offered.version) == kept)
+        {
+            let range = self.compiler_range(package, kept, &source)?;
+            if compiler_admits(range.as_deref()) {
+                return Ok(Some(kept.version.to_string()));
+            }
+        }
+        let highest = best_compatible(
+            package,
+            &state.requirement_list(),
+            candidates
+                .into_iter()
+                .map(|offered| (offered.version.clone(), offered)),
+            |_, offered| self.compiler_range(package, offered, &source),
+        )?;
+        Ok(highest.map(|(version, _)| version.to_string()))
+    }
+
+    /// The versions that `state` admits, from the highest down.
+    fn candidates(
+        &mut self,
+        package: &str,
+        state: &PackageState,
+    ) -> Result<Vec<OfferedVersion>, ResolveError> {
+        let requirements = parse_requirements(&state.requirement_list())?;
+        let mut versions = self.packages.versions(
+            state.registry(),
+            state.registry_selector.as_deref(),
+            package,
+        )?;
+        versions.retain(|offered| requirements.iter().all(|req| req.matches(&offered.version)));
+        versions.sort_by(|a, b| b.version.cmp(&a.version));
+        Ok(versions)
+    }
+
+    /// The compiler range of a version, from its manifest unless the registry
+    /// told it.
+    fn compiler_range(
+        &mut self,
+        package: &str,
+        offered: &OfferedVersion,
+        source: &PackageSource,
+    ) -> Result<Option<String>, ResolveError> {
+        if let Some(range) = &offered.hew {
+            return Ok(Some(range.clone()));
+        }
+        let cached = self.load_manifest(package, &offered.version.to_string(), source)?;
+        Ok(cached.manifest.package.hew.clone())
     }
 
     fn load_manifest(
@@ -1000,15 +1348,7 @@ impl<'a> ResolverPass<'a> {
         if !self.manifest_cache.contains_key(&key) {
             match source {
                 PackageSource::Registry { registry } | PackageSource::Local { registry } => {
-                    let root = self.pinned_registry_paths.map_or_else(
-                        || self.registry.package_dir_for(registry, package, version),
-                        |paths| {
-                            paths
-                                .get(&(registry.clone(), package.to_string(), version.to_string()))
-                                .expect("locked available versions must have a pinned path")
-                                .clone()
-                        },
-                    );
+                    let root = self.packages.directory(registry, package, version)?;
                     let manifest =
                         manifest::parse_manifest(&root.join("hew.toml")).map_err(|source| {
                             ResolveError::ManifestRead {
@@ -1095,13 +1435,137 @@ impl<'a> ResolverPass<'a> {
     }
 }
 
-/// Split a version string with an operator prefix into `(operator, version)`.
-fn split_operator(s: &str) -> (&str, &str) {
-    if s.starts_with(">=") || s.starts_with("<=") || s.starts_with("!=") {
-        s.split_at(2)
-    } else {
-        // Single-char operators: ^, ~, >, <, =
-        s.split_at(1)
+impl PackageState {
+    fn add(&mut self, request: &DepRequest) -> Result<(), ResolveError> {
+        match &self.source {
+            Some(source) if source != &request.source => {
+                return Err(ResolveError::ConflictingSources {
+                    package: request.name.clone(),
+                    first: source.clone(),
+                    second: request.source.clone(),
+                });
+            }
+            Some(_) => {}
+            None => self.source = Some(request.source.clone()),
+        }
+        self.requirements.insert(request.requirement.clone());
+        for (field, value) in [
+            (&mut self.direct_requirement, &request.direct_requirement),
+            (&mut self.registry_selector, &request.registry_selector),
+            (&mut self.direct_path, &request.direct_path),
+        ] {
+            if field.is_none() {
+                field.clone_from(value);
+            }
+        }
+        self.requested_features
+            .extend(request.features.iter().cloned());
+        self.use_default_features |= request.use_default_features;
+        Ok(())
+    }
+
+    fn requirement_list(&self) -> Vec<String> {
+        self.requirements.iter().cloned().collect()
+    }
+
+    fn release(&self, package: &str, version: String) -> (String, String, String) {
+        (self.registry().to_owned(), package.to_owned(), version)
+    }
+
+    /// The registry of a package that does not come from a path.
+    fn registry(&self) -> &str {
+        match &self.source {
+            Some(PackageSource::Registry { registry } | PackageSource::Local { registry }) => {
+                registry
+            }
+            source => unreachable!("{source:?} is not a registry"),
+        }
+    }
+
+    fn unresolved(&self, package: &str) -> UnresolvedDep {
+        UnresolvedDep {
+            package: package.to_owned(),
+            requirements: self.requirement_list(),
+            registry: self.registry().to_owned(),
+            registry_selector: self.registry_selector.clone(),
+        }
+    }
+}
+
+impl Search {
+    fn decision(&self, package: &str) -> Option<&Decision> {
+        let mut decisions = self.decisions.iter();
+        decisions.find(|decision| decision.package == package)
+    }
+
+    /// The decisions that make `requester` ask for what it asks: its own, and
+    /// those of its requesters if there is none or features have a part in it.
+    fn decided(&self, requester: Option<&String>) -> Conflict {
+        let mut conflict = Conflict::new();
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![requester];
+        while let Some(requester) = pending.pop() {
+            let Some(package) = requester else {
+                continue;
+            };
+            if !seen.insert(package) {
+                continue;
+            }
+            let decided = self.decision(package).is_some();
+            if decided {
+                conflict.insert(package.clone());
+            }
+            if !decided || self.with_features.contains(package) {
+                let requesters = self.requesters.get(package);
+                pending.extend(
+                    requesters
+                        .into_iter()
+                        .flat_map(BTreeMap::keys)
+                        .map(Option::as_ref),
+                );
+            }
+        }
+        conflict
+    }
+}
+
+impl Walk {
+    fn met_conflict(&self) -> bool {
+        let search = self.search.as_ref();
+        search.is_some_and(|search| search.conflict.is_some())
+    }
+
+    fn finish(mut self) -> Result<Resolved, ResolveError> {
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        let mut resolved = Resolved::new();
+        let mut failures = Vec::new();
+        for (package, version) in self.selected {
+            let state = self
+                .states
+                .remove(&package)
+                .expect("a visited package has a state");
+            let Some(version) = version else {
+                failures.push(state.unresolved(&package));
+                continue;
+            };
+            resolved.insert(
+                package,
+                ResolvedPackage {
+                    version,
+                    requirements: state.requirements.into_iter().collect(),
+                    direct_requirement: state.direct_requirement,
+                    source: state.source.expect("a visited package has a source"),
+                    direct_path: state.direct_path,
+                },
+            );
+        }
+        if failures.is_empty() {
+            Ok(resolved)
+        } else {
+            Err(ResolveError::UnresolvableDeps { failures })
+        }
     }
 }
 
@@ -1154,6 +1618,11 @@ fn parse_requirements(requirements: &[String]) -> Result<Vec<VersionReq>, Resolv
         .collect()
 }
 
+/// Whether this compiler is in `range`. A range that does not parse admits none.
+fn compiler_admits(range: Option<&str>) -> bool {
+    range.is_none_or(|range| hew_compile::compiler_supports(range).unwrap_or(false))
+}
+
 // All version sets, including a one-version lock, use the same ordering
 // and the same interpretation of the package's compiler requirement.
 fn best_compatible<T>(
@@ -1170,7 +1639,7 @@ fn best_compatible<T>(
     let mut excluded = Vec::new();
     for (version, candidate) in candidates.into_iter().rev() {
         if let Some(range) = compiler_range(&version, &candidate)? {
-            if !hew_compile::compiler_supports(&range).unwrap_or(false) {
+            if !compiler_admits(Some(&range)) {
                 excluded.push((version.to_string(), range));
                 continue;
             }
@@ -1496,15 +1965,8 @@ pub fn resolve_dependency_from_root(
                 )
                 .map_err(ResolveError::WorkspaceRequirement)?;
             }
-            let mut resolver = ResolverPass::with_seed(
-                registry,
-                sources,
-                root,
-                root_name,
-                None,
-                None,
-                BTreeMap::new(),
-            );
+            let mut packages = Installed::cached(registry, sources, None);
+            let mut resolver = Resolver::new(&mut packages, sources, root, root_name);
             resolver.load_path_manifest(package_name, &path, &[spec.version_req().to_string()])
         }
     }
@@ -1554,24 +2016,15 @@ pub fn resolve_cached_version(
 ) -> Result<Option<String>, ResolveError> {
     validate_package_name(package_name)?;
     let sources = RegistrySources::default_source();
-    let source = PackageSource::Registry {
-        registry: sources.default_registry().to_owned(),
+    let state = PackageState {
+        requirements: requirements.iter().cloned().collect(),
+        source: Some(PackageSource::Registry {
+            registry: sources.default_registry().to_owned(),
+        }),
+        ..PackageState::default()
     };
-    let mut pass = ResolverPass::with_seed(
-        registry,
-        &sources,
-        Path::new("."),
-        "",
-        None,
-        None,
-        BTreeMap::new(),
-    );
-    pass.registry_version(
-        sources.default_registry(),
-        package_name,
-        &source,
-        requirements,
-    )
+    let mut packages = Installed::cached(registry, &sources, None);
+    Resolver::new(&mut packages, &sources, Path::new("."), "").highest_version(package_name, &state)
 }
 
 fn validate_package_name(package: &str) -> Result<(), ResolveError> {
@@ -1827,43 +2280,30 @@ fn resolve_all_inner(
     confirmed_versions: Option<&BTreeMap<(String, String), BTreeSet<String>>>,
     pinned_registry_paths: Option<&BTreeMap<(String, String, String), PathBuf>>,
 ) -> Result<BTreeMap<String, ResolvedPackage>, ResolveError> {
-    const MAX_RESOLUTION_PASSES: usize = 1024;
+    let mut packages = match pinned_registry_paths {
+        Some(paths) => Installed::pinned(registry, paths),
+        None => Installed::cached(registry, registry_sources, confirmed_versions),
+    };
+    resolve_from(manifest, root, registry_sources, &mut packages)
+}
 
-    let registry_sources = &registry_sources.with_root_paths(manifest, root)?;
-    let mut seed_states = BTreeMap::new();
-    for _ in 0..MAX_RESOLUTION_PASSES {
-        let previous_seed_states = seed_states.clone();
-        let pass = ResolverPass::with_seed(
-            registry,
-            registry_sources,
-            root,
-            &manifest.package.name,
-            confirmed_versions,
-            pinned_registry_paths,
-            seed_states,
-        );
-        match pass.resolve_manifest(manifest)? {
-            PassOutcome::Resolved(resolved) => return Ok(resolved),
-            PassOutcome::Restart(next_seed_states) => {
-                if next_seed_states == previous_seed_states {
-                    return Err(ResolveError::NoProgress);
-                }
-                seed_states = next_seed_states;
-            }
-            PassOutcome::Unresolved(failures) => {
-                return Err(ResolveError::UnresolvableDeps { failures });
-            }
-        }
-    }
-    Err(ResolveError::ProgressLimitExceeded {
-        limit: MAX_RESOLUTION_PASSES,
-    })
+/// Resolve a dependency graph with the versions that `packages` offers.
+pub(crate) fn resolve_from(
+    manifest: &HewManifest,
+    root: &Path,
+    sources: &RegistrySources,
+    packages: &mut dyn Packages,
+) -> Result<BTreeMap<String, ResolvedPackage>, ResolveError> {
+    let sources = sources.with_root_paths(manifest, root)?;
+    Resolver::new(packages, &sources, root, &manifest.package.name).resolve(manifest)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::manifest::{DepTable, Package};
+
+    mod graph_properties;
 
     #[derive(Clone, Copy)]
     struct FakeDep<'a> {
@@ -2007,6 +2447,30 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_version_to_keep_is_not_replaced() {
+        let (_dir, registry) = test_registry();
+        let id = crate::config::default_registry_identity();
+        install_fake(&registry, "calc", "1.0.0");
+        install_fake(&registry, "calc", "1.1.0");
+        let mut sources = RegistrySources::default_source();
+        let calc = (id.clone(), "calc".to_string());
+        sources.kept.insert(calc, semver::Version::new(1, 0, 0));
+        let any = DepSpec::Version("^1".to_string());
+        let manifest = test_manifest(BTreeMap::from([("calc".to_string(), any)]));
+        let resolve =
+            || resolve_all_from_root_with_sources(&manifest, Path::new("."), &registry, &sources);
+        assert_eq!(resolve().unwrap()["calc"].version, "1.0.0");
+
+        let kept = registry.package_dir_for(&id, "calc", "1.0.0");
+        std::fs::write(kept.join("hew.toml"), "damaged").unwrap();
+        let error = resolve().unwrap_err();
+        assert!(
+            matches!(error, ResolveError::ManifestRead { .. }),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn locked_version_uses_the_pinned_manifest_and_never_substitutes_a_cache_hit() {
         let (_dir, registry) = test_registry();
         let id = crate::config::default_registry_identity();
@@ -2033,74 +2497,11 @@ mod tests {
     }
 
     #[test]
-    fn resolve_exact_version() {
-        let (_dir, reg) = test_registry();
-        install_fake(&reg, "std.net.http", "1.0.0");
-        install_fake(&reg, "std.net.http", "2.0.0");
-
-        let version = resolve_version("std.net.http", "1.0.0", &reg).unwrap();
-        assert_eq!(version, "1.0.0");
-    }
-
-    #[test]
-    fn resolve_star_picks_highest() {
-        let (_dir, reg) = test_registry();
-        install_fake(&reg, "mypkg", "1.0.0");
-        install_fake(&reg, "mypkg", "2.3.0");
-        install_fake(&reg, "mypkg", "2.1.0");
-
-        let version = resolve_version("mypkg", "*", &reg).unwrap();
-        assert_eq!(version, "2.3.0");
-    }
-
-    #[test]
-    fn resolve_caret_picks_highest_compatible() {
-        let (_dir, reg) = test_registry();
-        install_fake(&reg, "mypkg", "1.0.0");
-        install_fake(&reg, "mypkg", "1.5.0");
-        install_fake(&reg, "mypkg", "1.9.3");
-        install_fake(&reg, "mypkg", "2.0.0");
-
-        let version = resolve_version("mypkg", "^1.0", &reg).unwrap();
-        assert_eq!(version, "1.9.3");
-    }
-
-    #[test]
-    fn resolve_tilde_picks_highest_patch() {
-        let (_dir, reg) = test_registry();
-        install_fake(&reg, "mypkg", "1.2.0");
-        install_fake(&reg, "mypkg", "1.2.5");
-        install_fake(&reg, "mypkg", "1.3.0");
-
-        let version = resolve_version("mypkg", "~1.2", &reg).unwrap();
-        assert_eq!(version, "1.2.5");
-    }
-
-    #[test]
-    fn resolve_gte_picks_highest() {
-        let (_dir, reg) = test_registry();
-        install_fake(&reg, "mypkg", "0.9.0");
-        install_fake(&reg, "mypkg", "1.0.0");
-        install_fake(&reg, "mypkg", "3.0.0");
-
-        let version = resolve_version("mypkg", ">=1.0", &reg).unwrap();
-        assert_eq!(version, "3.0.0");
-    }
-
-    #[test]
     fn resolve_no_matching_version() {
         let (_dir, reg) = test_registry();
         install_fake(&reg, "mypkg", "1.0.0");
 
         let err = resolve_version("mypkg", ">=2.0", &reg).unwrap_err();
-        assert!(matches!(err, ResolveError::NoMatchingVersion { .. }));
-    }
-
-    #[test]
-    fn resolve_missing_package() {
-        let (_dir, reg) = test_registry();
-
-        let err = resolve_version("nonexistent", "*", &reg).unwrap_err();
         assert!(matches!(err, ResolveError::NoMatchingVersion { .. }));
     }
 
@@ -2113,17 +2514,6 @@ mod tests {
         assert!(err
             .to_string()
             .contains("invalid package name `evil.../../../tmp/pwned`"));
-    }
-
-    #[test]
-    fn resolve_two_part_exact() {
-        let (_dir, reg) = test_registry();
-        install_fake(&reg, "mypkg", "1.0.0");
-        install_fake(&reg, "mypkg", "1.0.1");
-
-        // "1.0" treated as exact "=1.0.0" — should NOT match 1.0.1.
-        let version = resolve_version("mypkg", "1.0", &reg).unwrap();
-        assert_eq!(version, "1.0.0");
     }
 
     // ── resolve_all ─────────────────────────────────────────────────────
@@ -2157,129 +2547,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_all_success() {
-        let (_dir, reg) = test_registry();
-        install_fake(&reg, "std.net.http", "1.0.0");
-        install_fake(&reg, "std.net.http", "1.2.0");
-        install_fake(&reg, "ecosystem.db.postgres", "2.0.0");
-
-        let manifest = test_manifest(BTreeMap::from([
-            (
-                "std.net.http".to_string(),
-                manifest::DepSpec::Version("^1.0".to_string()),
-            ),
-            (
-                "ecosystem.db.postgres".to_string(),
-                manifest::DepSpec::Version("2.0.0".to_string()),
-            ),
-        ]));
-
-        let resolved = resolve_all(&manifest, &reg).unwrap();
-        assert_eq!(resolved.len(), 2);
-        assert_eq!(resolved["std.net.http"].version, "1.2.0");
-        assert_eq!(resolved["ecosystem.db.postgres"].version, "2.0.0");
-        assert_eq!(
-            resolved["std.net.http"].direct_requirement.as_deref(),
-            Some("^1.0")
-        );
-    }
-
-    #[test]
-    fn resolve_all_empty_deps() {
-        let (_dir, reg) = test_registry();
-
-        let manifest = test_manifest(BTreeMap::new());
-
-        let resolved = resolve_all(&manifest, &reg).unwrap();
-        assert!(resolved.is_empty());
-    }
-
-    #[test]
-    fn resolve_all_collects_failures() {
-        let (_dir, reg) = test_registry();
-        install_fake(&reg, "std.net.http", "1.0.0");
-
-        let manifest = test_manifest(BTreeMap::from([
-            (
-                "std.net.http".to_string(),
-                manifest::DepSpec::Version("^1.0".to_string()),
-            ),
-            (
-                "missing.one".to_string(),
-                manifest::DepSpec::Version("1.0".to_string()),
-            ),
-            (
-                "missing.two".to_string(),
-                manifest::DepSpec::Version(">=2.0".to_string()),
-            ),
-        ]));
-
-        let err = resolve_all(&manifest, &reg).unwrap_err();
-        match err {
-            ResolveError::UnresolvableDeps { failures } => {
-                assert_eq!(failures.len(), 2);
-                let names: Vec<&str> = failures
-                    .iter()
-                    .map(|failure| failure.package.as_str())
-                    .collect();
-                assert!(names.contains(&"missing.one"));
-                assert!(names.contains(&"missing.two"));
-            }
-            other => panic!("expected UnresolvableDeps, got: {other}"),
-        }
-    }
-
-    #[test]
-    fn resolve_all_includes_transitive_dependencies() {
-        let (_dir, reg) = test_registry();
-        install_fake_package(
-            &reg,
-            "app.alpha",
-            "1.0.0",
-            &[FakeDep {
-                name: "shared.leaf",
-                version: "^1.0",
-                optional: false,
-                features: &[],
-                default_features: true,
-            }],
-            &[],
-        );
-        install_fake_package(
-            &reg,
-            "app.beta",
-            "1.0.0",
-            &[FakeDep {
-                name: "shared.leaf",
-                version: "^1.0",
-                optional: false,
-                features: &[],
-                default_features: true,
-            }],
-            &[],
-        );
-        install_fake(&reg, "shared.leaf", "1.0.0");
-        install_fake(&reg, "shared.leaf", "1.4.0");
-
-        let manifest = test_manifest(BTreeMap::from([
-            (
-                "app.alpha".to_string(),
-                manifest::DepSpec::Version("^1.0".to_string()),
-            ),
-            (
-                "app.beta".to_string(),
-                manifest::DepSpec::Version("^1.0".to_string()),
-            ),
-        ]));
-
-        let resolved = resolve_all(&manifest, &reg).unwrap();
-        assert_eq!(resolved["app.alpha"].version, "1.0.0");
-        assert_eq!(resolved["app.beta"].version, "1.0.0");
-        assert_eq!(resolved["shared.leaf"].version, "1.4.0");
-        assert!(resolved["shared.leaf"].direct_requirement.is_none());
-    }
-
-    #[test]
     fn resolve_all_rejects_traversal_transitive_dependency_name() {
         let (_dir, reg) = test_registry();
         install_fake_package(
@@ -2310,166 +2577,69 @@ mod tests {
         }
     }
 
+    /// 1.8.0 is chosen until `lowering.beta` is met, and its requirement must
+    /// go when it does.
     #[test]
-    fn resolve_all_picks_highest_compatible_version_across_diamond() {
+    fn a_version_no_longer_chosen_leaves_no_requirement_behind() {
+        let dep = |name, version| FakeDep {
+            name,
+            version,
+            optional: false,
+            features: &[],
+            default_features: true,
+        };
         let (_dir, reg) = test_registry();
-        install_fake_package(
-            &reg,
-            "graph.left",
-            "1.0.0",
-            &[FakeDep {
-                name: "graph.shared",
-                version: "^1.0",
-                optional: false,
-                features: &[],
-                default_features: true,
-            }],
-            &[],
-        );
-        install_fake_package(
-            &reg,
-            "graph.right",
-            "1.0.0",
-            &[FakeDep {
-                name: "graph.shared",
-                version: "^1.2",
-                optional: false,
-                features: &[],
-                default_features: true,
-            }],
-            &[],
-        );
-        install_fake(&reg, "graph.shared", "1.0.0");
-        install_fake(&reg, "graph.shared", "1.2.0");
-        install_fake(&reg, "graph.shared", "1.8.0");
-        install_fake(&reg, "graph.shared", "2.0.0");
-
-        let manifest = test_manifest(BTreeMap::from([
-            (
-                "graph.left".to_string(),
-                manifest::DepSpec::Version("^1.0".to_string()),
-            ),
-            (
-                "graph.right".to_string(),
-                manifest::DepSpec::Version("^1.0".to_string()),
-            ),
-        ]));
-
-        let resolved = resolve_all(&manifest, &reg).unwrap();
-        assert_eq!(resolved["graph.shared"].version, "1.8.0");
-        assert_eq!(
-            resolved["graph.shared"].requirements,
-            vec!["^1.0".to_string(), "^1.2".to_string()]
-        );
-    }
-
-    #[test]
-    fn resolve_all_converges_when_later_constraint_lowers_version() {
-        let (_dir, reg) = test_registry();
-        install_fake_package(
-            &reg,
-            "lowering.alpha",
-            "1.0.0",
-            &[FakeDep {
-                name: "lowering.shared",
-                version: "^1.0",
-                optional: false,
-                features: &[],
-                default_features: true,
-            }],
-            &[],
-        );
-        install_fake_package(
-            &reg,
+        let package =
+            |name, version, deps: &[_]| install_fake_package(&reg, name, version, deps, &[]);
+        package("lowering.alpha", "1.0.0", &[dep("lowering.shared", "^1.0")]);
+        package(
             "lowering.beta",
             "1.0.0",
-            &[FakeDep {
-                name: "lowering.shared",
-                version: "<=1.2.0",
-                optional: false,
-                features: &[],
-                default_features: true,
-            }],
-            &[],
+            &[dep("lowering.shared", "<=1.2.0")],
         );
-        install_fake(&reg, "lowering.shared", "1.0.0");
-        install_fake(&reg, "lowering.shared", "1.2.0");
-        install_fake(&reg, "lowering.shared", "1.8.0");
+        package("lowering.shared", "1.2.0", &[dep("lowering.zeta", "1.0.0")]);
+        package("lowering.shared", "1.8.0", &[dep("lowering.zeta", "2.0.0")]);
+        package("lowering.zeta", "1.0.0", &[]);
+        package("lowering.zeta", "2.0.0", &[]);
 
+        let any = || manifest::DepSpec::Version("*".to_string());
         let manifest = test_manifest(BTreeMap::from([
-            (
-                "lowering.alpha".to_string(),
-                manifest::DepSpec::Version("^1.0".to_string()),
-            ),
-            (
-                "lowering.beta".to_string(),
-                manifest::DepSpec::Version("^1.0".to_string()),
-            ),
+            ("lowering.alpha".to_string(), any()),
+            ("lowering.beta".to_string(), any()),
         ]));
 
         let resolved = resolve_all(&manifest, &reg).unwrap();
         assert_eq!(resolved["lowering.shared"].version, "1.2.0");
-        assert_eq!(
-            resolved["lowering.shared"].requirements,
-            vec!["<=1.2.0".to_string(), "^1.0".to_string()]
-        );
+        assert_eq!(resolved["lowering.zeta"].version, "1.0.0");
+        assert_eq!(resolved["lowering.zeta"].requirements, ["1.0.0"]);
     }
 
+    /// Only a search settles these: choosing the highest version that the
+    /// other package's last one admits goes round in circles.
     #[test]
-    fn resolve_all_reports_incompatible_version_conflicts() {
+    fn versions_that_lower_each_other_settle() {
         let (_dir, reg) = test_registry();
-        install_fake_package(
-            &reg,
-            "conflict.left",
-            "1.0.0",
-            &[FakeDep {
-                name: "conflict.shared",
-                version: "1.0.0",
-                optional: false,
-                features: &[],
-                default_features: true,
-            }],
-            &[],
-        );
-        install_fake_package(
-            &reg,
-            "conflict.right",
-            "1.0.0",
-            &[FakeDep {
-                name: "conflict.shared",
-                version: "2.0.0",
-                optional: false,
-                features: &[],
-                default_features: true,
-            }],
-            &[],
-        );
-        install_fake(&reg, "conflict.shared", "1.0.0");
-        install_fake(&reg, "conflict.shared", "2.0.0");
+        let dep = |name| FakeDep {
+            name,
+            version: "<=1.0.0",
+            optional: false,
+            features: &[],
+            default_features: true,
+        };
+        install_fake_package(&reg, "mutual.x", "1.0.0", &[dep("mutual.y")], &[]);
+        install_fake(&reg, "mutual.x", "2.0.0");
+        install_fake(&reg, "mutual.y", "1.0.0");
+        install_fake_package(&reg, "mutual.y", "2.0.0", &[dep("mutual.x")], &[]);
 
+        let any = || manifest::DepSpec::Version("*".to_string());
         let manifest = test_manifest(BTreeMap::from([
-            (
-                "conflict.left".to_string(),
-                manifest::DepSpec::Version("^1.0".to_string()),
-            ),
-            (
-                "conflict.right".to_string(),
-                manifest::DepSpec::Version("^1.0".to_string()),
-            ),
+            ("mutual.x".to_string(), any()),
+            ("mutual.y".to_string(), any()),
         ]));
 
-        let err = resolve_all(&manifest, &reg).unwrap_err();
-        match err {
-            ResolveError::UnresolvableDeps { failures } => {
-                assert_eq!(failures.len(), 1);
-                assert_eq!(failures[0].package, "conflict.shared");
-                assert_eq!(
-                    failures[0].requirements,
-                    vec!["1.0.0".to_string(), "2.0.0".to_string()]
-                );
-            }
-            other => panic!("expected UnresolvableDeps, got: {other}"),
-        }
+        let resolved = resolve_all(&manifest, &reg).unwrap();
+        assert_eq!(resolved["mutual.x"].version, "2.0.0");
+        assert_eq!(resolved["mutual.y"].version, "1.0.0");
     }
 
     #[test]
@@ -2538,7 +2708,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_all_unifies_feature_requests_across_graph() {
+    fn an_optional_dependency_needs_a_feature_that_names_it() {
         let (_dir, reg) = test_registry();
         install_fake(&reg, "feature.tls", "1.1.0");
         install_fake_package(
@@ -2555,21 +2725,26 @@ mod tests {
             &[("default", &["tls"]), ("tls", &["feature.tls"])],
         );
 
-        let manifest = test_manifest(BTreeMap::from([(
-            "feature.core".to_string(),
-            manifest::DepSpec::Table(DepTable {
-                version: "^1.0".to_string(),
-                optional: None,
-                features: Some(vec!["tls".to_string()]),
-                default_features: Some(false),
-                registry: None,
-                path: None,
-            }),
-        )]));
+        for (features, default_features, wanted) in [
+            (vec!["tls".to_string()], false, true),
+            (vec![], true, true),
+            (vec![], false, false),
+        ] {
+            let manifest = test_manifest(BTreeMap::from([(
+                "feature.core".to_string(),
+                manifest::DepSpec::Table(DepTable {
+                    version: "^1.0".to_string(),
+                    optional: None,
+                    features: Some(features),
+                    default_features: Some(default_features),
+                    registry: None,
+                    path: None,
+                }),
+            )]));
 
-        let resolved = resolve_all(&manifest, &reg).unwrap();
-        assert_eq!(resolved["feature.core"].version, "1.0.0");
-        assert_eq!(resolved["feature.tls"].version, "1.1.0");
+            let resolved = resolve_all(&manifest, &reg).unwrap();
+            assert_eq!(resolved.contains_key("feature.tls"), wanted);
+        }
     }
 
     #[test]
@@ -3023,14 +3198,15 @@ mod tests {
         use proptest::prelude::*;
 
         fn requirement() -> impl Strategy<Value = (String, semver::VersionReq)> {
-            let operator = prop::sample::select(&["^", "~", ">=", ">", "<=", "<", "="][..]);
+            let operator = prop::sample::select(&["^", "~", ">=", ">", "<=", "<", "=", ""][..]);
             prop_oneof![
                 Just(("*".to_owned(), semver::VersionReq::STAR)),
                 (operator, 0u64..3, 0u64..4, prop::option::of(0u64..5)).prop_map(
                     |(op, major, minor, patch)| {
                         let short = format!("{op}{major}.{minor}");
                         let full = format!("{short}.{}", patch.unwrap_or(0));
-                        let model = semver::VersionReq::parse(&full).unwrap();
+                        let exact = if op.is_empty() { "=" } else { "" };
+                        let model = semver::VersionReq::parse(&format!("{exact}{full}")).unwrap();
                         (if patch.is_some() { full } else { short }, model)
                     }
                 ),

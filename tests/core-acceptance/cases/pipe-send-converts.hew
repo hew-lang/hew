@@ -1,0 +1,32 @@
+// A pipe written with its element type takes a value whose own type promises
+// more, as a call's parameter does.
+import std.stream;
+
+fn generators() {
+    let (tx, rx): (Sink<Generator<string, ()>>, Stream<Generator<string, ()>>) = stream.pipe(4).expect("pipe");
+    let word = f"{1}-two";
+    tx.send(gen { yield word; yield "three"; }).expect("send");
+    tx.try_send(gen { yield "four"; }).expect("try_send");
+    tx.close();
+    for g in rx {
+        for s in g {
+            println(s);
+        }
+    }
+}
+
+fn functions() {
+    let (tx, rx): (Sink<fn(i64) -> i64>, Stream<fn(i64) -> i64>) = stream.pipe(4).expect("pipe");
+    let list = [10, 20];
+    tx.send(|n: i64| n + list[1]).expect("send");
+    tx.try_send(|n: i64| n * 2).expect("try_send");
+    tx.close();
+    for f in rx {
+        println(f(1));
+    }
+}
+
+fn main() {
+    generators();
+    functions();
+}

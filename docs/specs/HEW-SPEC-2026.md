@@ -7156,8 +7156,11 @@ when no text was supplied. Additional cleanup failures follow in order, without
 CLI report framing or an added trailing newline. When the active heap budget
 cannot retain this diagnostic text, the message is empty so recovery can still
 proceed. The handler runs after the scope's children and cleanup have settled
-and must produce the scope's value type or diverge. Cancellation inherited
-from a parent continues outward; an inner handler cannot clear it. It does not intercept an ordinary `Err` returned by the scope body.
+and must produce the scope's value type or diverge. A scope or a handler whose
+value is a local of the enclosing code leaves that local usable afterwards, as
+any other block does; a value that cannot be copied moves out. Cancellation
+inherited from a parent continues outward; an inner handler cannot clear it. It
+does not intercept an ordinary `Err` returned by the scope body.
 To handle that Result, first bind the scope's result and apply ordinary
 Result `handle` to the binding (§2.2.1).
 
@@ -9112,8 +9115,10 @@ default time limit.
    sleep, an I/O operation, a call to another actor, a stream or a channel;
 2. a pending one-shot timer, `mailbox(self, after: d)`, and an armed restart
    backoff (§5.4);
-3. a live task. Tasks belong to a turn or to `main`, so this follows from the
-   first rule and from `main` itself;
+3. a live task. Most tasks belong to a turn or to `main`, so this follows from
+   the first rule and from `main` itself. A generator that an actor keeps in its
+   state can hold a task after the turn that started it ended; the actor then
+   has work although none of its turns is running;
 4. a supervisor stop already requested and not yet finished, such as one
    `main` made before it returned: its children's `#[on(stop)]` hooks are
    turns still to run.
@@ -9523,7 +9528,7 @@ something says what it waits on:
 | `waiting for a reply` | the reply to a call |
 | `waiting on a stream` | a stream read or write |
 | `waiting on I/O` | a file, network or other I/O operation, or an `#[offload]` or `#[blocking_on]` call |
-| `waiting for a task` | an `await` or a scope's join |
+| `waiting for a task` | an `await` or a scope's join, or a task in a generator the actor keeps |
 | `suspended` | anything else: a `select`, a permit, a generator, a full mailbox, another actor's start or stop |
 
 A turn's wait is what the turn itself parked on; a task it started or a
@@ -11431,9 +11436,10 @@ stack and leaves the worker free; the turn resumes on that worker once its
 wait is woken or cancelled, and a spent poll budget parks the same way.
 Generator bodies, and code that a runtime callback or a runtime-run release
 reaches, keep coroutine suspension so that a selection can still abandon
-them. WebAssembly keeps coroutine suspension throughout. The observable
-behaviour, including cancellation (§4.5), deadlines and the program-end
-reports, is the same either way.
+them. So does code that a generator's tasks reach, because only a coroutine can
+move to another actor while it waits. WebAssembly keeps coroutine suspension
+throughout. The observable behaviour, including cancellation (§4.5), deadlines
+and the program-end reports, is the same either way.
 Message traffic between other actors never starves a runnable actor: the
 actor a turn has just woken runs next on that worker, every other runnable
 actor waits in arrival order, and actors woken from outside the worker pool

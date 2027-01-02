@@ -164,6 +164,15 @@ impl LowerCtx<'_> {
             }
         }
         if let Expr::FieldAccess { object, field } = &expr.0 {
+            // `Shape<i64>.Empty`: the checked type already carries the written
+            // arguments, so the member lowers as it does for a bare type name.
+            if let Expr::GenericApplySuffix { target, .. } = &object.0 {
+                let bare = Expr::FieldAccess {
+                    object: target.clone(),
+                    field: field.clone(),
+                };
+                return self.lower_expr_inner(&(bare, span), intent);
+            }
             if let Expr::Ident(owner) = &object.0 {
                 let qualified = format!("{owner}::{field}", field = field.0);
                 if let Some(ty) = self.checker_expr_ty_if_present(&span) {
@@ -1429,10 +1438,15 @@ impl LowerCtx<'_> {
                 } = &object.0
                 {
                     if let Expr::Ident(module_short) = &module.0 {
-                        let canonical_type = self.imported_module_member_key(
-                            module_short.name.as_str(),
-                            type_name.0.name.as_str(),
-                        );
+                        let canonical_type = match self.resolutions.get(&self.mk_key(&module.1)) {
+                            Some(Resolution::Module(id)) => {
+                                format!("{}.{}", self.defs.module_path(*id), type_name.0)
+                            }
+                            _ => self.imported_module_member_key(
+                                module_short.name.as_str(),
+                                type_name.0.name.as_str(),
+                            ),
+                        };
                         let checker_ty = self.checker_expr_ty_if_present(&span);
                         let checker_selects_type = matches!(
                             &checker_ty,

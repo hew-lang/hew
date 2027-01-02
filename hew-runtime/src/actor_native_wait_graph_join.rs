@@ -1,8 +1,6 @@
 //! Waits through the process root and the tasks it joins. A root has no
 //! mailbox to crash. Withdraw the queued request and let its own caller
 //! read the cycle as a trapped completion instead.
-#[cfg(not(target_arch = "wasm32"))]
-use super::TaskRoot;
 use super::{ActorIncarnation, Current, OwnedWaker};
 use crate::failure_snapshot::FailureSnapshot;
 use crate::program_end::observer::{observers, Owner};
@@ -15,20 +13,6 @@ pub(crate) struct Join {
     pub(crate) owner: Owner,
     pub(crate) children: Vec<usize>,
     pub(crate) all: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) task: Option<TaskRoot>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn current_task() -> Option<TaskRoot> {
-    // SAFETY: the running task pins its wait record until the poll returns.
-    let wait = unsafe {
-        crate::execution_context::current_context()
-            .as_ref()?
-            .task_wait
-            .as_ref()?
-    };
-    wait.root.get().cloned()
 }
 
 pub(crate) fn root_owner() -> Option<Owner> {
@@ -51,8 +35,6 @@ pub(crate) struct Pending {
     /// releases the channel.
     channel: *mut HewReplyChannel,
     wake: OwnedWaker,
-    #[cfg(not(target_arch = "wasm32"))]
-    task: Option<TaskRoot>,
     failure: OnceLock<Arc<FailureSnapshot>>,
 }
 
@@ -84,8 +66,6 @@ impl Call {
         channel: *mut HewReplyChannel,
         wake: OwnedWaker,
     ) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        let task = current_task();
         let mut graph = observers();
         let id = graph.next_id();
         let pending = crate::recycle::arc(
@@ -96,8 +76,6 @@ impl Call {
                 target,
                 channel,
                 wake,
-                #[cfg(not(target_arch = "wasm32"))]
-                task,
                 failure: OnceLock::new(),
             },
         );
@@ -137,34 +115,6 @@ impl Hold {
 impl Drop for Hold {
     fn drop(&mut self) {
         observers().holds.remove(&self.0);
-    }
-}
-
-/// A task's wait for a set to take in the member it started. The set does so
-/// once its supervisor's restart is over, which is the program's own work.
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug)]
-pub(crate) struct StartWait(u64);
-
-#[cfg(not(target_arch = "wasm32"))]
-impl StartWait {
-    /// Enter the running task's wait. `None` outside a task: a turn that waits
-    /// is not at work, so it needs no entry.
-    pub(crate) fn enter() -> Option<Self> {
-        let task = current_task()?;
-        let owner = Owner::current();
-        let mut graph = observers();
-        let id = graph.next_id();
-        graph.starts.insert(id, (owner, task));
-        Some(Self(id))
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Drop for StartWait {
-    fn drop(&mut self) {
-        let listed = observers().starts.remove(&self.0);
-        drop(listed);
     }
 }
 
@@ -236,29 +186,6 @@ impl crate::program_end::observer::Observers {
             }
         }
         None
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn add_parked_tasks(&self, passive: &mut BTreeSet<Owner>) {
-        for (owner, root) in self
-            .calls
-            .values()
-            .map(|call| (call.owner, &call.task))
-            .chain(self.joins.values().map(|join| (join.owner, &join.task)))
-            .map(|(owner, root)| (owner, root.as_ref()))
-            .chain(
-                self.starts
-                    .values()
-                    .map(|(owner, root)| (*owner, Some(root))),
-            )
-        {
-            if root
-                .and_then(TaskRoot::upgrade)
-                .is_some_and(|task| task.parked())
-            {
-                passive.insert(owner);
-            }
-        }
     }
 }
 

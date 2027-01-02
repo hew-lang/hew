@@ -361,7 +361,8 @@ impl Checker {
                     || Self::variant_is_source_unit(type_def, member) =>
             {
                 let constructor = format!("{}::{member}", head.canonical_type);
-                Some(self.synthesize_identifier(Ident::new(&constructor), span))
+                let result = self.synthesize_identifier(Ident::new(&constructor), span);
+                Some(self.expect_written_type_args(head, result, span))
             }
             DottedTypeMemberUse::Call {
                 args,
@@ -499,14 +500,28 @@ impl Checker {
             }
         };
 
-        let Some(type_args) = head.type_args.as_deref() else {
-            return Some(result);
+        let span = match usage {
+            DottedTypeMemberUse::Reference { span, .. }
+            | DottedTypeMemberUse::Call { span, .. } => *span,
         };
+        Some(self.expect_written_type_args(head, result, span))
+    }
+
+    /// Hold an enum case's type to the arguments written on its type, as in
+    /// `Option<string>.None`.
+    fn expect_written_type_args(
+        &mut self,
+        head: &ResolvedDottedTypeHead,
+        result: Ty,
+        span: &Span,
+    ) -> Ty {
+        let (Some(type_args), Ty::Named { head: owner, args }) =
+            (head.type_args.as_deref(), &result)
+        else {
+            return result;
+        };
+        let (owner, expected_arity) = (*owner, args.len());
         if type_args.len() != expected_arity {
-            let span = match usage {
-                DottedTypeMemberUse::Reference { span, .. }
-                | DottedTypeMemberUse::Call { span, .. } => *span,
-            };
             self.report_error(
                 TypeErrorKind::ArityMismatch,
                 span,
@@ -516,22 +531,18 @@ impl Checker {
                     type_args.len(),
                 ),
             );
-            return Some(Ty::Error);
+            return Ty::Error;
         }
         let resolved_args = type_args
             .iter()
             .map(|type_arg| self.resolve_type_expr(type_arg))
             .collect::<Vec<_>>();
         let expected = Ty::Named {
-            head: crate::TypeHead::Builtin(builtin),
+            head: owner,
             args: resolved_args,
         };
-        let span = match usage {
-            DottedTypeMemberUse::Reference { span, .. }
-            | DottedTypeMemberUse::Call { span, .. } => *span,
-        };
         self.expect_type(&expected, &result, span);
-        Some(self.subst.resolve(&expected))
+        self.subst.resolve(&expected)
     }
 
     pub(super) fn promote_dotted_static_call_rewrite(&mut self, span: &Span, c_symbol: &str) {

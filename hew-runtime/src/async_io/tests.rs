@@ -341,6 +341,48 @@ fn queued_connection_deadline_wakes_before_producer_admission() {
     unsafe { hew_async_io_free(operation) };
 }
 
+/// A cancelled job can stay in a call that no interrupt reaches, such as a name
+/// lookup. Its caller waits for it, so the program hasn't stalled.
+#[test]
+fn a_cancelled_job_that_its_caller_waits_for_can_wake_the_program() {
+    let _runtime = crate::runtime_test_guard();
+    let (started, running) = std::sync::mpsc::channel();
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    let signal = Arc::new(ReadySignal::default());
+    // SAFETY: submission retains the descriptor; the job owns its inputs.
+    let operation = unsafe {
+        library::submit_socket_job(&descriptor(&signal), move |_| {
+            started.send(()).unwrap();
+            let _ = finished.recv();
+        })
+    };
+    running.recv_timeout(Duration::from_secs(5)).unwrap();
+    // SAFETY: the operation is live until its free below.
+    unsafe {
+        assert_eq!(hew_async_io_cancel(operation), 1);
+    }
+    // The pool doesn't count a job whose caller gave up.
+    while crate::shutdown::host_can_wake() {
+        std::thread::yield_now();
+    }
+    let cleanup = Arc::new(ReadySignal::default());
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(
+            hew_async_io_cleanup_status(operation, &descriptor(&cleanup)),
+            0
+        );
+    }
+    assert!(crate::shutdown::host_can_wake());
+    drop(finish);
+    await_ready(&cleanup);
+    while crate::shutdown::host_can_wake() {
+        std::thread::yield_now();
+    }
+    // SAFETY: release the sole creator reference after the job drained.
+    unsafe { hew_async_io_free(operation) };
+}
+
 #[test]
 fn unobserved_connected_socket_closes_when_operation_is_abandoned() {
     let _runtime = crate::runtime_test_guard();
@@ -1475,22 +1517,25 @@ unsafe extern "C" fn offload_test_run(env: *mut u8) {
     clippy::cast_ptr_alignment,
     reason = "the environment is allocated with OffloadTestEnv's own layout"
 )]
-unsafe extern "C" fn offload_test_release(env: *mut u8, result_live: i32) {
+unsafe extern "C" fn offload_test_release(env: *mut u8, result: i32) {
     // SAFETY: the runtime passes the environment it owns.
     let env = unsafe { &mut *env.cast::<OffloadTestEnv>() };
-    // SAFETY: submission transfers one strong reference to this environment.
-    let probe = unsafe { Arc::from_raw(env.probe) };
-    // SAFETY: the argument is owned until this release; the result when live.
-    unsafe {
-        string_release(env.input);
-        if result_live != 0 {
+    if result != 0 {
+        // SAFETY: the result is owned until this release, and the
+        // environment's reference keeps the probe until the arguments go.
+        unsafe {
             string_release(env.result);
+            (*env.probe).update(|state| state.results_released += 1);
         }
+        return;
     }
-    probe.update(|state| {
-        state.arguments_released += 1;
-        state.results_released += usize::from(result_live != 0);
-    });
+    // SAFETY: submission transfers one strong reference to this environment,
+    // and the argument is owned until this release.
+    let probe = unsafe {
+        string_release(env.input);
+        Arc::from_raw(env.probe)
+    };
+    probe.update(|state| state.arguments_released += 1);
 }
 
 #[allow(

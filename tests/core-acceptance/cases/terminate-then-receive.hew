@@ -1,0 +1,47 @@
+import std.stream;
+
+fn take(input: stream.Stream<string>) -> i64 {
+    var total: i64 = 0;
+    match input.recv() {
+        .Some(value) => {
+            println(f"item {value}");
+            total = value.len();
+        },
+        .None => println("none"),
+    }
+    println("after recv");
+    total
+}
+
+actor Reader {
+    let input: stream.Stream<string>;
+
+    receive fn each(me: Reader, waits: bool) -> i64 {
+        defer println("each defer");
+        if waits {
+            sleep(1ms);
+        }
+        terminate(me);
+        take(input)
+    }
+}
+
+fn main() {
+    for waits in [false, true] {
+        println(f"waits {waits}");
+        let (out, input): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(4) {
+            .Ok(pair) => pair,
+            .Err(_) => panic("pipe"),
+        };
+        let _ = out.send("one");
+        let _ = out.send("three");
+        out.close();
+        let reader = spawn Reader { input: input };
+        match reader.each(reader, waits) {
+            .Ok(value) => println(value),
+            .Err(error) => println(f"each: {error}"),
+        }
+        stopped(reader);
+    }
+    println("end");
+}

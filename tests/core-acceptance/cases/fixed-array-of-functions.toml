@@ -1,0 +1,24 @@
+[[case]]
+id = "fixed-array-of-functions"
+intent = "Closures and functions become the written element type in a fixed array or a repeat, and each is released once."
+source = "cases/fixed-array-of-functions.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+11
+22
+21
+9
+SUM
+11
+15
+7
+closed 1
+none
+one
+closed 2
+"""
+exit = 0

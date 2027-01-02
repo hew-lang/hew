@@ -2,6 +2,83 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A `defer` in a `fork` or a call-once closure can use a captured string, list
+  or other owned value. The compiler stopped with an internal error.
+- A fixed array can hold functions, as in `let steps: [fn(i64) -> i64; 2] =
+  [|x| x + 1, double];`. Each such array ended in an internal compiler error,
+  and so did a repeat such as `[|x| x + 1; 3]` for a list of functions.
+- A pipe written with a generator or function type, such as
+  `Sink<Generator<string, ()>>`, takes any value a parameter of that type
+  takes. The compiler stopped with an internal error.
+- An enum case without a value accepts written type arguments, as in
+  `Option<string>.None`. It ended in an internal compiler error, and the
+  arguments on your own enums weren't checked.
+- After `import "shapes.hew";`, enum cases with values and associated functions
+  can be reached through the file's module name, as in `shapes.Shape.Full(3)`.
+  The compiler said that the module had no such value.
+- An actor with `#[max_heap]` can call methods that consume a trait object, also
+  in a `select` arm, as in `s from value.finish() => s`. The object's box stayed
+  in its account, and the program could end in a later allocation.
+- A generator that `init` makes and reads keeps its `Rc` values when the actor
+  that spawned the new one ends. They were released with that actor, so a
+  resource among them closed early and the next read failed.
+- An actor with `#[max_heap]` can cancel a file read or another host call with a
+  deadline, and can start a node. The program could end in a later allocation,
+  because what it lent stayed in its account.
+- Splitting a string charges an actor's `#[max_heap]` limit for the pieces and
+  their list only, not for spare room in the list.
+- In the browser engine, a terminated actor's handler that returns without
+  waiting again delivers its reply, as in native programs.
+- `hew pkg install` leaves a registry package alone when the project already
+  holds exactly those files. It used to replace the package's folder each time,
+  so the next `hew run` or `hew build` compiled the package's Rust code again.
+- When native code crashes a handler that holds a generator from another actor,
+  and a task of that generator still runs, the program now stops with a clear
+  message, as it does for the handler's own generators. Such a task could go on
+  with memory that the crashed actor had freed.
+- An actor that has passed its generator on before such a crash no longer takes
+  the whole program down with it.
+- Sending a generator to another actor no longer waits for its forked tasks to
+  end when they wait in a function they call, as in `fork load(id)` where
+  `load` sleeps or asks an actor. If the task asked the actor that sent the
+  generator, both waited forever.
+- In the browser engine, a task of a generator can ask the actor that replied
+  with the generator. The run ended with a wait cycle that wasn't there.
+- A `scope` block or its `handle` block can have a local of the enclosing code
+  as its value while later code still uses that local. Before, `let r = scope {
+  work() } handle failure { fallback };` followed by a use of `fallback` stopped
+  the compiler with an internal error, and `scope { kept }` was refused as a
+  use after a move.
+- A supervised child that waits for the shutdown comes back when `terminate` ends
+  it as `main` returns. The program could end first, in about one run in seven
+  hundred, and the child's replacement never started.
+- A program whose only remaining work is a forked task that waits for something
+  that cannot arrive, such as room in a pipe nobody reads, now reports "program
+  cannot finish" and exits 1. It hung before, except under `--deterministic`.
+- A task inside a generator that an actor keeps now counts as that actor's work
+  after the handler that started it returned: the stall and shutdown reports
+  name the actor, and a shutdown deadline or a second signal ends it. The
+  program ignored both before. In a program with a `#[background]` actor, the
+  program now waits for such a task instead of ending without it.
+- In the browser engine, an actor whose `scope` closes a result that nobody took
+  no longer ends the run with an internal error while a caller waits for it.
+
+### Changed
+
+- `hew pkg install` tries lower versions when the highest ones do not fit
+  together, and refuses a graph only when no combination of versions fits.
+  Before, it stopped at the first conflict, and it could also refuse a graph
+  because of a requirement made by a version it did not choose. The answer no
+  longer depends on the order of the downloads.
+
+### Changed (breaking)
+
+- `hew pkg install` refuses every set of packages that depend on each other in a
+  circle. It missed some circles that go through an optional dependency. See
+  BREAKING.md.
+
 ## [0.15.0] - 2027-01-01
 
 ### Added

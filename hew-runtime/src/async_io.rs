@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::bytes::BytesTriple;
 use crate::request_deadline::RequestDeadline;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::shutdown::HostSource;
 use crate::util::MutexExt;
 use crate::wake::{HewWaker, OwnedWaker};
 
@@ -226,6 +228,17 @@ pub struct HewAsyncIo {
     file_cancel: file::FileCancellation,
 }
 
+/// No library thread wakes work here.
+#[cfg(target_arch = "wasm32")]
+struct HostSource;
+
+#[cfg(target_arch = "wasm32")]
+impl HostSource {
+    fn register() -> Self {
+        Self
+    }
+}
+
 #[derive(Default)]
 struct Cleanup {
     /// Set under the state lock when an offload claims its arguments.
@@ -233,7 +246,9 @@ struct Cleanup {
     busy: Option<offload::ResourceLoan>,
     close_observer: Option<crate::program_end::CloseObserver>,
     producers: usize,
-    waker: Option<OwnedWaker>,
+    /// Waits for the last producer. That thread will wake it, also when its
+    /// caller gave up and the pool no longer counts the job.
+    waiter: Option<(OwnedWaker, HostSource)>,
 }
 
 impl std::fmt::Debug for HewAsyncIo {
@@ -526,16 +541,16 @@ impl HewAsyncIo {
 
 impl HewAsyncIo {
     fn release_producer(&self) {
-        let waker = {
+        let waiter = {
             let mut cleanup = self.cleanup.lock_or_recover();
             cleanup.producers -= 1;
             if cleanup.producers == 0 {
-                cleanup.waker.take()
+                cleanup.waiter.take()
             } else {
                 None
             }
         };
-        if let Some(waker) = waker {
+        if let Some((waker, _source)) = waiter {
             waker.wake();
         }
     }
@@ -717,13 +732,14 @@ pub unsafe extern "C" fn hew_async_io_cleanup_status(
     }
     // Retain and release callbacks must run outside the cleanup lock.
     // SAFETY: the descriptor is borrowed for this call or null.
-    let retained = unsafe { waker.as_ref().map(|waker| OwnedWaker::retain(waker)) };
+    let retained = unsafe { waker.as_ref().map(|waker| OwnedWaker::retain(waker)) }
+        .map(|waker| (waker, HostSource::register()));
     let (ready, previous) = {
         let mut cleanup = operation.cleanup.lock_or_recover();
         if cleanup.producers == 0 {
             (1, retained)
         } else if retained.is_some() {
-            (0, std::mem::replace(&mut cleanup.waker, retained))
+            (0, std::mem::replace(&mut cleanup.waiter, retained))
         } else {
             (0, None)
         }

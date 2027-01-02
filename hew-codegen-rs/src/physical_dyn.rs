@@ -123,6 +123,24 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             )
             .llvm_ctx("read prepared trait object")?
             .into_struct_value();
+        if matches!(receiver, ArgumentTransfer::Move(_)) {
+            // The pending call was in the account under the address of its
+            // slot, which the next round uses again.
+            let release = get_or_declare_external(
+                &self.llvm,
+                "hew_budget_release_backing",
+                self.ctx
+                    .void_type()
+                    .fn_type(&[pointer.into(), self.ctx.i64_type().into()], false),
+            )?;
+            builder
+                .build_call(
+                    release,
+                    &[object_slot.into(), self.ctx.i64_type().const_zero().into()],
+                    "",
+                )
+                .llvm_ctx("take the prepared trait object")?;
+        }
         let (data, table) = dyn_parts(&builder, object)?;
         let word = hew_mir::physical::VTABLE_PREFIX_WORDS + *slot;
         // SAFETY: the checked physical slot belongs to this trait object.

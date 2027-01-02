@@ -1,0 +1,22 @@
+// Five pieces are charged as five elements, whichever way they are split.
+#[max_heap(56)]
+actor Pieces {
+    receive fn count(way: string) -> i64 {
+        match way {
+            "byte" => "a,b,c,d,e".split(",").len(),
+            "word" => "a::b::c::d::e".split("::").len(),
+            "scalars" => "abcde".split("").len(),
+            _ => "a\nb\nc\nd\ne".lines().len(),
+        }
+    }
+}
+
+fn main() {
+    for way in ["byte", "word", "scalars", "lines"] {
+        let pieces = spawn Pieces;
+        match pieces.count(way) {
+            .Ok(count) => println(f"{way} {count}"),
+            .Err(error) => println(f"{way}: {error}"),
+        }
+    }
+}

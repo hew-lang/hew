@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-waits-for-a-held-generators-task"
+intent = "The task of a generator that an idle actor holds is work, also in a program with a background actor."
+source = "cases/program-end-waits-for-a-held-generators-task.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver"]
+
+[case.expected]
+stdout = "1\ntask done\n"
+exit = 0
+reports = ""

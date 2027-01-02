@@ -1,0 +1,74 @@
+// A `select` arm that consumes a trait object takes what the object holds with
+// it. An actor with a memory limit counts that value in its account until the
+// method has it, so the account must find it in the prepared call.
+
+trait Counter {
+    fn[suspends] bump(var self) -> i64;
+    fn read(self) -> i64;
+    fn[suspends] finish(consume self) -> string;
+}
+
+type Count {
+    n: i64;
+    label: string;
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+
+    fn bump(var self) -> i64 {
+        let step = fork {
+            1
+        };
+        self.n = self.n + await step;
+        self.n
+    }
+
+    fn finish(consume self) -> string {
+        let step = fork {
+            1
+        };
+        let n = self.n + await step;
+        f"{self.label} {n}"
+    }
+}
+
+#[max_heap(20000)]
+actor Shared {
+    receive fn run() -> string {
+        let original: dyn (Counter + Clone + Send + Sync) = Count { n: 40, label: "count".repeat(3) };
+        var prepared = original;
+        let bumped = select {
+            n from prepared.bump() => n,
+        };
+        let taken = original;
+        let text = select {
+            s from taken.finish() => s,
+        };
+        f"{bumped} {original.read()} {text}"
+    }
+}
+
+#[max_heap(20000)]
+actor Owned {
+    receive fn run() -> string {
+        let taken: dyn (Counter + Send) = Count { n: 6, label: "own".repeat(2) };
+        select {
+            s from taken.finish() => s,
+        }
+    }
+}
+
+fn main() {
+    let shared = spawn Shared;
+    let owned = spawn Owned;
+    // Every round must give back all that it took from the account.
+    for _ in 0..200 {
+        let _ = shared.run().expect("shared");
+        let _ = owned.run().expect("owned");
+    }
+    println(shared.run().expect("shared"));
+    println(owned.run().expect("owned"));
+}

@@ -1,0 +1,12 @@
+[[case]]
+id = "terminate-then-recover"
+intent = "A handler that terminates its own actor still recovers from a failure before its next suspension."
+source = "cases/terminate-then-recover.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "recovered\nreply\nrecovered\nreply\nend\n"
+exit = 0

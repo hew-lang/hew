@@ -684,13 +684,17 @@ pub unsafe extern "C" fn hew_string_split(
     if separator.is_empty() {
         // SAFETY: `s` is a live managed handle.
         let count = unsafe { string_scalar_len(s) };
-        // SAFETY: `v` is uniquely owned.
-        unsafe { crate::vec::vec_reserve_unique(v, count) };
+        // SAFETY: `v` is uniquely owned and has no backing yet.
+        unsafe { crate::vec::allocate_exact_capacity(v, count) };
         for ch in text.chars() {
             let mut bytes = [0_u8; 4];
             push(ch.encode_utf8(&mut bytes));
         }
     } else {
+        // Counting first gives the result the exact capacity that `#[max_heap]`
+        // charges for.
+        // SAFETY: `v` is uniquely owned and has no backing yet.
+        unsafe { crate::vec::allocate_exact_capacity(v, text.split(separator).count()) };
         for part in text.split(separator) {
             push(part);
         }
@@ -710,7 +714,10 @@ pub unsafe extern "C" fn hew_string_lines(s: *const HewString) -> *mut crate::ve
     // SAFETY: hew_vec_new_str has no preconditions and returns a uniquely owned vec.
     let v = unsafe { crate::vec::hew_vec_new_str() };
     // SAFETY: `s` is a live managed handle; null is empty.
-    for line in unsafe { string_as_str(s) }.split_terminator('\n') {
+    let lines = unsafe { string_as_str(s) }.split_terminator('\n');
+    // SAFETY: `v` is uniquely owned and has no backing yet.
+    unsafe { crate::vec::allocate_exact_capacity(v, lines.clone().count()) };
+    for line in lines {
         let line = line.strip_suffix('\r').unwrap_or(line);
         let part = string_from_str(line);
         // SAFETY: `v` is uniquely owned and `part` transfers its sole owner directly.

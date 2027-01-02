@@ -1,0 +1,18 @@
+[[case]]
+id = "typed-enum-case-without-value"
+intent = "An enum case without a value accepts written type arguments."
+source = "cases/typed-enum-case-without-value.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+none
+true
+empty
+full 3
+empty
+4
+"""
+exit = 0

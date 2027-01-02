@@ -53,6 +53,12 @@
   no longer announces the shutdown early either. Where ordinary code waits for
   the shutdown, `#[background]` actors still see it, as with any shutdown.
 - `hew check` and `hew build` no longer take minutes on a small program in which a recursive function walks a tree that holds closures, lists and maps.
+- In a `rest_for_one` or `one_for_all` supervisor, a crash that no restart is left
+  for no longer counts as one that restarts its siblings. While its
+  `#[on(crash)]` hook runs, `restarted` on a running sibling returns at once and
+  `stop` on one takes effect at once. Both waited for the hook. A `stop` of a
+  permanent sibling needs a restart too, so the supervisor then gives up without
+  waiting for the hook.
 
 ## [0.16.0-rc1] - 2027-01-02
 

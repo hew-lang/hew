@@ -465,7 +465,7 @@ def disposition(case, result):
         ):
             return "spec: runnable on the driver"
     if (
-        case.id == "crash-info-shed-trace"
+        case.id in ("crash-info-shed-trace", "forked-wait-trace")
         and side.exit_code == 1
         and ": missing trace\n" in side.stderr
     ):

@@ -382,6 +382,8 @@ struct FunctionEmitter<'a, 'ctx> {
     releasing_last: std::cell::Cell<bool>,
     /// [`value_emitter::has_authored_clone`] of `module`.
     authored_clone: bool,
+    /// [`hew_mir::physical::direct_refills`] of `function`.
+    direct_refills: BTreeSet<BlockId>,
     task_scopes: BTreeMap<hew_mir::physical::TaskScopeId, PointerValue<'ctx>>,
     #[cfg(feature = "llvm")]
     debug: Option<(

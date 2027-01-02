@@ -531,7 +531,52 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         )?;
         self.emit_edge(failure)?;
         self.builder.position_at_end(safe);
+        let byte_val = self.load(byte, "bytes.set.byte")?.into_int_value();
+        let rc = self.bytes_header_word(pointer, -8, true, "bytes.set.rc")?;
+        let unique = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                rc,
+                self.ctx.i32_type().const_int(1, false),
+                "bytes.set.unique",
+            )
+            .llvm_ctx("test unique bytes owner count")?;
+        let inline = self.ctx.append_basic_block(self.value, "bytes.set.inline");
+        let slow = self.ctx.append_basic_block(self.value, "bytes.set.slow");
+        let done = self.ctx.append_basic_block(self.value, "bytes.set.done");
+        let branch = self
+            .builder
+            .build_conditional_branch(unique, inline, slow)
+            .llvm_ctx("select unshared bytes store")?;
+        attach_branch_weights(self.ctx, branch, 1 << 12, 1)?;
+        self.builder.position_at_end(inline);
+        // SAFETY: `safe` verified non-null `pointer` and in-bounds `byte_offset`.
+        let write_at = unsafe {
+            self.builder.build_in_bounds_gep(
+                self.ctx.i8_type(),
+                pointer,
+                &[byte_offset],
+                "bytes.set.at",
+            )
+        }
+        .llvm_ctx("address checked bytes element")?;
+        self.builder
+            .build_store(write_at, byte_val)
+            .llvm_ctx("store unique bytes element")?;
+        self.clear_owned(bytes)?;
+        self.store(result, value.into())?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish inline bytes store")?;
+        self.builder.position_at_end(slow);
         let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let slow_slot = self
+            .value_emitter()
+            .entry_scratch(value.get_type().into(), "bytes.set.slow.slot")?;
+        self.builder
+            .build_store(slow_slot, value)
+            .llvm_ctx("stage shared bytes triple for set")?;
         let function = get_or_declare_external_widened(
             self.llvm,
             "hew_bytes_set_checked",
@@ -547,18 +592,212 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         )?;
         let status = self.runtime_call_value(
             function,
-            &[
-                self.slots[bytes.0 as usize].into(),
-                index.into(),
-                self.load(byte, "bytes.set.byte")?.into(),
-            ],
+            &[slow_slot.into(), index.into(), byte_val.into()],
             "bytes.set",
         )?;
         self.check_budget_status(status.into_int_value(), failure)?;
-        let updated = self.load(bytes, "bytes.set.result")?;
+        let updated = self
+            .builder
+            .build_load(value.get_type(), slow_slot, "bytes.set.result")
+            .llvm_ctx("load detached bytes triple")?;
         self.clear_owned(bytes)?;
         self.store(result, updated)?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish slow bytes store")?;
+        self.builder.position_at_end(done);
         self.emit_result_edge(Some(result), normal)
+    }
+
+    pub(super) fn emit_bytes_push(
+        &self,
+        bytes: StorageId,
+        byte: StorageId,
+        result: StorageId,
+        normal: &PhysicalEdge,
+        failure: &PhysicalEdge,
+    ) -> CodegenResult<()> {
+        let value = self.load(bytes, "bytes.push.value")?.into_struct_value();
+        let byte_val = self.load(byte, "bytes.push.byte")?.into_int_value();
+        let pointer = self
+            .builder
+            .build_extract_value(value, runtime_abi::bytes_triple::PTR, "bytes.push.pointer")
+            .llvm_ctx("extract bytes push pointer")?
+            .into_pointer_value();
+        let non_null = self
+            .builder
+            .build_is_not_null(pointer, "bytes.push.nonnull")
+            .llvm_ctx("check non-null bytes buffer")?;
+        let check_room = self.ctx.append_basic_block(self.value, "bytes.push.room");
+        let check_rc = self.ctx.append_basic_block(self.value, "bytes.push.rc");
+        let inline = self.ctx.append_basic_block(self.value, "bytes.push.inline");
+        let slow = self.ctx.append_basic_block(self.value, "bytes.push.slow");
+        let done = self.ctx.append_basic_block(self.value, "bytes.push.done");
+        let non_null_br = self
+            .builder
+            .build_conditional_branch(non_null, check_room, slow)
+            .llvm_ctx("select non-null bytes push")?;
+        attach_branch_weights(self.ctx, non_null_br, 1 << 12, 1)?;
+
+        self.builder.position_at_end(check_room);
+        let offset = self
+            .builder
+            .build_extract_value(
+                value,
+                runtime_abi::bytes_triple::OFFSET,
+                "bytes.push.offset",
+            )
+            .llvm_ctx("extract bytes push offset")?
+            .into_int_value();
+        let len = self
+            .builder
+            .build_extract_value(value, runtime_abi::bytes_triple::LEN, "bytes.push.length")
+            .llvm_ctx("extract bytes push length")?
+            .into_int_value();
+        let cap = self.bytes_header_word(pointer, -4, false, "bytes.push.cap")?;
+        let i64_ty = self.ctx.i64_type();
+        let offset64 = self
+            .builder
+            .build_int_z_extend(offset, i64_ty, "bytes.push.offset64")
+            .llvm_ctx("widen bytes push offset")?;
+        let len64 = self
+            .builder
+            .build_int_z_extend(len, i64_ty, "bytes.push.len64")
+            .llvm_ctx("widen bytes push length")?;
+        let cap64 = self
+            .builder
+            .build_int_z_extend(cap, i64_ty, "bytes.push.cap64")
+            .llvm_ctx("widen bytes push capacity")?;
+        let end64 = self
+            .builder
+            .build_int_nuw_add(offset64, len64, "bytes.push.end64")
+            .llvm_ctx("compute bytes active end")?;
+        let has_room = self
+            .builder
+            .build_int_compare(IntPredicate::ULT, end64, cap64, "bytes.push.has.room")
+            .llvm_ctx("test spare bytes capacity")?;
+        let room_br = self
+            .builder
+            .build_conditional_branch(has_room, check_rc, slow)
+            .llvm_ctx("select inline bytes push capacity")?;
+        attach_branch_weights(self.ctx, room_br, 1 << 12, 1)?;
+
+        self.builder.position_at_end(check_rc);
+        let rc = self.bytes_header_word(pointer, -8, true, "bytes.push.rc")?;
+        let unique = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                rc,
+                self.ctx.i32_type().const_int(1, false),
+                "bytes.push.unique",
+            )
+            .llvm_ctx("test unique bytes owner count")?;
+        let rc_br = self
+            .builder
+            .build_conditional_branch(unique, inline, slow)
+            .llvm_ctx("select unshared bytes push")?;
+        attach_branch_weights(self.ctx, rc_br, 1 << 12, 1)?;
+
+        self.builder.position_at_end(inline);
+        // SAFETY: `end64 < cap64` and `pointer` is uniquely owned and non-null.
+        let write_at = unsafe {
+            self.builder
+                .build_in_bounds_gep(self.ctx.i8_type(), pointer, &[end64], "bytes.push.at")
+        }
+        .llvm_ctx("address bytes append slot")?;
+        self.builder
+            .build_store(write_at, byte_val)
+            .llvm_ctx("store appended byte")?;
+        let next_len = self
+            .builder
+            .build_int_nuw_add(
+                len,
+                self.ctx.i32_type().const_int(1, false),
+                "bytes.push.next",
+            )
+            .llvm_ctx("increment bytes length")?;
+        let updated = self
+            .builder
+            .build_insert_value(
+                value,
+                next_len,
+                runtime_abi::bytes_triple::LEN,
+                "bytes.push.updated",
+            )
+            .llvm_ctx("update bytes triple length")?;
+        self.store(result, updated.into_struct_value().into())?;
+        self.clear_owned(bytes)?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish inline bytes push")?;
+
+        self.builder.position_at_end(slow);
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let slow_slot = self
+            .value_emitter()
+            .entry_scratch(value.get_type().into(), "bytes.push.slow.slot")?;
+        self.builder
+            .build_store(slow_slot, value)
+            .llvm_ctx("stage bytes triple for slow push")?;
+        let function = get_or_declare_external_widened(
+            self.llvm,
+            "hew_bytes_push_checked",
+            self.ctx
+                .i32_type()
+                .fn_type(&[ptr.into(), self.ctx.i8_type().into(), ptr.into()], false),
+            &[(1, Widen::Zero)],
+        )?;
+        let status = self.runtime_call_value(
+            function,
+            &[
+                slow_slot.into(),
+                byte_val.into(),
+                self.slots[result.0 as usize].into(),
+            ],
+            "bytes.push.owned",
+        )?;
+        self.check_budget_status(status.into_int_value(), failure)?;
+        self.clear_owned(bytes)?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish slow bytes push")?;
+
+        self.builder.position_at_end(done);
+        self.emit_result_edge(Some(result), normal)
+    }
+
+    /// Load a `u32` header word (`refcount` at `-8` or `capacity` at `-4`)
+    /// from a non-null `BytesTriple` data pointer.
+    fn bytes_header_word(
+        &self,
+        pointer: PointerValue<'ctx>,
+        byte_offset: i64,
+        atomic_acquire: bool,
+        name: &str,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let i32_ty = self.ctx.i32_type();
+        let word = self.ctx.ptr_sized_int_type(self.target_data, None);
+        let offset = word.const_int(byte_offset.cast_unsigned(), true);
+        // SAFETY: `bytes.rs::alloc_buf` places `[refcount: u32, capacity: u32]`
+        // in the 8 bytes immediately preceding every non-null data pointer.
+        let slot = unsafe {
+            self.builder.build_in_bounds_gep(
+                self.ctx.i8_type(),
+                pointer,
+                &[offset],
+                "bytes.header.slot",
+            )
+        }
+        .llvm_ctx("address bytes header word")?;
+        if atomic_acquire {
+            return self.load_owner_count(i32_ty, slot, name);
+        }
+        Ok(self
+            .builder
+            .build_load(i32_ty, slot, name)
+            .llvm_ctx("load bytes header word")?
+            .into_int_value())
     }
 
     /// Call `hew_string_length` on `text` and return its `i64` result.

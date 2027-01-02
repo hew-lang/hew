@@ -39,6 +39,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     )]
     pub(super) fn emit_runtime_call(
         &self,
+        block: BlockId,
         action: PhysicalRuntimeAction,
         arguments: &PhysicalArguments,
         result: Option<StorageId>,
@@ -121,6 +122,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             }
             PhysicalRuntimeCarrier::Vector { operation, glue } => {
                 return self.emit_vector_call(
+                    block,
                     (operation, glue),
                     transfers,
                     required_result()?,
@@ -1266,31 +1268,15 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 );
             }
             RuntimeCallFamily::BytesPush => {
-                let function = get_or_declare_external_widened(
-                    self.llvm,
-                    "hew_bytes_push_checked",
-                    self.ctx
-                        .i32_type()
-                        .fn_type(&[ptr.into(), self.ctx.i8_type().into(), ptr.into()], false),
-                    &[(1, Widen::Zero)],
-                )?;
-                let status = self.runtime_call_value(
-                    function,
-                    &[
-                        self.slots[source(0)?.0 as usize].into(),
-                        self.load(source(1)?, "bytes.push.byte")?.into(),
-                        self.slots[required_result()?.0 as usize].into(),
-                    ],
-                    "bytes.push.owned",
-                )?;
-                self.check_budget_status(
-                    status.into_int_value(),
+                return self.emit_bytes_push(
+                    source(0)?,
+                    source(1)?,
+                    required_result()?,
+                    normal,
                     failure.ok_or_else(|| {
                         CodegenError::FailClosed("bytes push lacks quota cleanup".into())
                     })?,
-                )?;
-                self.clear_owned(source(0)?)?;
-                return self.emit_result_edge(result, normal);
+                );
             }
             RuntimeCallFamily::BytesAppend => {
                 let function = get_or_declare_external(

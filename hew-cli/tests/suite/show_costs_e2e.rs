@@ -1373,7 +1373,7 @@ fn show_costs_distinguishes_retains_detaches_adapters_and_stream_reads() {
         ("next[0] =", "[string; 1]", "@hew_vec_set_managed("),
         ("next[0] +=", "[string; 1]", "@hew_vec_open_slot("),
         ("next[0] +=", "string", "@hew_string_append_checked("),
-        ("newer[0] +=", "[i64; 2]", "@hew_vec_open_slot("),
+        ("newer[0] +=", "[i64; 2]", "@hew_vec_make_unique_managed("),
         ("label +=", "string", "@hew_string_append_checked("),
         ("{label}!", "string", "@hew_string_append_literal_checked("),
         ("{label}{n}", "string", "@hew_string_append_i64_checked("),

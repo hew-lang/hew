@@ -314,6 +314,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             last_releases: release::last_releases(module.module, function),
             releasing_last: std::cell::Cell::new(false),
             authored_clone: module.authored_clone,
+            direct_refills: hew_mir::physical::direct_refills(function),
             task_scopes,
             #[cfg(feature = "llvm")]
             debug,

@@ -2,9 +2,23 @@
 // that reads the generator next, and takes part in a wait cycle there.
 import std.stream;
 
+actor Gate {
+    var open: bool = false;
+    receive fn pass() {
+        open = true;
+    }
+    receive fn is_open() -> bool {
+        open
+    }
+}
+
 actor Peer {
+    let reading: Gate;
     receive fn ask(reader: Reader) -> i64 {
-        sleep(20ms);
+        // The generator has to have moved into the turn that reads it.
+        while !(reading.is_open() handle _ { true }) {
+            sleep(1ms);
+        }
         reader.probe() handle _ { -9 }
     }
 }
@@ -17,7 +31,8 @@ actor Reader {
     receive fn probe() -> i64 {
         5
     }
-    receive fn read(consume items: stream.Stream<i64>) -> i64 {
+    receive fn read(consume items: stream.Stream<i64>, reading: Gate) -> i64 {
+        let _ = reading.pass();
         items.recv() ?? -1
     }
 }
@@ -29,11 +44,12 @@ actor Clock {
 
 fn main() {
     let _clock = spawn Clock;
-    let peer = spawn Peer;
+    let reading = spawn Gate;
+    let peer = spawn Peer { reading: reading };
     let reader = spawn Reader;
     let items = stream.from_generator(asking(peer, reader));
     println(f"empty {items.try_recv() == .None}");
-    match reader.read(items) {
+    match reader.read(items, reading) {
         .Ok(value) => println(f"cycle broken {value < 0}"),
         .Err(_) => println("cycle broken true"),
     }

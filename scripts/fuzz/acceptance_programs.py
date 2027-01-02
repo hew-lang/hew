@@ -28,6 +28,7 @@ class Case:
     fixtures: dict = field(default_factory=dict)
     timeout: float = 30
     engines: list = field(default_factory=list)
+    workers: list = field(default_factory=list)
     platforms: list = field(default_factory=list)
 
 
@@ -68,6 +69,7 @@ def load(pattern: str = "") -> list[Case]:
                     fixtures=fixtures,
                     timeout=case["timeout_seconds"],
                     engines=case.get("engines", []),
+                    workers=case.get("workers", []),
                     platforms=case.get("platforms", []),
                 )
             )

@@ -392,6 +392,8 @@ pub(crate) struct LiveActors {
     occupancy: PoisonSafe<Occupancy>,
     /// Dense indices of the tracked slots.
     live: PoisonSafe<Vec<u64>>,
+    /// Grows with every actor tracked, under the lock of `live`.
+    tracked: AtomicU64,
 }
 
 impl LiveActors {
@@ -404,6 +406,7 @@ impl LiveActors {
                 addresses: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
             }),
             live: PoisonSafe::new(Vec::new()),
+            tracked: AtomicU64::new(0),
         }
     }
 
@@ -560,6 +563,7 @@ impl LiveActors {
         self.live.access(|live| {
             slot.live_index.store(live.len(), Ordering::Relaxed);
             live.push(index);
+            self.tracked.fetch_add(1, Ordering::Release);
         });
         slot.lease.store(SLOT_LIVE, Ordering::Release);
         true
@@ -1441,6 +1445,13 @@ pub(crate) fn snapshot_live_incarnations() -> Vec<ActorIncarnation> {
         None
     });
     incarnations
+}
+
+/// How many actors were ever tracked. An actor that has ended tracked every
+/// actor it spawned before its end was published.
+pub(crate) fn tracked_so_far() -> u64 {
+    crate::platform::executor::current_live_actors_opt()
+        .map_or(0, |live| live.tracked.load(Ordering::Acquire))
 }
 
 /// Which actors a stop selects.

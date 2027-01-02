@@ -114,8 +114,11 @@ fn main() fails net.NetError {
         .Err(error) => println(f"post-quantum: {error}"),
     }
     match client.get(f"{base}/gone") {
-        .Ok(_) => println("answered after close"),
-        .Err(.Connect(_)) => println("connection refused after close"),
+        // The client may have kept a connection, which the closed server answers
+        // with 503 until it has let it go.
+        .Ok(response) if response.status() == 503 => println("turned away after close"),
+        .Ok(response) => println(f"answered {response.status()} after close"),
+        .Err(.Connect(_)) => println("turned away after close"),
         .Err(error) => println(f"after close: {error}"),
     }
 }

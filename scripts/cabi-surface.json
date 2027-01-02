@@ -20846,10 +20846,10 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_supervisor_member_cleanup_fault( *mut HewMemberStart, ) -> *mut HewFault",
-        "wasm32-wasip1": "fn hew_supervisor_member_cleanup_fault( *mut HewMemberStart, ) -> *mut HewFault"
+        "native": "fn hew_supervisor_member_cancelled( *mut HewMemberStart, *mut HewFault, ) -> *mut HewFault",
+        "wasm32-wasip1": "fn hew_supervisor_member_cancelled( *mut HewMemberStart, *mut HewFault, ) -> *mut HewFault"
       },
-      "symbol": "hew_supervisor_member_cleanup_fault"
+      "symbol": "hew_supervisor_member_cancelled"
     },
     {
       "availability": [

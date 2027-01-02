@@ -82,9 +82,9 @@ pub struct HewMemberStart {
     built: Option<HewLocalPidId>,
     result: HewLocalPidId,
     failure: Option<Arc<FailureSnapshot>>,
-    /// How the member failed, if the code that waits for the start was
+    /// Why there is no member, if the code that waits for the start was
     /// cancelled and so takes no outcome.
-    cleanup_fault: Option<Box<crate::fault::HewFault>>,
+    unmade: Option<native::Unmade>,
     outcome: Option<Outcome>,
 }
 
@@ -189,7 +189,7 @@ pub unsafe extern "C" fn hew_supervisor_member_new(
         built: None,
         result: HewLocalPidId::INVALID,
         failure: None,
-        cleanup_fault: None,
+        unmade: None,
         outcome: None,
     }))
 }
@@ -466,18 +466,22 @@ impl HewMemberStart {
     fn init_faulted(
         &mut self,
         sup: &HewSupervisor,
-        native::Unmade { fault, failed }: native::Unmade,
+        unmade: native::Unmade,
         caller: *mut crate::cancel_token::HewCancellationToken,
         cancellation: i32,
     ) -> Outcome {
         let cancelled = start_cancelled(cancellation, caller);
         if cancelled {
-            self.cleanup_fault = failed.then_some(fault);
+            self.unmade = Some(unmade);
             return Outcome::Cancelled;
         }
-        if !failed && refuses_starts(sup) {
-            return self.stopped_during_init(&sup.roster.lock_or_recover());
-        }
+        let fault = match unmade.into_failure() {
+            Ok(failure) => failure,
+            Err(_) if refuses_starts(sup) => {
+                return self.stopped_during_init(&sup.roster.lock_or_recover());
+            }
+            Err(cancellation) => cancellation,
+        };
         // SAFETY: the defining image is retained until cleanup.
         self.failure = unsafe { fault.snapshot() }.or_else(|| {
             Some(Arc::new(FailureSnapshot::without_detail(
@@ -559,21 +563,24 @@ pub unsafe extern "C" fn hew_supervisor_member_take(
     }
 }
 
-/// Transfer the failure of a member whose start was cancelled, or null.
+/// The fault of the code whose wait for the start `cancellation` ended, with
+/// what the member failed of.
 ///
 /// # Safety
-/// The caller exclusively owns a final operation.
+/// The caller exclusively owns a final operation and transfers the non-null
+/// `cancellation`.
 #[no_mangle]
-pub unsafe extern "C" fn hew_supervisor_member_cleanup_fault(
+pub unsafe extern "C" fn hew_supervisor_member_cancelled(
     op: *mut HewMemberStart,
+    cancellation: *mut crate::fault::HewFault,
 ) -> *mut crate::fault::HewFault {
-    // SAFETY: the caller exclusively owns a final operation, whose config
-    // retains the fault's code image.
+    // SAFETY: the caller transfers both, and the operation's config retains the
+    // fault's code image while its description is captured.
     unsafe {
-        let fault = (*op)
-            .cleanup_fault
-            .take()
-            .map_or(ptr::null_mut(), Box::into_raw);
+        let Some(unmade) = (*op).unmade.take() else {
+            return cancellation;
+        };
+        let fault = Box::into_raw(Box::new(unmade.after(*Box::from_raw(cancellation))));
         crate::fault::hew_fault_rethrow_construction(fault);
         fault
     }

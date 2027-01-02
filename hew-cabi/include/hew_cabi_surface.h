@@ -6907,11 +6907,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "HewSupervisorHandoff, ) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_supervisor_member_cleanup_fault",
-     "{\"native\": \"fn hew_supervisor_member_cleanup_fault( *mut "
-     "HewMemberStart, ) -> *mut HewFault\", \"wasm32-wasip1\": \"fn "
-     "hew_supervisor_member_cleanup_fault( *mut HewMemberStart, ) -> *mut "
-     "HewFault\"}",
+    {"hew_supervisor_member_cancelled",
+     "{\"native\": \"fn hew_supervisor_member_cancelled( *mut HewMemberStart, "
+     "*mut HewFault, ) -> *mut HewFault\", \"wasm32-wasip1\": \"fn "
+     "hew_supervisor_member_cancelled( *mut HewMemberStart, *mut HewFault, ) "
+     "-> *mut HewFault\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_supervisor_member_free",

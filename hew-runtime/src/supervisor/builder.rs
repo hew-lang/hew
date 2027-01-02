@@ -340,12 +340,15 @@ fn finish(
             invocation.release_member();
             orders.carry_out();
         }
-        Err(native::Unmade { fault, failed }) => {
+        Err(unmade) => {
             // A cancelled construction did not fail. One that failed on its
             // own is a crash of the role (spec 5.5), which nothing else tells,
             // even when a stop had overtaken it.
-            let failed = failed || sup.book.tree.read(|forest| forest.builds(recovery, role));
-            let built = if failed {
+            let (failed, fault) = match unmade.into_failure() {
+                Ok(failure) => (true, failure),
+                Err(cancellation) => (false, cancellation),
+            };
+            let built = if failed || sup.book.tree.read(|forest| forest.builds(recovery, role)) {
                 let mut label = lifecycle::role_label(ptr::from_ref(sup).cast_mut(), berth.slot);
                 let node = sup.book.node;
                 label.background = sup

@@ -62,10 +62,23 @@ enum Registration {
 /// A child that was not made.
 pub(super) struct Unmade {
     /// The code it points into belongs to the child's config.
-    pub(super) fault: Box<HewFault>,
-    /// The child failed, itself or in the cleanup of its cancelled start.
-    /// Otherwise it was only cancelled.
-    pub(super) failed: bool,
+    fault: Box<HewFault>,
+    /// What its start was cancelled for, if it was.
+    reason: c_int,
+}
+
+impl Unmade {
+    /// How the child failed, itself or in the cleanup of its cancelled start.
+    /// An error is the fault of one that was only cancelled.
+    pub(super) fn into_failure(self) -> Result<Box<HewFault>, Box<HewFault>> {
+        self.fault.into_failure(self.reason)
+    }
+
+    /// The fault of the code that waited for the child, which `cancellation`
+    /// ended.
+    pub(super) fn after(self, cancellation: HewFault) -> HewFault {
+        self.fault.after(cancellation, self.reason)
+    }
 }
 
 impl NativeInvocation {
@@ -230,6 +243,7 @@ impl NativeInvocation {
                     self.frame = ptr::null_mut();
                 }
                 let private = coro_state::hew_coro_state_private_status(self.state);
+                let reason = coro_state::hew_coro_state_cancel_code(self.state);
                 match self.registration {
                     Registration::Serialized => drop(self.control.construction().take()),
                     Registration::Member(id) => self.control.finish_member_start(id),
@@ -247,9 +261,10 @@ impl NativeInvocation {
                         });
                     }
                     let fault = std::mem::replace(&mut self.fault, ptr::null_mut());
-                    let mut fault = Box::from_raw(fault);
-                    let failed = fault.keep_failures();
-                    Some(Err(Unmade { fault, failed }))
+                    Some(Err(Unmade {
+                        fault: Box::from_raw(fault),
+                        reason,
+                    }))
                 }
             })
         }
@@ -615,13 +630,12 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
                     }
                     op.next += 1;
                 }
-                Err(Unmade { fault, failed }) => {
-                    // A child can fail on its own after this construction was
-                    // cancelled, and that failure is the one to report.
-                    if op.fault.is_null() || failed {
-                        crate::fault::hew_fault_drop(op.fault);
-                        op.fault = Box::into_raw(fault);
-                    }
+                Err(unmade) => {
+                    op.fault = Box::into_raw(if op.fault.is_null() {
+                        unmade.fault
+                    } else {
+                        Box::new(unmade.after(*Box::from_raw(op.fault)))
+                    });
                     break;
                 }
             }

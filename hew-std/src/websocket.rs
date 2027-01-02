@@ -7,7 +7,7 @@
 use crate::bind_addr::normalize_bind_addr;
 use crate::managed_bytes::bytes_view;
 use crate::socket_io::CancellableTcp;
-use crate::tls::{self, ConnectFailure, Trust};
+use crate::tls::{self, ConnectFailure, KeyExchange, Trust};
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use hew_runtime::async_io::library::{self, SocketCancellation};
 use hew_runtime::bytes::BytesTriple;
@@ -1111,22 +1111,28 @@ fn receive_wire(
 struct ConnectOptions<'a> {
     subprotocols: Vec<&'a str>,
     trust: Trust<'a>,
+    key_exchange: KeyExchange,
     handshake: Option<Duration>,
     io: Option<Duration>,
 }
 
 impl<'a> ConnectOptions<'a> {
-    fn new(protocols: &'a str, trust: i32, pem: &'a [u8], handshake_ms: i64, io_ms: i64) -> Self {
-        Self {
+    fn new(
+        protocols: &'a str,
+        trust: i32,
+        pem: &'a [u8],
+        handshake_ms: i64,
+        io_ms: i64,
+    ) -> Result<Self, ConnectError> {
+        let (trust, key_exchange) = tls::client_policy(trust, pem)
+            .ok_or_else(|| (WS_INVALID_ARGUMENT, format!("unknown trust {trust}")))?;
+        Ok(Self {
             subprotocols: protocols.split(',').filter(|p| !p.is_empty()).collect(),
-            trust: if trust == 1 {
-                Trust::Pem(pem)
-            } else {
-                Trust::Bundled
-            },
+            trust,
+            key_exchange,
             handshake: tls::io_timeout(handshake_ms),
             io: tls::io_timeout(io_ms),
-        }
+        })
     }
 }
 
@@ -1144,6 +1150,17 @@ fn connect_failure(failure: &ConnectFailure) -> ConnectError {
 
 fn tungstenite_failure(err: &tungstenite::Error) -> ConnectError {
     (ws_errno_of(err), err.to_string())
+}
+
+/// Refuse a plain connection that must have a post-quantum key exchange.
+fn require_tls(key_exchange: KeyExchange, mode: Mode) -> Result<(), ConnectError> {
+    if key_exchange == KeyExchange::PostQuantum && matches!(mode, Mode::Plain) {
+        return Err((
+            WS_INVALID_ARGUMENT,
+            "a post-quantum key exchange needs a wss:// URL".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Connect, following up to `max_redirects` redirects that keep the first
@@ -1173,6 +1190,7 @@ fn connect_client(
         let uri = request.uri();
         let mode = uri_mode(uri).map_err(|err| tungstenite_failure(&err))?;
         keep_transport(&mut first_tls, mode)?;
+        require_tls(options.key_exchange, mode)?;
         let host = uri
             .host()
             .ok_or_else(|| {
@@ -1201,7 +1219,7 @@ fn connect_client(
                 connect_failure(&ConnectFailure::from_io("socket timeout", &err))
             })?),
             Mode::Tls => {
-                let config = tls::client_config(options.trust)
+                let config = tls::client_config(options.trust, options.key_exchange)
                     .map_err(|failure| connect_failure(&failure))?;
                 let name = rustls::pki_types::ServerName::try_from(host.clone())
                     .map_err(|err| (WS_INVALID_ARGUMENT, format!("server name {host:?}: {err}")))?;
@@ -2187,8 +2205,10 @@ mod tests {
                 bytes_view(pem),
             )
         };
-        let options = ConnectOptions::new(protocols, trust, pem, handshake_ms, io_ms);
-        native_io::publish_connect(native_io::connect(url, &options, None))
+        native_io::publish_connect(
+            ConnectOptions::new(protocols, trust, pem, handshake_ms, io_ms)
+                .and_then(|options| native_io::connect(url, &options, None)),
+        )
     }
 
     /// Receive on this thread.
@@ -2960,6 +2980,7 @@ mod tests {
         let options = ConnectOptions {
             subprotocols: Vec::new(),
             trust: Trust::Bundled,
+            key_exchange: KeyExchange::Any,
             handshake: Some(Duration::from_secs(5)),
             io: None,
         };

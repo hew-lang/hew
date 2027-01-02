@@ -1489,8 +1489,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_async_http_send( *const HewString, *const HewString, *const BytesTriple, *mut HewVec, *const HewWaker, ) -> *const HewAsyncIo",
-        "wasm32-wasip1": "fn hew_async_http_send( *const HewString, *const HewString, *const BytesTriple, *mut HewVec, *const HewWaker, ) -> *const HewAsyncIo"
+        "native": "fn hew_async_http_send( *const HewString, *const HewString, *const BytesTriple, *mut HewVec, i32, *const HewWaker, ) -> *const HewAsyncIo",
+        "wasm32-wasip1": "fn hew_async_http_send( *const HewString, *const HewString, *const BytesTriple, *mut HewVec, i32, *const HewWaker, ) -> *const HewAsyncIo"
       },
       "symbol": "hew_async_http_send"
     },

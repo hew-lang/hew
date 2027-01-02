@@ -94,6 +94,11 @@
 - `set`, `push` and `value.from` take a `bool`, `i64`, `u64`, `f64` or `string`
   directly: `doc.set("port", 8080)`. Implement `ToValue` and `FromValue` to
   store and read your own types.
+- A TLS, WebSocket, HTTP or QUIC client can refuse servers that have no
+  post-quantum key exchange: set `key_exchange` to `.PostQuantum` in
+  `tls.TlsOptions`, or pass it to `client.get`, `client.post`, `client.request`
+  or `quic.new_client`. See
+  [Network security](docs/network-security.md).
 - `hew tool batch` runs many `check`, `build` and `tool compile` commands in
   one process. Each line of input is a JSON request with a command line, and
   may name a directory and a time limit. A command gets the output and exit
@@ -580,6 +585,9 @@ span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
   Children that kept crashing used to hold the stop until the restart budget was
   spent.
 - The fields of `StringIter` are private.
+- `tls.TlsOptions` has a `key_exchange` field, and the C function
+  `hew_async_http_send` takes one more argument. See
+  [BREAKING.md](BREAKING.md#hew-0160).
 - A trait method with a `where Self: ..` clause can be called through `dyn`
   only when the `dyn` type itself names the bound. A type that does not satisfy
   the clause can become a trait object of the trait again.

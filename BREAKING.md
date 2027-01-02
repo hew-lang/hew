@@ -59,6 +59,14 @@ embedders and Rust crates built on Hew's libraries.
 - `ActorError.Refused` carries the reason a call was refused. Code that builds
   the error passes a string: `ActorError.Refused("denied")`. A `match` on
   `.Refused` still compiles; write `.Refused(reason)` to read the reason.
+
+**`tls.TlsOptions` has a new field, `key_exchange`.** Code that starts from
+`tls.options()` needs no change. Code that writes out every field adds
+`key_exchange: .Any`, which keeps the present behaviour. `client.get`, `client.post`, `client.request` and
+`quic.new_client` have a new last parameter with a default. Calls need no change,
+but code that stores one of these functions in a variable passes one more
+argument when it calls it.
+
 - **A trait method with a `where Self: ..` clause needs the bound on the `dyn`
   type.** With `fn shout(self) -> i64 where Self: Send;` in `Shout`, calling
   `shout` on a `dyn Shout` is `E_TRAIT_BOUND`, whichever value it holds. Name
@@ -967,6 +975,11 @@ analysis functions are unchanged.
   so `string_release` in an older `hew-cabi` frees the wrong address. Set the
   `hew-cabi` dependency of every native package to this release and rebuild
   the package. Its source needs no change.
+
+**`hew_async_http_send` takes a `key_exchange` integer before `waker`.** Pass 0
+for the present behaviour. Any other value refuses a server without a
+post-quantum key exchange.
+
 - **Rust crates** that match every variant handle
   `hew_types::error::TypeErrorKind::NowaitSuspends` and
   `hew_types::ClassError::ImplConditionUnmet`.

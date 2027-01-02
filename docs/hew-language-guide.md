@@ -7768,7 +7768,8 @@ verified handshake before it returns, all within `handshake_timeout`; then
 port, duration or trust PEM, and `Protocol(detail)` for a certificate the trust
 does not accept, with the alert carried by the error. `Trust.Bundled` is the Mozilla
 root programme compiled into Hew, not the operating system's store;
-`Trust.Pem(bytes)` trusts only the CAs given. Each call blocks its worker
+`Trust.Pem(bytes)` trusts only the CAs given. Set `options.key_exchange` to
+`.PostQuantum` to refuse a server that has no post-quantum key exchange. Each call blocks its worker
 until it finishes.
 
 Full example: [`examples/net/tls_client.hew`](../examples/net/tls_client.hew).

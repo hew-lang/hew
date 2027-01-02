@@ -284,6 +284,17 @@ fn give(stack: Stack) {
     });
 }
 
+/// Give back the memory that deep runs left on this thread's pooled stacks.
+/// No frame lives on those, so each keeps only its top page.
+pub(crate) fn trim_pool() {
+    #[cfg(not(hew_asan))]
+    POOL.with(|pool| {
+        for stack in pool.borrow().iter().filter(|stack| stack.is_deep()) {
+            trim_stack_below(stack, stack.high());
+        }
+    });
+}
+
 // ── Context switch ─────────────────────────────────────────────────────────
 //
 // `hew_fiber_switch(save, to)` pushes the callee-saved state of the calling
@@ -566,7 +577,7 @@ impl<'a> ParkedTurn<'a> {
         {
             // SAFETY: `self.header` lives at the top of `self.stack` while parked.
             let sp = unsafe { (*self.header).sp as usize };
-            trim_parked_stack(&self.stack, sp);
+            trim_stack_below(&self.stack, sp);
         }
     }
 
@@ -584,12 +595,13 @@ pub(crate) enum Turn<'a> {
     Parked(ParkedTurn<'a>),
 }
 
-/// Discard physical pages strictly below a parked fiber's live stack pointer,
-/// leaving a redzone margin and the page containing `sp` untouched.
+/// Discard physical pages strictly below `sp`, the lowest live address of a
+/// stack nothing runs on, leaving a redzone margin and the page containing
+/// `sp` untouched.
 ///
-/// Must only be called on the driver stack while the fiber is parked.
+/// Must only be called on the driver stack while the fiber is parked or done.
 #[cfg(not(hew_asan))]
-fn trim_parked_stack(stack: &Stack, sp: usize) {
+fn trim_stack_below(stack: &Stack, sp: usize) {
     const REDZONE: usize = 256;
     let low = stack.low();
     let page = page_size();
@@ -600,7 +612,7 @@ fn trim_parked_stack(stack: &Stack, sp: usize) {
     );
     let discard_end = sp.min(stack.high()).saturating_sub(REDZONE) & !(page - 1);
     if discard_end > low {
-        // SAFETY: This executes on the driver stack while the fiber is parked.
+        // SAFETY: This executes on the driver stack while nothing runs here.
         // Every live frame and the ABI redzone sit at or above `discard_end`,
         // and `[low, discard_end)` lies strictly within the stack's usable
         // mapping above its moat and guard page.

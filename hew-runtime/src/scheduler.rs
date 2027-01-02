@@ -2005,7 +2005,7 @@ impl ParkedTurns {
         }
     }
 
-    /// Release any remaining deferred stacks and park the idle worker.
+    /// Give back the memory of unused stack pages and park the idle worker.
     fn park_idle(
         &mut self,
         sched: &Scheduler,
@@ -2014,6 +2014,8 @@ impl ParkedTurns {
         watch: &mut StallWatch,
     ) {
         self.trim_all_untrimmed();
+        #[cfg(hew_stack_switch)]
+        crate::fiber::trim_pool();
         let _ = park_worker(sched, id, local, true, watch);
     }
 

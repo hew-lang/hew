@@ -112,23 +112,68 @@ enum Projection {
     Element(usize),
 }
 
+/// A value origin in one semantic instance, and the parts to take out of it.
 type Visit = (CallableId, CallableCandidate, Vec<Projection>);
 
-fn empty() -> crate::CallableTargets {
-    crate::CallableTargets {
-        known: Vec::new(),
-        may_be_unknown: false,
-        application: None,
+/// The most parts taken out of one origin. A recursive function that hands
+/// itself a part of its argument asks for one more part on each round.
+const MAX_PROJECTIONS: usize = 32;
+
+/// The most origins followed for one call. A recursive function that hands
+/// itself two parts of its argument doubles them on each round.
+const MAX_ORIGINS: usize = 4096;
+
+/// What one origin contributes: targets, and the origins it takes values from.
+#[derive(Default)]
+struct Origin {
+    known: Vec<CallableId>,
+    may_be_unknown: bool,
+    from: Vec<Visit>,
+}
+
+impl Origin {
+    fn unknown() -> Self {
+        Self {
+            may_be_unknown: true,
+            ..Self::default()
+        }
+    }
+
+    fn take(
+        &mut self,
+        owner: CallableId,
+        candidates: &IndirectCallCandidates,
+        projections: &[Projection],
+    ) {
+        self.may_be_unknown |= candidates.may_be_unknown;
+        self.from.extend(
+            candidates
+                .known
+                .iter()
+                .map(|candidate| (owner, candidate.clone(), projections.to_vec())),
+        );
+    }
+
+    /// Take `candidates`, or an unknown value if the checker recorded none.
+    fn take_recorded(
+        &mut self,
+        owner: CallableId,
+        candidates: Option<&IndirectCallCandidates>,
+        projections: &[Projection],
+    ) {
+        match candidates {
+            Some(candidates) => self.take(owner, candidates, projections),
+            None => self.may_be_unknown = true,
+        }
     }
 }
 
-fn join(targets: &mut crate::CallableTargets, next: crate::CallableTargets) {
-    targets.may_be_unknown |= next.may_be_unknown;
-    for target in next.known {
-        if !targets.known.contains(&target) {
-            targets.known.push(target);
-        }
-    }
+/// Follows values back to the callables they can hold.
+struct Origins<'s, 'a> {
+    service: &'s InstanceService<'a>,
+    callers: HashMap<CallableId, Vec<(CallableId, &'s SpanKey)>>,
+    /// Callables that something other than a recorded call can enter.
+    open: HashSet<CallableId>,
 }
 
 impl InstanceService<'_> {
@@ -227,6 +272,7 @@ impl InstanceService<'_> {
     }
 
     pub(super) fn project_callable_targets(&mut self) {
+        let origins = Origins::new(self);
         let mut projected = HashMap::default();
         for function in &self.functions {
             for block in &function.blocks {
@@ -243,7 +289,7 @@ impl InstanceService<'_> {
                     .indirect_call_candidates
                     .get(site)
                     .map_or_else(crate::CallableTargets::default, |candidates| {
-                        self.resolve_candidates(owner, candidates, &[], &mut Vec::new())
+                        origins.targets(owner, candidates)
                     });
                 if signature.has_transparent_callback() {
                     targets.application = checked.suspension_effects.calls.get(site).copied();
@@ -276,205 +322,211 @@ impl InstanceService<'_> {
             }
         }
     }
+}
 
-    fn resolve_candidates(
+impl<'s, 'a> Origins<'s, 'a> {
+    fn new(service: &'s InstanceService<'a>) -> Self {
+        let facts = &service.callable_facts;
+        let mut callers: HashMap<_, Vec<_>> = HashMap::default();
+        for ((caller, site), callees) in &facts.calls {
+            for callee in callees {
+                callers.entry(*callee).or_default().push((*caller, site));
+            }
+        }
+        let mut open = facts.opaque_entries.clone();
+        open.extend(
+            service
+                .vtables
+                .iter()
+                .flat_map(|table| &table.slots)
+                .map(|slot| slot.callee),
+        );
+        open.extend(
+            service
+                .value_capabilities
+                .values()
+                .filter_map(|selected| selected.callable),
+        );
+        open.extend(
+            service
+                .structural_display
+                .values()
+                .filter_map(|selected| selected.display),
+        );
+        Self {
+            service,
+            callers,
+            open,
+        }
+    }
+
+    /// Every callable that reaches `candidates`, each origin followed once.
+    fn targets(
         &self,
         owner: CallableId,
         candidates: &IndirectCallCandidates,
-        projections: &[Projection],
-        seen: &mut Vec<Visit>,
     ) -> crate::CallableTargets {
-        let mut targets = empty();
-        targets.may_be_unknown = candidates.may_be_unknown;
-        for candidate in &candidates.known {
-            join(
-                &mut targets,
-                self.resolve_candidate(owner, candidate, projections, seen),
-            );
+        let mut entry = Origin::default();
+        entry.take(owner, candidates, &[]);
+        let mut may_be_unknown = entry.may_be_unknown;
+        let mut known = std::collections::BTreeSet::new();
+        let mut seen: HashMap<Visit, usize> = HashMap::default();
+        let mut pending = Vec::new();
+        for visit in entry.from {
+            let next = seen.len();
+            if let std::collections::hash_map::Entry::Vacant(slot) = seen.entry(visit.clone()) {
+                slot.insert(next);
+                pending.push((next, visit));
+            }
         }
-        targets
+        let mut sources: Vec<Vec<usize>> = vec![Vec::new(); pending.len()];
+        let mut loop_inputs = HashSet::default();
+        while let Some((index, (owner, candidate, projections))) = pending.pop() {
+            if matches!(candidate, CallableCandidate::LoopInput { .. }) {
+                loop_inputs.insert(index);
+            }
+            let origin = self.origin(owner, &candidate, &projections);
+            may_be_unknown |= origin.may_be_unknown;
+            known.extend(origin.known);
+            for visit in origin.from {
+                let next = seen.len();
+                match seen.entry(visit.clone()) {
+                    std::collections::hash_map::Entry::Occupied(earlier) => {
+                        sources[index].push(*earlier.get());
+                    }
+                    std::collections::hash_map::Entry::Vacant(_)
+                        if next == MAX_ORIGINS || visit.2.len() > MAX_PROJECTIONS =>
+                    {
+                        may_be_unknown = true;
+                    }
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(next);
+                        sources[index].push(next);
+                        sources.push(Vec::new());
+                        pending.push((next, visit));
+                    }
+                }
+            }
+        }
+        crate::CallableTargets {
+            known: known.into_iter().collect(),
+            may_be_unknown: may_be_unknown || has_unfed_cycle(&sources, &loop_inputs),
+            application: None,
+        }
     }
 
-    fn resolve_formal(
+    fn formal(
         &self,
         owner: CallableId,
         formal: hew_types::env::TypeBindingId,
         projections: &[Projection],
-        seen: &mut Vec<Visit>,
-    ) -> crate::CallableTargets {
-        let facts = &self.callable_facts;
-        if let Some(super::CallableInstance::Closure(id)) =
-            self.callable(owner).map(|target| &target.instance)
-        {
-            let closure = &self.closures[id.0 as usize];
-            if let Some(EffectBody::Closure(site)) = self.checked_body(owner) {
-                if let Some(capture) =
-                    facts
-                        .checked
-                        .closure_capture_facts
-                        .get(&site)
-                        .and_then(|captures| {
-                            captures.iter().find(|capture| capture.binding_id == formal)
-                        })
-                {
-                    return self.resolve_candidates(
+    ) -> Origin {
+        let service = self.service;
+        let checked = service.callable_facts.checked;
+        let mut origin = Origin::default();
+        let target = service.callable(owner);
+        if let Some(super::CallableInstance::Closure(id)) = target.map(|target| &target.instance) {
+            let closure = &service.closures[id.0 as usize];
+            if let Some(EffectBody::Closure(site)) = service.checked_body(owner) {
+                let captures = checked.closure_capture_facts.get(&site);
+                if let Some(capture) = captures.and_then(|captures| {
+                    captures.iter().find(|capture| capture.binding_id == formal)
+                }) {
+                    origin.take(
                         closure.instance.enclosing,
                         &capture.value_candidates,
                         projections,
-                        seen,
                     );
+                    return origin;
                 }
             }
         }
-        if facts.opaque_entries.contains(&owner)
-            || self
-                .callable(owner)
-                .is_none_or(|target| target.kind != super::SemCallableKind::HewDirect)
-            || self
-                .vtables
-                .iter()
-                .flat_map(|table| &table.slots)
-                .any(|slot| slot.callee == owner)
-            || self
-                .value_capabilities
-                .values()
-                .any(|selected| selected.callable == Some(owner))
-            || self
-                .structural_display
-                .values()
-                .any(|selected| selected.display == Some(owner))
+        if self.open.contains(&owner)
+            || target.is_none_or(|target| target.kind != super::SemCallableKind::HewDirect)
         {
-            return crate::CallableTargets::default();
+            return Origin::unknown();
         }
-        let mut result = empty();
-        let mut supplied = false;
-        for ((caller, site), callees) in &facts.calls {
-            if !callees.contains(&owner) {
-                continue;
-            }
-            supplied = true;
-            let candidates = facts
-                .checked
+        let Some(callers) = self.callers.get(&owner) else {
+            return Origin::unknown();
+        };
+        for (caller, site) in callers {
+            let candidates = checked
                 .callable_argument_flows
                 .get(site)
                 .and_then(|flows| flows.iter().find(|flow| flow.formal == formal))
                 .map(|flow| &flow.candidates)
                 .or_else(|| {
-                    let body = self.checked_body(owner)?;
-                    let slot = facts
-                        .checked
+                    let body = service.checked_body(owner)?;
+                    let slot = checked
                         .callable_formals
                         .get(&body)?
                         .iter()
                         .position(|binding| *binding == formal)?;
-                    facts
-                        .checked
+                    checked
                         .generic_trait_call_arguments
                         .get(site)?
                         .iter()
                         .find(|actual| actual.slot == slot)
                         .map(|actual| &actual.candidates)
                 });
-            join(
-                &mut result,
-                candidates.map_or_else(crate::CallableTargets::default, |candidates| {
-                    self.resolve_candidates(*caller, candidates, projections, seen)
-                }),
-            );
+            origin.take_recorded(*caller, candidates, projections);
         }
-        result.may_be_unknown |= !supplied;
-        result
+        origin
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "project each checker-owned value-origin variant"
-    )]
-    fn resolve_candidate(
+    /// What `candidate` itself is, and where else its value comes from.
+    fn origin(
         &self,
         owner: CallableId,
         candidate: &CallableCandidate,
         projections: &[Projection],
-        seen: &mut Vec<Visit>,
-    ) -> crate::CallableTargets {
-        if seen.len() > 128 {
-            return crate::CallableTargets::default();
-        }
-        let visit = (owner, candidate.clone(), projections.to_vec());
-        if let Some(cycle) = seen.iter().position(|active| active == &visit) {
-            // Entry and replacement edges supply the origins of a loop cycle.
-            return if seen[cycle..]
-                .iter()
-                .any(|(_, candidate, _)| matches!(candidate, CallableCandidate::LoopInput { .. }))
-            {
-                empty()
-            } else {
-                crate::CallableTargets::default()
-            };
-        }
-        seen.push(visit);
-        let facts = &self.callable_facts;
-        let result = match candidate {
+    ) -> Origin {
+        let service = self.service;
+        let facts = &service.callable_facts;
+        let checked = facts.checked;
+        let mut origin = Origin::default();
+        match candidate {
             CallableCandidate::Declaration(declaration) if projections.is_empty() => {
-                facts.values.get(&(owner, *declaration)).map_or_else(
-                    crate::CallableTargets::default,
-                    |known| crate::CallableTargets {
-                        known: known.clone(),
-                        may_be_unknown: false,
-                        application: None,
-                    },
-                )
+                match facts.values.get(&(owner, *declaration)) {
+                    Some(known) => origin.known.clone_from(known),
+                    None => origin.may_be_unknown = true,
+                }
             }
             CallableCandidate::Closure(site) if projections.is_empty() => {
-                let known: Vec<_> = self
+                origin.known = service
                     .closures
                     .iter()
                     .filter(|closure| closure.instance.enclosing == owner)
                     .filter(|closure| {
-                        self.module
+                        service
+                            .module
                             .checked_sites
-                            .get(&self.closure_sources[closure.id.0 as usize].0.site)
+                            .get(&service.closure_sources[closure.id.0 as usize].0.site)
                             == Some(site)
                     })
                     .flat_map(|closure| closure.entries.iter().map(|entry| entry.body))
                     .collect();
-                crate::CallableTargets {
-                    may_be_unknown: known.is_empty(),
-                    application: None,
-                    known,
-                }
+                origin.may_be_unknown = origin.known.is_empty();
             }
-            CallableCandidate::Formal(formal) => {
-                self.resolve_formal(owner, *formal, projections, seen)
-            }
-            CallableCandidate::LoopInput { site, binding } => facts
-                .checked
-                .loop_value_candidates
-                .get(&(site.clone(), *binding))
-                .map_or_else(crate::CallableTargets::default, |candidates| {
-                    self.resolve_candidates(owner, candidates, projections, seen)
-                }),
+            CallableCandidate::Formal(formal) => return self.formal(owner, *formal, projections),
+            CallableCandidate::LoopInput { site, binding } => origin.take_recorded(
+                owner,
+                checked.loop_value_candidates.get(&(site.clone(), *binding)),
+                projections,
+            ),
             CallableCandidate::CallWriteback(site) | CallableCandidate::CallResult(site) => {
-                if let Some(callees) = facts.calls.get(&(owner, site.clone())) {
-                    let mut targets = empty();
-                    for callee in callees {
-                        let returns = self.checked_body(*callee).and_then(|body| {
-                            if matches!(candidate, CallableCandidate::CallWriteback(_)) {
-                                facts.checked.callable_receiver_outputs.get(&body)
-                            } else {
-                                facts.checked.callable_return_candidates.get(&body)
-                            }
-                        });
-                        join(
-                            &mut targets,
-                            returns.map_or_else(crate::CallableTargets::default, |returns| {
-                                self.resolve_candidates(*callee, returns, projections, seen)
-                            }),
-                        );
-                    }
-                    targets
-                } else {
-                    crate::CallableTargets::default()
+                let Some(callees) = facts.calls.get(&(owner, site.clone())) else {
+                    return Origin::unknown();
+                };
+                for callee in callees {
+                    let returns = service.checked_body(*callee).and_then(|body| {
+                        if matches!(candidate, CallableCandidate::CallWriteback(_)) {
+                            checked.callable_receiver_outputs.get(&body)
+                        } else {
+                            checked.callable_return_candidates.get(&body)
+                        }
+                    });
+                    origin.take_recorded(*callee, returns, projections);
                 }
             }
             CallableCandidate::Field {
@@ -484,51 +536,60 @@ impl InstanceService<'_> {
             } => {
                 let mut path = projections.to_vec();
                 path.push(Projection::Field(*nominal, *index));
-                self.resolve_candidate(owner, receiver, &path, seen)
+                origin.from.push((owner, (**receiver).clone(), path));
             }
             CallableCandidate::Element { receiver, index } => {
                 let mut path = projections.to_vec();
                 path.push(Projection::Element(*index));
-                self.resolve_candidate(owner, receiver, &path, seen)
+                origin.from.push((owner, (**receiver).clone(), path));
             }
             CallableCandidate::Sequence(values) => {
-                if let Some((Projection::Element(index), rest)) = projections.split_last() {
-                    values
-                        .get(*index)
-                        .map_or_else(crate::CallableTargets::default, |value| {
-                            self.resolve_candidates(owner, value, rest, seen)
-                        })
-                } else {
-                    crate::CallableTargets::default()
-                }
+                let Some((Projection::Element(index), rest)) = projections.split_last() else {
+                    return Origin::unknown();
+                };
+                origin.take_recorded(owner, values.get(*index), rest);
             }
             CallableCandidate::Aggregate(site) => {
-                let selected =
-                    facts
-                        .checked
-                        .aggregate_field_candidates
-                        .get(site)
-                        .and_then(|fields| {
-                            let (projection, rest) = projections.split_last()?;
-                            fields
-                                .iter()
-                                .find(|field| match projection {
-                                    Projection::Field(nominal, index) => {
-                                        field.owner == *nominal && field.index == *index
-                                    }
-                                    Projection::Element(index) => {
-                                        usize::try_from(field.index) == Ok(*index)
-                                    }
-                                })
-                                .map(|field| (&field.candidates, rest))
-                        });
-                selected.map_or_else(crate::CallableTargets::default, |(candidates, rest)| {
-                    self.resolve_candidates(owner, candidates, rest, seen)
-                })
+                let Some((projection, rest)) = projections.split_last() else {
+                    return Origin::unknown();
+                };
+                let fields = checked.aggregate_field_candidates.get(site);
+                let selected = fields.and_then(|fields| {
+                    fields.iter().find(|field| match projection {
+                        Projection::Field(nominal, index) => {
+                            field.owner == *nominal && field.index == *index
+                        }
+                        Projection::Element(index) => usize::try_from(field.index) == Ok(*index),
+                    })
+                });
+                origin.take_recorded(owner, selected.map(|field| &field.candidates), rest);
             }
-            _ => crate::CallableTargets::default(),
-        };
-        seen.pop();
-        result
+            _ => return Origin::unknown(),
+        }
+        origin
     }
+}
+
+/// Whether some origins take their value only from each other in a ring. The
+/// entry and replacement edges of a loop supply the values of one that goes
+/// through a loop head.
+fn has_unfed_cycle(sources: &[Vec<usize>], loop_inputs: &HashSet<usize>) -> bool {
+    let mut users = vec![0_usize; sources.len()];
+    for next in sources.iter().flatten() {
+        users[*next] += 1;
+    }
+    let mut ready: Vec<_> = (0..sources.len())
+        .filter(|index| users[*index] == 0 || loop_inputs.contains(index))
+        .collect();
+    let mut left = sources.len();
+    while let Some(index) = ready.pop() {
+        left -= 1;
+        for next in &sources[index] {
+            users[*next] -= 1;
+            if users[*next] == 0 && !loop_inputs.contains(next) {
+                ready.push(*next);
+            }
+        }
+    }
+    left != 0
 }

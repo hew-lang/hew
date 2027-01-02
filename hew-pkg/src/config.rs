@@ -49,8 +49,7 @@ impl PkgConfig {
             })
             .or_else(|| {
                 let keys = crate::trust::OFFICIAL_REGISTRY_KEYS;
-                (is_official(registry) && !keys.is_empty())
-                    .then(|| keys.iter().map(ToString::to_string).collect())
+                is_official(registry).then(|| keys.iter().map(ToString::to_string).collect())
             })
     }
 }

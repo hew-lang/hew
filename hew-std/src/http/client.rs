@@ -20,6 +20,8 @@ use hew_runtime::bytes::BytesTriple;
 use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use hew_runtime::wake::HewWaker;
 #[cfg(not(target_family = "wasm"))]
+use hyper_util::client::legacy::connect::{Connected, Connection, HttpInfo};
+#[cfg(not(target_family = "wasm"))]
 use reqwest::Client;
 use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
@@ -441,9 +443,9 @@ fn http_client() -> Result<Client, String> {
     HTTP_CLIENT
         .get_or_init(|| {
             build_client(|builder| {
-                builder.connector_layer(tower::util::MapRequestLayer::new(|target| {
-                    let _ = OPENED.try_with(|opened| opened.set(true));
-                    target
+                builder.connector_layer(tower::util::MapResponseLayer::new(|connection| {
+                    let _ = OPENED.try_with(|opened| opened.set(local_addr(&connection)));
+                    connection
                 }))
             })
         })
@@ -471,8 +473,21 @@ fn build_client(
 
 #[cfg(not(target_family = "wasm"))]
 tokio::task_local! {
-    /// Whether the request that this task sends opened a connection.
-    static OPENED: std::cell::Cell<bool>;
+    /// The local address of the connection that this task's request opened. The
+    /// request may still go out on a kept one that came free in the meantime.
+    static OPENED: std::cell::Cell<Option<std::net::SocketAddr>>;
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn local_addr(connection: &impl Connection) -> Option<std::net::SocketAddr> {
+    address_of(&connection.connected())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn address_of(connection: &Connected) -> Option<std::net::SocketAddr> {
+    let mut extras = http::Extensions::new();
+    connection.get_extras(&mut extras);
+    extras.get::<HttpInfo>().map(HttpInfo::local_addr)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -491,13 +506,13 @@ async fn send(
         None
     };
     let (answer, opened) = OPENED
-        .scope(std::cell::Cell::new(false), async {
+        .scope(std::cell::Cell::new(None), async {
             let answer = client.execute(request).await;
             (answer, OPENED.with(std::cell::Cell::get))
         })
         .await;
     match (answer, again) {
-        (Err(error), Some(mut again)) if !opened && closed_unanswered(&error) => {
+        (Err(error), Some(mut again)) if closed_unanswered(&error, opened) => {
             if let Some(timeout) = again.timeout_mut() {
                 *timeout = timeout.saturating_sub(started.elapsed());
             }
@@ -509,14 +524,21 @@ async fn send(
 }
 
 #[cfg(not(target_family = "wasm"))]
-/// Whether the connection ended before any part of an answer arrived.
-fn closed_unanswered(error: &reqwest::Error) -> bool {
+/// Whether a kept connection, not the one that the request `opened`, ended
+/// before any part of an answer arrived.
+fn closed_unanswered(error: &reqwest::Error, opened: Option<std::net::SocketAddr>) -> bool {
     use std::io::ErrorKind;
     if error.is_timeout() || error.is_connect() {
         return false;
     }
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
+        if let Some(cause) = cause.downcast_ref::<hyper_util::client::legacy::Error>() {
+            let used = cause.connect_info().and_then(address_of);
+            if opened.is_some() && used == opened {
+                return false;
+            }
+        }
         if let Some(cause) = cause.downcast_ref::<hyper::Error>() {
             if cause.is_incomplete_message() || cause.is_canceled() {
                 return true;
@@ -2643,6 +2665,36 @@ mod tests {
         // Both methods met a kept connection that closed.
         assert!(served.iter().any(|(method, kept)| method == "GET" && *kept));
         assert!(lost > 0);
+    }
+
+    #[test]
+    fn a_read_goes_out_once_on_the_connection_it_opened() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            assert_eq!(read_method(&mut stream).as_deref(), Some("GET"));
+            drop(stream);
+            listener
+        });
+        let failure = runtime()
+            .unwrap()
+            .block_on(execute_request(
+                Outbound {
+                    method: "GET".to_owned(),
+                    url,
+                    body: None,
+                    headers: Vec::new(),
+                },
+                16,
+                Some(Duration::from_secs(5)),
+            ))
+            .err()
+            .expect("nobody answered");
+        assert_eq!(failure.kind, HTTP_ERR_PROTOCOL);
+        let listener = server.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "the request went out again");
     }
 
     #[test]

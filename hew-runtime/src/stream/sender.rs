@@ -131,6 +131,9 @@ pub(crate) struct SharedSender {
     // Blocking flush/close and asynchronous finish observe idleness independently.
     waiters: ReadinessRegistrations,
     endpoints: AtomicUsize,
+    /// Endpoints not yet released, closed ones included. The last one releases
+    /// the sink and the encoder.
+    holders: Mutex<usize>,
     _code: [crate::code_owner::CodeRoot; 2],
 }
 
@@ -748,30 +751,41 @@ fn owners(endpoint: &mut Endpoint) -> Option<SinkOwners> {
         // SAFETY: the cursor consumed both exact value slots before their storage.
         unsafe { drop(Box::from_raw(owner.cast::<Arc<SharedSender>>())) };
     }
-    let mut owner = Box::new(endpoint.take()?);
+    let owner = endpoint.take()?;
     let root = Arc::as_ptr(&owner);
-    let Some(value) = Arc::get_mut(&mut owner) else {
-        if let Some(account) = crate::owned_value_budget::current_owner() {
-            // SAFETY: another endpoint retains the immutable owned fields after this alias ends.
-            unsafe { account.release_value(&SHARED_OWNER, (&raw const root).cast()) }
-                .unwrap_or_else(|_| std::process::abort());
+    {
+        // Two endpoints can be released at once. The count decides which one
+        // is last, because each still sees the other's `Arc`.
+        let mut holders = owner.holders.lock_or_recover();
+        *holders -= 1;
+        if *holders > 0 {
+            if let Some(account) = crate::owned_value_budget::current_owner() {
+                // SAFETY: the lock keeps the last endpoint from releasing the fields.
+                unsafe { account.release_value(&SHARED_OWNER, (&raw const root).cast()) }
+                    .unwrap_or_else(|_| std::process::abort());
+            }
+            return None;
         }
-        return None;
-    };
-    let managed_backing = value.encoder_layout.as_ref().map(|_| {
+    }
+    let value = root.cast_mut();
+    let managed_backing = owner.encoder_layout.as_ref().map(|_| {
         (
             root.cast(),
-            value.slot_bytes().unwrap_or_else(|_| std::process::abort()),
+            owner.slot_bytes().unwrap_or_else(|_| std::process::abort()),
         )
     });
     let mut values = Vec::new();
-    if let (Some(encoder), Some(layout)) = (&mut value.encoder, value.encoder_layout) {
-        values.push(((encoder as *mut HewCallableValue).cast(), layout));
+    // SAFETY: the last endpoint has no operation in flight, and nothing else
+    // reads these fields again. The storage below keeps them allocated.
+    unsafe {
+        if let (Some(encoder), Some(layout)) = (&mut (*value).encoder, (*value).encoder_layout) {
+            values.push(((encoder as *mut HewCallableValue).cast(), layout));
+        }
+        values.push(((&raw mut (*value).sink).cast(), (*value).sink_layout));
     }
-    values.push(((&raw mut value.sink).cast(), value.sink_layout));
     Some(SinkOwners {
         values,
-        storage: Box::into_raw(owner).cast(),
+        storage: Box::into_raw(Box::new(owner)).cast(),
         free,
         managed_backing,
     })
@@ -1023,6 +1037,7 @@ pub unsafe extern "C" fn hew_sink_from_encoder(
         gate: Mutex::default(),
         waiters: ReadinessRegistrations::default(),
         endpoints: AtomicUsize::new(usize::from(!finished)),
+        holders: Mutex::new(1),
     });
     if let Some(reservation) = reservation {
         // The two owned inputs move beneath this new shared root; their existing
@@ -1118,6 +1133,7 @@ pub(super) unsafe fn retain(
                     gate: Mutex::default(),
                     waiters: ReadinessRegistrations::default(),
                     endpoints: AtomicUsize::new(usize::from(!closed)),
+                    holders: Mutex::new(1),
                 });
                 *Box::from_raw(endpoint(owner, closed))
             },
@@ -1125,8 +1141,11 @@ pub(super) unsafe fn retain(
                 let context = context.cast::<SharedSender>();
                 Arc::increment_strong_count(context);
                 let owner = Arc::from_raw(context);
-                if clone_endpoint && !closed {
-                    owner.endpoints.fetch_add(1, Ordering::AcqRel);
+                if clone_endpoint {
+                    *owner.holders.lock_or_recover() += 1;
+                    if !closed {
+                        owner.endpoints.fetch_add(1, Ordering::AcqRel);
+                    }
                 }
                 (owner, closed)
             },
@@ -1206,13 +1225,8 @@ mod tests {
         unsafe { crate::callable::hew_callable_drop(slot.cast()) };
     }
 
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one two-account ownership lifecycle control"
-    )]
-    fn shared_encoder_reserves_before_move_and_releases_each_actor_interest() {
-        let sink_layout = HewValueLayout {
+    fn owned_sink_layout() -> HewValueLayout {
+        HewValueLayout {
             size: size_of::<*mut HewSink>(),
             align: align_of::<*mut HewSink>(),
             ownership_kind: crate::vec::HewTypeOwnershipKind::LayoutManaged,
@@ -1225,7 +1239,44 @@ mod tests {
                 slot_bytes: 8,
                 visit: Some(hew_managed_visit_sink),
             },
+        }
+    }
+
+    #[test]
+    fn endpoints_released_at_once_release_what_they_share() {
+        thread_local! {
+            static RELEASED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        unsafe extern "C-unwind" fn count_release(slot: *mut c_void) {
+            RELEASED.set(RELEASED.get() + 1);
+            // SAFETY: forwarded from the release of an owning `Sink` slot.
+            unsafe { drop_sink(slot) };
+        }
+        let layout = HewValueLayout {
+            drop_fn: Some(count_release),
+            ..owned_sink_layout()
         };
+        let sink = super::super::into_sink_ptr((), |(), _| {}, |()| {}, |()| {});
+        // SAFETY: each endpoint is released once, with no operation in flight.
+        unsafe {
+            let copy = hew_sink_clone(sink, &raw const layout);
+            // Another thread in the middle of a release still holds its `Arc`.
+            let releasing = shared(sink).expect("a cloned sink is shared");
+            super::super::hew_sink_close(sink);
+            assert_eq!(RELEASED.get(), 0);
+            super::super::hew_sink_close(copy);
+            drop(releasing);
+        }
+        assert_eq!(RELEASED.get(), 1);
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one two-account ownership lifecycle control"
+    )]
+    fn shared_encoder_reserves_before_move_and_releases_each_actor_interest() {
+        let sink_layout = owned_sink_layout();
         let callable_layout = HewValueLayout {
             size: size_of::<HewCallableValue>(),
             align: align_of::<HewCallableValue>(),

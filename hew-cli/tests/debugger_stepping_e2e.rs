@@ -86,6 +86,19 @@ fn session(stop: &str, commands: &[&str]) -> String {
     session_with(&["-g"], &stop, commands)
 }
 
+/// As [`session`], for a test that fails when the debugger loses a step.
+fn stepping_session(stop: &str, commands: &[&str]) -> String {
+    // gdb on FreeBSD can lose a step when a thread starts during it. The helper
+    // has a `next` that doesn't.
+    let helper = format!(
+        "source {}",
+        repo_root().join("scripts/debug/hew-gdb.py").display()
+    );
+    let helper = cfg!(target_os = "freebsd").then_some(helper.as_str());
+    let commands: Vec<&str> = helper.into_iter().chain(commands.iter().copied()).collect();
+    session(stop, &commands)
+}
+
 /// As [`session`], for a program built with `flags`, stopped by a debugger
 /// command of its own.
 fn session_with(flags: &[&str], stop: &str, commands: &[&str]) -> String {
@@ -154,19 +167,12 @@ fn lines_reported(transcript: &str) -> Vec<usize> {
 
 #[test]
 fn stepping_through_a_handler_visits_each_line_once() {
-    // gdb on FreeBSD can lose a step when a thread starts during it. The helper
-    // has a `next` that doesn't.
-    let helper = format!(
-        "source {}",
-        repo_root().join("scripts/debug/hew-gdb.py").display()
-    );
-    let commands: Vec<&str> = cfg!(target_os = "freebsd")
-        .then_some(helper.as_str())
+    let commands: Vec<&str> = ["WHERE", "NEXT"]
+        .repeat(6)
         .into_iter()
-        .chain(["WHERE", "NEXT"].repeat(6))
         .chain(["WHERE"])
         .collect();
-    let transcript = session("let before = total;", &commands);
+    let transcript = stepping_session("let before = total;", &commands);
 
     let first = line_of("let before = total;");
     let expected: Vec<usize> = (first..=line_of("settled + before") + 1).collect();
@@ -226,7 +232,7 @@ fn a_local_holds_its_value_on_the_next_line() {
 /// the closing brace first.
 #[test]
 fn a_closure_that_ends_in_a_name_steps_in_order() {
-    let transcript = session("let moved = n + base;", &["WHERE", "NEXT", "WHERE"]);
+    let transcript = stepping_session("let moved = n + base;", &["WHERE", "NEXT", "WHERE"]);
     let first = line_of("let moved = n + base;");
     assert_eq!(
         lines_reported(&transcript),

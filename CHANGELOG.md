@@ -2,13 +2,124 @@
 
 ## [Unreleased]
 
-### Changed (breaking)
+## [0.16.0-rc1] - 2027-01-02
 
-- `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. It was
-  accepted and had no effect. The `deprecated` wire field modifier is unchanged.
-- The wire field qualifier `since N` and the `min_version` argument of
-  `#[wire(...)]` are removed, and an unknown argument on a wire type is refused
-  with `E_ATTRIBUTE_ARGUMENT`. `hew wire check` compares schemas by shape.
+### Added
+
+- `@hew-lang/browser-compiler` reports in `used_files` which project files a
+  program imports.
+- `@hew-lang/browser-compiler` can run a project's tests in a page, stream
+  results in the `hew test` JSON format and replay a failure by name and seed.
+- `std.cli` commands can name their positional arguments with
+  `cli.required("INPUT", help)` and `cli.optional("OUTPUT", help)`. The parser
+  refuses a missing one by name, and help lists them under "Arguments".
+- `hew doc` documents the enclosing package when you omit the paths.
+- `hew clean DIR` cleans a package or workspace from another directory.
+- `hew.compiler` is an experimental package that compiles Hew to WebAssembly
+  from inside a running program. `hew add hew.compiler` puts the compiler into
+  the program, which then needs no Hew installation. Each compiler works in a
+  process of its own with limits on time, memory and size. It can also hand the
+  work to an installed `hew`, which optimizes with LLVM. The package does not
+  work on Windows yet.
+- In gdb and lldb, `hew-break NAME` breaks on a Hew function, method or handler
+  and on every form of a generic one.
+- In gdb and lldb, `hew-actor ID` shows the stack of an actor that waits, and
+  `hew-actor ID COMMAND` runs a debugger command there.
+- On Windows, a debug build carries a visualizer that shows the text of a string
+  and the elements of a `Vec` in cdb.
+- Editor completion offers the project's and the standard library's modules
+  that a file doesn't import yet, and adds the import when one is chosen. A
+  quick fix adds the import for a module that is used without it.
+- The `hew eval` prompt keeps values on Windows. A variable, an actor or a
+  closure from one line is there on the next, as on Linux and macOS, and
+  Ctrl-C stops the line that is running rather than the prompt. The Windows
+  archive carries `hew-live-host.exe` and `hew_native.dll` for it.
+- `process.start(command, group: true)` starts a child in its own process group. Stopping or
+  releasing the child, or the child exiting, ends every process in the group.
+  Windows refuses it.
+- `hew env --link-args` prints the runtime library and system libraries that a C
+  program links with an object from `hew build --emit-obj`.
+- A range becomes an iterator with `into_iter()`, so `(0..n).into_iter()` can be
+  passed to `work.map` or used as any iterator.
+- `concurrency.first_ok(calls, stagger: d)` starts the operations one at a time,
+  each `d` after the last or as soon as a running one fails, so a second request
+  goes out only when the first is slow or has failed.
+- The HTTP client and server send and receive `bytes`. `client.request`,
+  `client.post` and `request.respond` take text or `bytes`, and `body_bytes()`
+  on a response or a request reads a body that is not text.
+- `std.net.http.server` and `std.net.http.client` work in a program built with
+  `--target wasm32-wasi --link=dynamic` and in the browser compiler. The page
+  sends requests to the program through `@hew-lang/wasm-host`, the program
+  reaches its own server at `localhost`, and other sites through the browser's
+  `fetch` where the page and the site allow it. The browser must support
+  WebAssembly JavaScript Promise Integration: Chrome or Edge 137, Firefox 153,
+  or Safari 27. A program run by a WASI engine has no network, so the checker
+  still refuses HTTP there.
+- `instant` is its own type all the way through the compiler, so a trait can be
+  implemented for it, for types that hold one such as `Vec<instant>`, and for
+  `i64` beside it. `instant` also implements `Display`, so `now.fmt()` works.
+- `hew explain`, `hew doc`, `hew query hover` and editor hover show the
+  compiler's method signatures and descriptions for maps, sets, pipes,
+  reference counts, ranges, generators and numbers.
+- A registry can sign a proof for each version it accepts, and Hew checks it
+  against that registry's keys. Hew carries the official registry's; list those
+  of any other as `signing-keys` in `~/.hew/config.toml`. See
+  [Registry proofs](docs/package-manifest.md#registry-proofs).
+- `hew run` and `hew build` keep the programs they finish, so running or
+  building an unchanged program again starts at once, with the same warnings.
+  Set `HEW_CACHE` to move the kept programs, or to `off` to keep none, and use
+  `hew clean --cache` to remove them.
+- `std.deque.Deque<T>` holds any type, compares with `==`, iterates from front
+  to back and converts to and from a `Vec<T>`.
+- Every type that implements `Iterator` has all the iterator methods, with no
+  import: your own types, generators, streams and strings as well as collections and
+  ranges. Before, each iterator type had its own selection of them.
+- A closure passed to a method of a blanket `impl<T: Bound> Trait for T` no
+  longer needs its parameter types written out.
+- `Pattern.capture` takes a group's index or its name.
+- `template.Ctx.set` takes any value that implements `Display`.
+- `quic.new_client(trust)` takes a `tls.Trust`, so a QUIC client can trust the
+  bundled public authorities or its own.
+- `fs.is_file` reports whether a path is a regular file.
+- `mime.ContentType` names the content types a program sends most.
+- TCP, HTTP, SMTP and WebSocket waits all take their limit the same way:
+  `timeout: 5s` in the call.
+- `hash.hmac` also computes HMAC-SHA-384 and HMAC-SHA-512.
+- `binary.read` and `binary.put` carry any fixed-width number type, `u8` and
+  `f64` included, and its type sets the width.
+- `log.field` takes any value that implements `Display`.
+- `std.encoding.value` reads and writes JSON, YAML and TOML documents of any
+  shape with one `Value` type. The format is an argument, so a program can pick
+  it while it runs: `value.parse(text, .Yaml)`, then `doc.stringify(.Json)`.
+- `set`, `push` and `value.from` take a `bool`, `i64`, `u64`, `f64` or `string`
+  directly: `doc.set("port", 8080)`. Implement `ToValue` and `FromValue` to
+  store and read your own types.
+- `hew tool batch` runs many `check`, `build` and `tool compile` commands in
+  one process. Each line of input is a JSON request with a command line, and
+  may name a directory and a time limit. A command gets the output and exit
+  status that its own process would give it, and a crash in one leaves the
+  others unharmed.
+- `hew tool compile --opt-level 0,2` checks a program once and writes both
+  levels, into the `O0` and `O2` directories below `--emit-dir`.
+- `hew tool compile --link=dynamic` links the program against the shared Hew
+  runtime, as `hew build --link=dynamic` does.
+- `impl<T: Bound> Trait for T` implements a trait for every type that meets the
+  bound. Only the package that defines the trait can write one, and it
+  conflicts with every other impl of the trait at the same trait arguments. A
+  dot call prefers the type's own methods.
+- A trait method guarded by `where Self: ..` can be called through a `dyn` that
+  names the bound, as in `dyn (Shape + Clone)`.
+- The fields of a type such as `type Span(i64, i64);` can be used. `span.0`
+  reads one, `span.0 = 4` replaces it through a `var`, and `let Span(a, b) =
+span` takes both apart, as do `match`, `if let`, `let … else` and `for`.
+  `:?` renders the value as `Span(1, 2)`. Before, such a value could be built
+  but not read. In the editor, hover, completion, go to definition and find
+  references work on these positions.
+- A vector may hold values that contain a function, such as a record with a
+  callback field, a variant, a tuple or an `Option`.
+- A supervisor child's `wired_to` can fill a plain field, not only an `init`
+  parameter: `child front: Front wired_to: { store };` sets `front`'s `store`
+  field to the sibling `store`, and does so again after a restart.
 
 ### Changed
 
@@ -19,6 +130,965 @@
 - Taking a collection out of a record field or an enum payload, changing it and
   building the value again no longer copies the collection when nothing else
   holds it, so a loop over such an update is no longer quadratic.
+- Actor calls that pass plain values such as strings, options, lists, maps, and
+  records between actors without `#[max_heap]` run faster: a key-value store
+  uses about 12% fewer instructions and a message pipeline about 15% fewer.
+- Reads, writes and waits on sockets, files and pipes use cheaper locks. A
+  small HTTP service runs up to 3% fewer instructions per request.
+- Calling a function with a value that the caller still needs no longer copies
+  the value unless the function keeps it. Before, `fields[2].to_int()` copied
+  the field on every call because `to_int` returns it in an error.
+- Comparing part of a string no longer copies it: `s[a..].starts_with(p)`,
+  `s[a..b] == p`, `p == s[a..b]` and `!=` read the text in place when `p` is a
+  literal, a constant or a plain variable or field. A Markdown renderer runs
+  54% fewer instructions. The comparison also no longer counts against
+  `#[max_heap(N)]`.
+- Programs compiled with `@hew-lang/browser-compiler` run tight loops faster
+  by using WebAssembly branches and local variables.
+- `@hew-lang/browser-compiler` now includes the editor functions from
+  `@hew-lang/wasm`. Playgrounds can load one WebAssembly module for editing
+  and compilation. Reusing a `Compiler` across edits also reuses the checked
+  standard library. Call `compiler.warm_up()` while the page loads to prepare
+  the first run. Both packages reuse checked standard library declarations
+  across editor requests.
+- The browser compiler avoids redundant conversions when loops branch on
+  comparisons and overflow checks.
+- The browser compiler reports `E_NO_MAIN` for a file without a `main`, in place
+  of an internal message.
+- `std.cache.Cache` keeps its keys in one map instead of two. Reading and
+  updating a cache takes about a third fewer instructions, and a large cache
+  about a third less memory. Removing the last entry gives that memory back.
+- Turning an integer into text, `f"{n}"` included, is faster.
+- The compiler checks larger programs faster. A call whose closure takes an
+  associated type, such as `pick(items.iter(), |x| x + 1)` for
+  `fn pick<I: Iterator>(it: I, f: fn(I.Item) -> i64)`, no longer costs more the
+  longer the program is: 200 of them in a program of 400 functions add 0.4 s to
+  `hew check`, down from 4 s. The same goes for a method that a blanket impl
+  gives a built-in type.
+- An actor that waits for another costs less. The runtime checks that a
+  handler's stack may be set aside each time it waits, and now remembers what
+  that check found instead of walking the whole stack again. An HTTP job
+  service runs about 22% fewer instructions, and a loop of small actor calls
+  about 46% fewer.
+- `hew check` and builds of larger programs use less processor time, because
+  the compiler no longer searches the whole program for each library function
+  and method call. Checking a 28,000-line project takes about a quarter of
+  the processor time it did.
+- Compiling a program takes 7 to 9% less processor time: the compiler no longer
+  names intermediate LLVM values that nobody reads.
+- On Linux, `hew` uses the mimalloc memory allocator, and on every platform it
+  no longer counts its own allocations as a running program does. Compiling a
+  small program takes about 10% less CPU, linking included.
+- The compiler reuses ownership checks for functions that optimization leaves unchanged and prepares generic signatures only when a program needs them.
+- gdb and lldb show enums, `Option`, `Result`, `HashMap`, `HashSet`, durations,
+  characters and actor handles as Hew values. `hew-bt`, and `bt` in gdb, leave
+  the runtime's frames out; `bt -no-filters` shows them all.
+- A failure under `hew debug` selects the Hew line that failed.
+- The launch configuration from `hew debug --print-config` loads the Hew helper,
+  so an editor shows Hew values too.
+- The editor renames a type's own method together with the trait method that an
+  empty impl uses it for, and lists calls through the trait among its uses.
+- A task or actor that waits briefly no longer gives its unused stack memory
+  back to the system at every wait. A worker thread keeps it for the 32 turns
+  that parked last, up to 16 KB each, and gives it back before it sleeps. Hew
+  code that went deeper gives it back at once. What a native library used deeper
+  in the stack, such as for a nested regular expression, is kept as well.
+- A message handler that never waits runs directly, without the setup that a
+  waiting handler needs. A program that sends many one-way messages takes about
+  18% fewer instructions, and a worker pool about 10% fewer.
+- Maps and sets whose keys are numbers, `bool`, `char`, `string` or `bytes`
+  find an entry in one runtime call. Work that is all map lookups and inserts
+  takes well under half as many instructions as before, and no lookup
+  allocates memory for its own bookkeeping.
+- One-way sends and repeated actor calls cost less processor time. A program
+  that sends one message to many actors takes about 24% fewer instructions.
+- Replacing or removing an item in a `Vec`, `HashMap` or `HashSet` no longer
+  allocates when releasing the old value runs no code of yours and cannot wait,
+  as with strings and plain records. Programs that sort, count words or keep a
+  cache run 21 to 44% fewer instructions.
+- Replacing or removing a value in a `Vec`, `HashMap`, `HashSet` or `Rc` inside
+  a function that can wait costs less when releasing the old value runs no code
+  of yours and cannot wait, as with strings and plain records. Closures, trait
+  objects, streams, sinks and types with a `close` are released as before. Two
+  example programs run about a quarter fewer instructions.
+- `hew live` applies an edit to a large program much faster, because it
+  compiles only the parts that changed. In a program of 9,000 lines an edit
+  takes effect in about 1.5 seconds instead of 7.
+- `hew test` starts sooner in a project with many test files. It looks for
+  tests in several files at once and reads each source and the standard library
+  once. In a project of 27,000 lines, a run after an edit to one module takes
+  about a third of the time.
+- `hew` looks up the path of each source file once in a build instead of once
+  for each declaration, so checking and building a large program take less time.
+- `hew test` notices sooner that a test has finished, which shortens a run of
+  many quick tests by about a fifth.
+- The language server checks open documents side by side and answers completion,
+  hover and go to definition as soon as the document they concern is checked,
+  without waiting for the other files that read it. Opening a file, or saving
+  one the editor already showed, no longer checks its readers again. In a
+  six-file project, errors after an edit to a shared file appear in 0.4 s
+  instead of 1.8 s, and opening all six files takes 1 s instead of 6 s.
+- Hover shows the documentation of enum variants, fields and machines, and of
+  traits and constants from other files. A constant shows its value, and a
+  machine reads as a `machine` with its states instead of as an `enum`.
+- Two packages can add methods with the same name to a type. A call
+  that sees both methods reports one error naming the providers.
+- The new `extension_shadows_trait_method` lint warns when an extension hides a
+  trait method from the type’s own package. Calls in that package still use
+  the original method. Use `// hew:allow(extension_shadows_trait_method)` to
+  silence the warning locally.
+- The compiler and the language server do about a fifth less work to check a program, because they hash names with a faster function. Reports no longer depend on a random seed, so the same source always gives the same report.
+- The compiler and the editor check large files and code that uses `HashMap` or
+  `HashSet` faster. In a 1,092-line file, the editor shows errors about a fifth
+  sooner after an edit.
+- Long functions compile faster. The compiler listed the variables that hold a
+  value afresh at every step of a function, so its time grew with the square of
+  the function's length. An unoptimized build of a program whose `main` has
+  3,200 lines takes 3.7 s, down from 8.1 s.
+- `hew doc` leaves a directory's test files (`*_test.hew`) out of the pages.
+- A call refused because the program is shutting down, for example after
+  Ctrl-C, says so instead of naming only the local node.
+- Dropping a list of strings or byte buffers takes about a third of the work it
+  did, and `split` on a one-byte separator no longer grows its list as it goes.
+- On Linux and macOS, the system itself refuses sockets and new processes to a
+  running `[[generate]]` program, whatever code asks for them.
+- A `[[generate]]` program that reaches the network, a process, the environment
+  or another input it did not declare is now also stopped while it runs, with
+  `E_GENERATE_HOST_OPERATION`.
+- An HTTP server uses less processor time per request. It turns the method, the
+  address and the headers into strings only when your program reads them.
+- Reading a character of a string by position, with `s[i]` or `s.get(i)`, no
+  longer calls the runtime when the string is ASCII. A small HTTP service runs
+  7 to 9% fewer instructions per request.
+- Reading and copying a `json.Value` shares the document instead of duplicating
+  it, and strings of up to 22 bytes need no separate allocation. Reading one field
+  no longer costs more in a larger document. A shared value is copied only when
+  it is edited.
+- `json.Value.keys()` counts one slot per key against `max_heap`, not at least
+  four.
+- Decoding and encoding typed JSON values with `std.encoding.json` is faster
+  and allocates less memory.
+- A deterministic test or generator can call a function it took from a list, a
+  map, a generator or an actor's state. The call is refused only when a
+  function that the program makes does I/O that the test can't schedule.
+- A native prebuilt may now have 32 MiB, and 256 MiB unpacked, instead of
+  10 MiB and 64 MiB. It is also compressed harder. A source archive keeps its
+  limits.
+- An idle actor takes a third less memory: 100,000 small actors use 186 MB
+  instead of 284 MB.
+- `hew build` and `hew run` finish sooner: Hew looks for the C compiler and
+  linker while it generates code instead of afterwards.
+- Updating a map entry in place (`m[k] += 1`, `m[k].field = ...`, `HashMap.update`) is faster when no other value shares the map.
+- Creating and releasing closures costs less, most of all closures that capture nothing. Counting words with `HashMap.update` takes about 16% fewer instructions.
+- Programs that update maps with string or number keys run faster: a word count
+  takes about 19% fewer instructions, a CSV report about 10% fewer, and a
+  key-value store about 4% fewer.
+- Sending a record or an enum that holds text or bytes to another actor does
+  less work. A query loop that returns 64 rows runs about 16% fewer
+  instructions, and one that returns 8 rows about 8% fewer.
+- A string of one ASCII character made while a program runs, such as `f"{c}"`, `text[i..i + 1]` or a single digit, no longer allocates memory or counts towards `#[max_heap]`. Parsing a CSV file makes about 90% fewer allocations.
+- `hew pkg install` stops at a package version made for an earlier Hew, with
+  `E_PKG_COMPILER_RANGE`, where it used to install an even older version that
+  states no upper limit. It still goes back to an older version when the newest
+  one needs a newer Hew. An error inside an installed package names the Hew
+  series the package was made for, when that is an earlier one.
+- `hew pkg publish --local` needs no signing key.
+- `hew pkg install` tries lower versions when the highest ones do not fit together, and refuses a graph only when no combination of versions fits. Before, it stopped at the first conflict, and it could also refuse a graph because of a requirement made by a version it did not choose. The answer no longer depends on the order of the downloads.
+- `hew build` and `hew check` work on a workspace's packages at the same time.
+  Their messages still appear package by package.
+- On multicore machines, `hew build` now checks and optimizes independent
+  functions in parallel in larger modules. Diagnostics stay in source order.
+- Messages to actors cost less when they carry plain values, such as records of
+  numbers, or need no reply. A pool that asks workers with small records takes
+  about 6% fewer instructions, and one-way sends about 10% fewer.
+- Waiting for I/O and timers no longer clears a buffer first. Requests to a
+  small HTTP service that wait for a socket or a timer run 2 to 6% fewer
+  instructions.
+- A call to a function that an imported module declares without `pub`, written
+  without the module's name, says so and how to reach it. It said only
+  "undefined function".
+- Reading the next item from a generator, such as a line from `lines()`, no
+  longer sets up a wait when the item is ready. A program that reads a text
+  file line by line takes about 10% fewer instructions.
+- When a registry does not answer, the error of `hew pkg` says so and tells you
+  whether the package is in your cache, where `--offline` can use it.
+- When a registry does not answer, `hew pkg` also asks its mirror for prebuilt
+  native libraries. The install used to fail.
+- Workspace packages and commands in one `hew tool batch` share the checked
+  standard library for each target. Each compile reads the files it reaches
+  and picks up edits to them.
+- Repeated checks and rename checks in the language server reuse parsed
+  standard-library files, signatures, checked bodies, type facts and lowered
+  items. Each request reads only the standard-library files it reaches.
+  Edits on disk and unsaved changes in the editor take effect on the next
+  check.
+- Short strings made by `f"..."` or by appending take less memory: a list of a million such strings takes about 20% less, and a `#[max_heap]` actor is charged for less spare room.
+- `find` and `find_from` on strings are faster, most of all in long text:
+  searching 100 KB takes a small fraction of the work it did.
+- Programs that make many short lists run faster. A list literal, a short
+  slice, or the result of `split` or `lines` keeps up to 64 bytes of elements
+  with the list itself, which saves an allocation. A merge sort takes 37%
+  fewer instructions. An empty list of small elements takes up to 32 bytes
+  more.
+- Hew starts faster on small programs by checking ordinary functions and methods
+  in the bundled standard library as the program needs them. Checking a standard
+  library source file directly still checks every body.
+- Linker names for closures and generators now follow their position within the
+  enclosing function. Editing an unrelated function no longer renumbers them.
+- `hew check` and builds of a program that imports a standard library module
+  are a little faster: Hew checks only the library functions that the program reaches,
+  in every module instead of only the ones each program loads.
+- Hew reuses source ownership information during each check, reducing the
+  time spent resolving standard-library imports.
+- `std.log` writes `Info` and more severe messages without being configured.
+  Before, it wrote nothing until `log.setup()` or `log.set_level` was called.
+- `Stream<bytes>.lines()` and the line readers built on it find line ends
+  faster and no longer slice the unread bytes for every line. A program that
+  reads a CSV file line by line runs about 7% fewer instructions.
+- Splitting a string on a one-byte separator such as `,` is faster. A program
+  that splits the rows of a CSV file runs about 6% fewer instructions.
+- Creating, splitting and decoding strings takes less work, and each string
+  uses 16 bytes less memory. A program that reads and splits lines of a text
+  file takes about 17% fewer instructions.
+- A reply to a waiting actor or task wakes its worker thread only when that
+  thread sleeps. Before, every reply made a system call.
+- A task no longer unwinds its whole stack each time a worker takes it up. A
+  small HTTP service that answers each request in a task needs about 18%
+  fewer instructions.
+- `hew run`, `hew test` and `hew eval` load the shared Hew runtime instead of
+  linking a copy of it into each temporary program, so small programs start
+  sooner. Programs with native libraries and `-g` builds still get their own
+  copy, as does every program `hew build` makes by default.
+- `hew test` compiles only the test files whose sources changed since the last
+  run, and still runs every test.
+- A program that walks or builds text by character takes about 40% fewer instructions.
+- Finding the next timer no longer walks every slot of the timer wheel. A
+  small HTTP service runs about 4% fewer instructions per request, and one
+  that sleeps in each request about 9% fewer.
+- Waiting for an actor's reply or a task costs less: a pool that asks workers
+  with small records takes about 7% fewer instructions, and a web service about
+  3% fewer.
+- Sending to a typed pipe with free space, and reading one that holds an item,
+  takes about half the time it did.
+- `hew run` and `hew build` rebuild a large program faster after an edit,
+  because they reuse the machine code of the parts that did not change.
+- The compiler builds large programs faster. After an edit, a program of
+  26,000 lines builds in about a quarter less time.
+- Reading an element of a `Vec` of plain records, tuples or enums no longer
+  calls the runtime, and writing or appending one is cheaper, as was already
+  so for numbers. The ray tracer example runs 30% fewer instructions.
+- Loops that update numbers in a `Vec` are faster: a matrix multiplication takes about
+  30% fewer instructions.
+- On Windows, building a program again from the same sources writes the same
+  executable: it no longer holds the time of the link.
+
+### Changed (breaking)
+
+- `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. It was
+  accepted and had no effect. The `deprecated` wire field modifier is unchanged.
+- The wire field qualifier `since N` and the `min_version` argument of
+  `#[wire(...)]` are removed, and an unknown argument on a wire type is refused
+  with `E_ATTRIBUTE_ARGUMENT`. `hew wire check` compares schemas by shape.
+- **`std.encoding.base64.decode` rejects non-zero trailing padding bits.**
+  Inputs whose final Base64 quantum carries non-zero unused padding bits
+  (RFC 4648 §3.5) now return `DecodeError.InvalidPadding(index)` instead of
+  silently discarding those bits.
+- **`std.text.semver.matches` returns `false` for empty or blank requirements.**
+  Requirement strings with no comparators (such as `""`, `"   "`, or `",,,"`)
+  no longer match every version vacuously.
+- **`std.net.broadcast_except` and `hew_tcp_broadcast_except` removed.**
+  Removed the process-global TCP broadcast helper that wrote synchronously to
+  every open TCP socket across actors.
+- Pages that serve individual files from `@hew-lang/wasm-host` must also
+  serve `stack.js` beside `index.js`.
+- `@hew-lang/wasm-host` now reports exhaustion of the engine's call stack as
+  `StackOverflow (215)` on stderr with exit code 1. Applications that handle
+  traps should update their result checks.
+- `hew test` runs tests natively and no longer accepts `--engine`. Remove
+  the option and its value from scripts and saved replay commands.
+- `hew_compile::check_file` and `check_program` also check ownership and
+  effects. Broken compiler contracts and layout limits have their own
+  diagnostic codes. See the
+  [migration notes](BREAKING.md#hew-0160).
+- `std.net.ipnet` applies the same address rules inside a CIDR as outside one.
+  It refuses leading zeros in IPv4 octets, and an IPv6 `::` that stands for no
+  group.
+- Ctrl-C and SIGTERM run the `defer`s and closes of a program that uses no
+  actors or tasks. Such a program used to end at once and skip them. A second
+  Ctrl-C still ends it at once.
+- `cli.ValueKind` gains `Required` and `Optional`, so a `match` that lists every
+  kind needs arms for them.
+- `stream.Codec.decode` takes `var self`, so a codec can remember how far it has
+  searched. `Lines` and `Slip` do: a 200 KB SLIP frame that arrives in 100-byte
+  pieces decodes in 0.07 s instead of 1.6 s.
+- `stream.Lines.new(max)` sets the longest line it accepts, 1 MiB by default.
+  `Lines.new()` and `Slip.new(max)` replace the `Lines {}` and `Slip { max }`
+  literals.
+- A type meets a trait only through an `impl Trait for Type`. Methods that match
+  the trait's by name no longer count on their own. The impl can be one line:
+  `impl Labelled for Card {}` uses the `label` that `Card` already has, also when
+  the trait has a default for it. The error names the line to write, and
+  `hew fix` adds it when the type and the trait are in the same file.
+- A test without `#[real_time]`, and a program under `hew run --deterministic`,
+  is also stopped while it runs if it reaches the network, a process, standard
+  input, a descriptor or a signal. See
+  [BREAKING.md](BREAKING.md#hew-0160).
+- Every mistake that reported `InvalidOperation` now has a diagnostic code of
+  its own, in calls, actors and messages, tasks and `select`, traits and
+  declarations, collections, patterns and literals. `hew explain CODE` shows an
+  example and a fix. The [migration notes](BREAKING.md#hew-0160) list
+  the codes.
+- `len_zero_comparison` now also warns on `HashMap` and `bytes`. Builds that
+  deny the warning may need to use `is_empty()`.
+- The C function `hew_process_start` takes the options, environment and process
+  group that `hew_process_start_with_options` took, and replaces it.
+- A module using an inherent method added by a third package must import
+  the module providing that method. See [the migration notes](BREAKING.md#hew-0160).
+- Rust hosts matching `LintId` or `MethodSelection` exhaustively need new
+  arms. See [the migration notes](BREAKING.md#hew-0160).
+- A program that replaces a prelude impl, such as `Display` for `bool`, no
+  longer changes standard library code that names the type itself. Generic
+  library code used with the type still picks the replacement.
+  See [the migration notes](BREAKING.md#hew-0160).
+- `hew eval` with lines piped into its prompt exits 1 when one of them failed.
+  The lines after it still run.
+- Entries of a `HashMap` or `HashSet` are placed by every bit of the key's hash.
+  The order in which a loop, `keys()` and `values()` visit them differs from
+  earlier versions; it is still unspecified, and still the same on every run and
+  in the browser.
+- The C function `hew_string_hash_fnv1a` is replaced by `hew_string_hash`, which
+  takes the state to start from.
+- `client.get`, `client.post` and `client.request` return a response whose body
+  is not UTF-8. `response.body()` reports `InvalidUtf8` instead of the request.
+- `codec.build_response`, `codec.response_text` and `codec.response_json`
+  refuse a non-empty body on 1xx, 204, 205 and 304 responses with
+  `BuildError.InvalidField`, omit `Content-Length` on 1xx, 204 and 304 (205
+  keeps `Content-Length: 0`), and omit `Content-Type` when `content_type` is
+  empty, in line with RFC 9110.
+- `std.net.http.codec` reads messages that arrive in pieces with
+  `request_reader()` and `response_reader()`, which replace `over_limit`,
+  `request_complete`, `response_over_limit`, `MAX_READS` and
+  `CLIENT_MAX_READS`. A character may be split over two reads, a body of up to
+  the size limit may arrive in 1 KB pieces, and headers are read once however
+  many reads they take.
+- Rust crates that match on `hew_types::ResolvedTy` handle its new `Instant`
+  variant.
+- `std.crypto.jwt` no longer accepts tokens whose `crit` header names an
+  extension.
+- Text diagnostics identify a lint in the header, including when promoted to
+  an error. Paste the header into `hew explain` to look up the lint.
+- A `match` on an enum that is read again copies only the payloads its arm
+  binds. It copied the whole enum, so an authored `Clone` ran for payloads no
+  pattern named, even in a match that only tested the variant. This covers
+  variables, fields of `self`, captures and actor state. A match with a guard,
+  or with an arm that names the whole value, still copies it.
+- A record or tuple `match` copies each part once, for the arm that binds it.
+  It copied each part twice, so an authored `Clone` ran twice and
+  `strong_count()` counted one holder too many, and it copied parts that only
+  other arms bind. A match with a guard still copies the parts its arms name
+  before the guards run.
+- `math.clamp` works for any ordered type, such as `u8`, `f64` or `duration`,
+  and returns the value itself. Reversed bounds panic. `math.MathError`, which
+  only `clamp` returned, is gone.
+- `hew test` checks the whole directory module even when selecting one file.
+  As in `hew check`, tests in the same module must have distinct names.
+- A native package whose Rust crate uses the `hew-cabi` of another Hew release
+  is refused with `E_NATIVE_ABI`.
+- `--no-typecheck` is a flag of `hew check` only. `hew build`, `hew run` and
+  the other commands refuse it as a usage error that names `hew check`, and
+  leave it out of their help. Compiling a program needs its types.
+- Every NaN reads as one value: `to_bits()` returns `0x7FF8000000000000`,
+  `is_sign_negative()` is false, `math.total_cmp` puts NaN last and equal to
+  itself, and any two NaNs match in structural `==`, `HashMap` keys and
+  `HashSet`. The sign used to depend on the processor and on constant folding,
+  so a set could hold two NaNs and a sort could put NaN at either end.
+- `hew pkg` signs packages with ML-DSA-65 and Ed25519 together (RFC 10073), and
+  publishers need a new key. See [BREAKING.md](BREAKING.md#hew-0160).
+- `hew pkg install` refuses every set of packages that depend on each other in a circle. It missed some circles that go through an optional dependency. See BREAKING.md.
+- A `let`, tuple, record or nested pattern moves the parts it binds out of a
+  variable that is not read again, as a `match` on an enum variant already did.
+  An authored `Clone` no longer runs there, and `strong_count()` no longer
+  counts the variable as a second holder.
+- `hew env --link-args` quotes linker arguments for pasting into a shell
+  command or expanding in a Make recipe. See [linking](docs/linking.md).
+- `ActorError.Refused` carries the reason given to `call.refuse`, for calls,
+  streams and callers on other nodes. Match `.Refused(reason)` to read it. Code
+  that builds the error passes a string.
+- The runtime no longer reports `registry.conflicts_total`, which always read
+  zero. See the migration entry in `BREAKING.md`.
+- The browser runs Hew programs only as compiled WebAssembly. The sandbox VM
+  (`@hew-lang/sandbox-vm`) is gone, and `@hew-lang/wasm` provides editor
+  analysis alone.
+- In `@hew-lang/wasm`, `isize` and `usize` are 32 bits, as they are in the
+  programs a page compiles.
+- A restart delay (`backoff`) no longer keeps a program running after a shutdown
+  request, such as SIGTERM, unless other work is still going on. A service whose
+  child kept failing in `init` under a long backoff used to ignore SIGTERM until
+  the restart budget was spent. The child's crash then makes the program exit 1.
+- Rust compiler hosts now use shared module item lists, signature tables and
+  lowered functions.
+  Library modules, files and declarations have reserved
+  number ranges in compiler inspection output. See [the migration notes](BREAKING.md#hew-0160).
+- An `if`, `if let` or `match` statement whose branch would drop a value is
+  `E_BLOCK_STATEMENT_VALUE`, the rule other block statements already follow.
+- A handler whose parameter or reply type can never be sent, such as `Rc<i64>`,
+  is `E_NOT_SEND` at its declaration, not only where it is called.
+- A second `#[on(crash)]` hook is `E_DUPLICATE_HOOK`; it used to be accepted.
+- A function declared `-> Never` must not reach its end.
+- An unknown attribute on an `import` or a `macro` is `E_UNKNOWN_ATTRIBUTE`; it
+  used to be ignored.
+- A macro pattern whose capture can be followed by a token it does not permit is
+  refused when a repetition stands between them, too.
+- `value is TypeName` is gone. It was always true.
+- `Deque` is a value, as `Vec` is, instead of a handle to a native queue of
+  `i64`. Popping an empty one returns `None` instead of trapping.
+- **Errors in `std` print their variant's name first.** `f"{error}"` reads
+  `InvalidCapacity: -1 (must be >= 0)` or `Connect: …` for every error enum, so
+  a log line carries the name a `match` uses. `cli.ParseError` keeps its
+  wording for a program's users.
+- The standard library's `…Methods` traits, such as `net.ConnectionMethods`, are
+  gone. Their methods belong to the types, so calls don't change.
+- `std.iter` has only methods: `iter.map(it, f)` is `it.map(f)`.
+- `scanner.Scanner` is an iterator of its lines or words.
+- `std.text.regex`, `std.text.template`, `std.time.datetime` and
+  `std.encoding.xml` lose functions that repeated another one.
+- `std.net`, `std.net.http`, `std.net.smtp`, `std.net.websocket`,
+  `std.net.quic`, `std.process` and `std.fs` have one function per operation.
+  The payload's type, the connection's security, the response's content type
+  and the child's options are arguments.
+- `net.connect` refuses a malformed address with `InvalidArgument` before it
+  looks up a name.
+- Several standard library modules had a function for each variant of one task.
+  Each now has one function, and the variant is an argument that a program can
+  also choose at run time. This changes `std.crypto.hash`, `std.crypto.jwt`,
+  `std.crypto.password`, `std.encoding.base64`, `std.encoding.binary`,
+  `std.encoding.compress`, `std.encoding.csv`, `std.encoding.hex`,
+  `std.encoding.markdown`, `std.fmt`, `std.log` and `std.net.mime`.
+- `markdown.to_html` removes raw HTML and unsafe links unless it is told that
+  the source is `.Trusted`.
+- `std.encoding.json`, `yaml` and `toml` hold only the typed `encode` and
+  `decode`. Their `Value`, `parse` and constructors are in `std.encoding.value`.
+- `stream.forward_io` is renamed to `stream.forward`. The earlier `forward`, for
+  a stream whose items cannot fail, is removed.
+- Strings are laid out differently in memory. Rebuild native packages against
+  the `hew-cabi` of this release.
+- `split` and `lines` return a vector without spare room, which is what
+  `#[max_heap]` charges for it.
+- `stop` on a supervisor waits only for the crashes it met. A child that crashes
+  later is not started again unless one of the restarts under way takes it
+  along. Its crash then makes the program exit 1, and the report says why.
+  Children that kept crashing used to hold the stop until the restart budget was
+  spent.
+- The fields of `StringIter` are private.
+- A trait method with a `where Self: ..` clause can be called through `dyn`
+  only when the `dyn` type itself names the bound. A type that does not satisfy
+  the clause can become a trait object of the trait again.
+- A call that uses an impl whose conditions its type does not meet is refused
+  with `E_TRAIT_BOUND` at the call.
+- `hew check` refuses a call that needs more than 1,024 versions of generic
+  actors, or of generic actor methods, as `hew build` does.
+- A wait that `#[nowait]` forbids has the code `E_NOWAIT_SUSPENDS`.
+  `TypeErrorKind` gains `NowaitSuspends` and `ClassError` gains
+  `ImplConditionUnmet`.
+- A field, variant payload or type alias must meet the bounds of the generic
+  types it names, as a function signature must.
+- Hew warns about each unused name in a selective import. `hew fix` removes
+  the unused names and keeps imports needed for method calls and operators.
+  Editors can remove unused imports in a single code action.
+- `hew_cabi::value::HewValueLayout` has a new `release_flags` byte. Rebuild
+  native libraries that describe their own value types.
+
+### Fixed
+
+- An actor with `#[max_heap]` can call methods that consume a trait object, also
+  in a `select` arm, as in `s from value.finish() => s`. The object's box stayed
+  in its account, and the program could end in a later allocation.
+- A generator that `init` makes and reads keeps its `Rc` values when the actor
+  that spawned the new one ends. They were released with that actor, so a
+  resource among them closed early and the next read failed.
+- An actor with `#[max_heap]` can cancel a file read or another host call with a
+  deadline, and can start a node. The program could end in a later allocation,
+  because what it lent stayed in its account.
+- `hew node admit --key` checks the authority and the region before it creates a
+  node key, so a refused admission leaves no key file behind.
+- Deep recursion in a browser can now unwind through `defer` and resource
+  cleanup and reach an actor's crash hook, monitors and supervisor. A
+  `StackOverflow` report names the function entry that ran out of stack.
+  The browser compiler also uses fewer stack frames for ordinary calls.
+- Deep recursion in a program that uses HTTP in a page now runs `defer`,
+  resource cleanup and supervisor restarts in Chromium and Firefox too, when
+  the browser compiler built the program.
+- The browser compiler suggests a standard library module for an import that
+  names none, as `hew check` does. `import std.net.http;` now lists the modules
+  in that folder.
+- A cache was unusable after a fault while it stored an entry, such as a
+  refused allocation in an actor with `#[max_heap]`. It keeps working now.
+- Casting a value that already has an error, such as an out-of-range literal or
+  an undefined name, no longer adds "cannot cast `<error>`".
+- The checker reports vector reads that the compiler cannot build, inherent
+  methods on built-in types, and lambda actors that capture or call their own
+  handle, each at the place in the source. These used to appear only after type
+  checking, or as a compiler fault.
+- `hew check` refuses an enum with more cases than the compiler can represent,
+  as `hew build` does.
+- Building a source with nothing to compile says how to export a function or
+  check a library.
+- `hew fix` and editor quick fixes can simplify Boolean branches, redundant
+  scalar clones, redundant `else` clauses, simple option matches and indexed
+  loops over scalar values. They can spell out invisible characters in comments.
+- Spelling errors point to the affected name. The checker suggests methods
+  from generic bounds, identifies unknown machine states and explains when a
+  task needs `await`. A conflicting wire number points to its own member and
+  leaves the following declaration intact.
+- After an upgrade of Hew, the first build of a package with a prebuilt library
+  needs the registry. Without a network it now names the package and says to
+  build once online, where it showed only an address.
+- `hew pkg publish` says why it refuses a file name such as `aux.hew`, and
+  reports a signing key that it cannot read as a file problem instead of a
+  missing login. On Windows it says what to do about a key that is a link.
+- The installers and the Linux packages include `THIRD-PARTY-LICENSES`.
+- When `hew build -o` cannot write the output, it names the file, explains why
+  and suggests how to choose a writable path.
+- `hew build` and `hew run` honour Ctrl-C during a native Rust build even
+  when Cargo exits before Hew checks for the interrupt.
+- Releasing a long chain of values that run a `close` takes no stack for each
+  link. A chain of some 50,000 `Rc` cells, lists, maps or `dyn` values that
+  each ran one ended the program with a stack overflow.
+- When native code crashes a handler that holds a generator from another actor,
+  and a task of that generator still runs, the program now stops with a clear
+  message, as it does for the handler's own generators. Such a task could go on
+  with memory that the crashed actor had freed.
+- An actor that has passed its generator on before such a crash no longer takes
+  the whole program down with it.
+- After Ctrl-C, a program with unrecovered actor crashes reports
+  `hew: 1 unrecovered actor crash`. It said `exiting 1` before, although the
+  signal ends it and a shell shows status 130.
+- `hew debug attach` explains when a program lacks debug information and
+  shows how to rebuild it with `-g`. It still attaches and sets the fault
+  breakpoint when the debugger can resolve it.
+- `hew debug` finds the checkout's debugger scripts when a debug compiler
+  lives in an external Cargo target directory. LLDB's `hew-break` and
+  `hew-break-receive` resolve qualified source names in the program.
+- Native panic traces distinguish function declarations from the failure
+  site. `HEW_BACKTRACE=full` includes the addresses of named frames and the
+  image base for `hew debug symbolize`.
+- An unsupported `hew build -g --split-debug` on macOS or Windows leaves
+  the previous executable intact.
+- In programs built with `-g`, debuggers list loop and pattern variables only in their own scopes. When two `match` arms bind the same name, each arm shows its own value.
+- A debugger that stops at a program's fault names the frame `hew_fault_raise`
+  with an optimized runtime too, instead of a function inlined into it.
+- `hew-actors` and `hew-break-receive ACTOR` work. `hew-actors` lists each actor
+  with its state, handler, wait and mailbox.
+- In an optimized build with `-g`, a debugger can break on an actor's handler
+  by name or line, and its stack traces name the handler.
+- A debugger shows an actor's fields inside its handlers and a closure's
+  captured values inside its body.
+- Stepping through an unoptimized program stops once on each line and ends at
+  the function's closing brace. It no longer returns to an earlier line or
+  steps onto the next handler's declaration.
+- A breakpoint on the first line of a handler is one location, and the resumed
+  part of a function that waits is named after the function.
+- A local that holds the result of a call that waits shows its value from the
+  next line on, not one line later.
+- Stepping past a `yield` leaves the generator instead of returning to its
+  first line.
+- With the Hew helper in gdb and lldb, a step out of a handler ends on the next
+  line of the program that runs instead of in the runtime, and `step` goes into
+  a closure instead of over it.
+- Stepping through a closure whose last line only names a value no longer visits
+  the closing brace before that line.
+- On Windows, a debugger can read an actor's fields, a closure's captured
+  values and the locals of a function that waits. It used to call them
+  unavailable.
+- On Windows, a debugger's stack trace names the code that starts a handler
+  instead of giving it a neighbouring function's name.
+- On Windows a local shows its value from the first instruction of the line
+  after its `let`.
+- Comparing, hashing or printing with `{:?}` a value nested very deeply, such
+  as a chain of 300,000 records that each hold the next in a vector, no longer
+  overflows the stack.
+- A `defer` in a `fork` or a call-once closure can use a captured string, list
+  or other owned value. The compiler stopped with an internal error.
+- In the browser, a handler that calls `terminate` on its own actor and then
+  returns without waiting now delivers its reply, as it does natively. The
+  caller got `Dead` instead.
+- In the browser, a handler that terminates its own actor and then spawns
+  another ends cancelled when the new actor's `init` waits, as it does natively.
+  It ran to its end.
+- Under the deterministic driver, virtual time no longer passes the end of a
+  `#[background]` child that the restart of an ordinary child or the stop of a
+  supervisor waits for. A `sleep` could end before a shorter `backoff`, and a
+  shutdown deadline could cut a restart that had seconds left.
+- Requests that wait for a check no longer keep the language server from reading
+  the next keystroke or a cancellation.
+- The editor offers missing fields in record literals and enum variants at
+  the start of match arms. Deleting a member name before a binary operator
+  keeps the receiver available for completion.
+- Editor completion offers the members of a value, type or module after a
+  half-typed name, the variants of the expected enum after a leading dot, the
+  types in scope where a type is written, and a module's public names inside
+  `import module.{ }`.
+- Completion lists local names first, then the file's own and imported names,
+  then the library's, with keywords and snippets last. Imported modules are
+  offered by name.
+- The compiler costs in an editor's hover belong to the code under the cursor,
+  and each is listed once.
+- Neovim, Helix and other editors that can request errors as well as receive
+  them show each Hew error once instead of twice.
+- Editor hover describes the name under the cursor instead of the expression
+  around it: variants and bindings in patterns, `.Ok` and `.Err`, constants,
+  type parameters, traits, modules, and the names in an import. Signatures show
+  their `self` receiver and generic parameters with their bounds, and a type
+  lists its fields and variants in the order it declares them.
+- Hover shows nothing for a name whose type the compiler could not determine,
+  instead of `<unknown>` and an internal note.
+- Go to definition and rename no longer land on a field's name written in a
+  comment beside its declaration.
+- Semantic colouring in editors tells modules, fields, enum variants, methods,
+  parameters and type parameters apart from variables, functions and types, and
+  colours the code inside an f-string.
+- `hew doc` and `hew explain` show the `self` receiver of the methods the
+  compiler provides, as they do for every other method.
+- The language server omits reference counts on tests, benchmarks, `main`
+  and periodic receive handlers. Test run and rerun commands remain available.
+- Import completion and spelling hints skip builtins and internal standard
+  library modules. Explicit imports still work.
+- The editor no longer suggests names inside comments and strings.
+- Rename checks the editor's existing analysis against the open versions and
+  freshly resolved files. It shares checked dependencies when proving an edit
+  and checks independent importers concurrently. Opening a folder inside a
+  larger Hew checkout keeps the workspace index in the folder you opened.
+- `hew fix` and editor quick fixes can now apply the `is_empty()` suggestion
+  for length comparisons. They keep the receiver and skip edits that would
+  remove a comment.
+- `hew explain len_zero` suggests `len_zero_comparison`. Lint searches accept
+  hyphens as well as underscores, and a qualified method name no longer
+  prompts suggestions for unrelated error codes.
+- An assignment written as a `match` or `select` arm, such as `.None => x += 1`,
+  is reported as one, with a fix that adds the braces. `hew fix` used to insert a
+  comma.
+- The crash report of an actor that ends because a linked actor crashed names
+  that actor.
+- A `var` parameter of a type that cannot be copied, such as a generator, no
+  longer stops the compiler with an internal error when the body has an `if` or
+  a loop. Replacing such a parameter inside a loop is an ownership error.
+- An actor whose `init` or `#[on(start)]` hook fails tells its links and
+  monitors that it crashed. Links heard nothing, and a monitor received
+  `DownReason.Terminated`.
+- Find references in the editor lists every use in the workspace, including
+  those in files that aren't open and in the test file beside a module. It no
+  longer lists methods and fields of other types that only share the name.
+- Find references and `hew query refs` on a trait's method list the methods
+  that implement it and the calls that reach it.
+- A generic type that holds itself with other arguments, such as
+  `type Chain<A, B> { first: A; second: B; rest: Vec<Chain<B, B>>; }`, is
+  `Send`, `Sync`, `Clone` and so on when its parts are. The compiler could
+  refuse `Chain<i64, (i64, i64)>` although it reaches only two types.
+- When a call on a generic parameter finds no method, the error suggests the
+  bounds that would supply it. A misspelt bound gets that advice at the bound,
+  and the calls it breaks are not reported again.
+- A name used after its block, loop or match arm ends points back to where it
+  was declared.
+- A `machine` with an error no longer makes its constructors look wrong.
+- When a closure's parameters do not match the function it is passed to, that
+  error comes before the ones inside the closure.
+- Reading a consumed value inside a closure no longer also advises moving it.
+- A renamed trait method is one error that names both the old and the new
+  method, instead of one missing and one extra.
+- A variant written without its payload, such as `ActorError.Refused` or
+  `Option.Some`, says what it needs and shows the form to write. These errors
+  no longer show a name with `::` in it.
+- `hew-wasm-run` names a file it cannot read or that is not WebAssembly, and
+  exits 2, instead of printing a stack trace.
+- A fixed array can hold functions, as in `let steps: [fn(i64) -> i64; 2] =
+[|x| x + 1, double];`. Each such array ended in an internal compiler error,
+  and so did a repeat such as `[|x| x + 1; 3]` for a list of functions.
+- `hew fmt` formats a list whose last item is an open range, as in `[1..,]`. It
+  refused these files. `hew check` now explains `[1..]` as an open range that
+  needs an end, where it said that an expression was missing.
+- `hew eval` reports a temporary-directory or startup failure and exits
+  non-zero, and reports non-symbol link errors as they are.
+- Building a package's `[native]` sources reports non-permission directory
+  errors at the package path instead of falling back to the temporary directory.
+- Atomic file writes remove their temporary file when writing or syncing fails.
+- A generator that yields inside a `scope` of its own, or that forks, follows
+  the cancellation of whoever reads it, as any other generator does. In 0.15.0
+  it stayed tied to its first reader, so the next read after that reader failed
+  or ran out of time reported the failure too.
+- A `[[generate]]` program can't call `sign.generate()`: a fresh random key
+  differs on every run, so the files it writes would too.
+- Sending a generator to another actor no longer waits for its forked tasks to
+  end when they wait in a function they call, as in `fork load(id)` where
+  `load` sleeps or asks an actor. If the task asked the actor that sent the
+  generator, both waited forever.
+- A `hew generate` program that sleeps or waits for a timer fails with a report
+  that time does not pass in a generator. It named only work that cannot
+  arrive, and an actor's line promised a wake that never came.
+- A generator can yield a function or a closure through a written function
+  type, as in `gen fn steps() -> fn(i64) -> i64 { yield plus_one; }`. It used
+  to end in an internal compiler error.
+- `isize`, `usize` and `()` can be `HashMap` keys and `HashSet` elements. They
+  were refused by name, and passing them to a generic function with a `Hash`
+  bound ended in an internal compiler error.
+- Completion offers an enum's variants right after the dot in
+  `shade == .`, before the first letter of a name is typed.
+- A statement that ends in an operator, or in a `.` for a variant that has no
+  name yet, is one error instead of up to four. The rest of the function keeps
+  its types, so completion and hover go on working around it.
+- A `handle` block may end in an expression that makes a temporary value, as in `handle _ { f"{names[0].len()}" }`. It stopped the compiler with an internal error.
+- Keys that somebody chose to collide no longer slow a `HashMap` or `HashSet`
+  down with the square of their number. Inserting 40,000 such keys, 360 KB of
+  text, took 13.6 seconds and now takes under a tenth of a second. A map that
+  such keys crowd rearranges itself once by a secret of the process, so its
+  order then differs between runs; every other map keeps the same order on
+  every run. Keys to which your own `impl Hash` gives the same number still
+  collide.
+- Filling one large `HashMap` or `HashSet` from a loop over another no longer
+  slows down with the square of its size. Copying 1.4 million integer entries
+  this way took 68 seconds and now takes half a second. Keys whose hashes share
+  their low bits, such as whole numbers stored as `f64`, had the same problem.
+- A `GET` or `HEAD` request no longer fails with `Protocol` when the server closes a kept connection just as the request goes out. The client sends it again on a new connection.
+- When several imported modules export a name, Hew suggests each module once
+  in import order.
+- `hew pkg install` leaves a registry package alone when the project already
+  holds exactly those files. It used to replace the package's folder each time,
+  so the next `hew run` or `hew build` compiled the package's Rust code again.
+- On Windows, installing Hew into a different folder now puts that folder in
+  the old one's place on your PATH. Before, the old `hew` still ran, with the
+  new release's standard library.
+- Ctrl-C just as `hew run`, `hew debug` or `hew test` starts to compile no
+  longer sometimes leaves an empty temporary directory behind.
+- The help for looping over a generator that a function only borrows names the
+  parameter, as in `consume g: Generator<string, ()>`. It named a variable of
+  the compiler's own.
+- The error for a `match` that doesn't cover every value now lists every missing
+  case at once, so its quick fix completes the match. It could leave out cases
+  of a variant that some arms already matched, and suggest an arm that takes a
+  nested tuple or record apart where the language doesn't allow that.
+- `hew test` runs inline tests with their module.
+  Tests and documentation examples can use private helpers in peer
+  files, including in examples on methods, fields and variants. Diagnostics,
+  failures and coverage point to the original file and line.
+- `hew test --doc` expands macros in statements, declarations and `main`
+  in Markdown and Hew doc comments. Expansion errors point to the authored line.
+- Expanding a macro in the REPL keeps earlier mutable bindings writable.
+- A native package built from source against another release's `hew-cabi` could
+  link without a message and then corrupt memory.
+- `hew test` over several packages with Rust code no longer fails with
+  `E_NATIVE_TOOLCHAIN` when the pinned Rust version is missing. The packages
+  now install it once instead of all at the same time.
+- Nested scopes and generators cost the same at every depth. Each level used to
+  subscribe to the cancellation of every enclosing level, so a nest of N levels
+  did N squared work: 400 nested scopes that each fork a task took 147 million
+  instructions and now take 9 million. An authored `Clone` that enters a scope
+  at each link no longer pays for every level it is nested in.
+- A `scope ... handle failure` in a branch that is not taken costs nothing. A
+  function that contained one used to open a scope on every call.
+- On Linux before 6.13, every coroutine stack has a guard page while the
+  process has memory mappings to spare, up to an eighth of
+  `vm.max_map_count` stacks. Only the first of each 64 stacks had one.
+- `hew check` shows how to print values with f-strings and points out
+  functions that need a call to produce the expected value.
+- Attribute errors suggest close spellings and explain where each attribute
+  is allowed.
+- A misplaced `yield` and an empty `Vec` whose element type is unknown
+  each produce one error.
+- `observe.barrier()` lets other tasks and actors run while it waits. It held
+  its worker, so with one worker, or when the handler it waited for needed
+  that worker, it ended in `ObserveError.TimedOut` after 30 seconds.
+- An actor that a C host frees or drains with the runtime's C functions tells its
+  monitors that it ended. They heard nothing.
+- `hew build --target wasm32-wasi --link=dynamic` says that `wasm-ld` is too old
+  when it is, with the version it found and the one it needs (LLD 15 or later).
+  Debian 12 ships LLD 14.
+- A `scope within` whose time runs out reports its deadline once. With tasks
+  still running, it sometimes reported
+  `Deadline; secondary failure: Deadline`, depending on which finished first.
+- A method such as `to_bits` or `abs` on a variable that a float literal
+  initialized no longer stops the compiler with an internal error when its
+  result meets a whole-number literal, as in `x.to_bits() == 5`.
+- A `match` guard or the source of a `select` arm may end in parentheses, as in
+  `n if !(ready) =>`. The compiler took `(ready) =>` for a closure in the old
+  `(params) => body` form.
+- A pipe written with a generator or function type, such as
+  `Sink<Generator<string, ()>>`, takes any value a parameter of that type
+  takes. The compiler stopped with an internal error.
+- `hew check` and `hew test` now identify private functions and constants
+  used from another module, including in tests. They point to the
+  declaration and suggest adding `pub` when it belongs to your package.
+- Using another module's private function as a value, such as
+  `tools.helper` without a call, reports that it is private instead of
+  stopping the compiler with an internal error.
+- `terminate` of a child that waits for the shutdown brings the child back also
+  when `main` returns right after it. In rare runs the program ended first.
+- A stop hook that waits for the shutdown, with `os.wait_for_shutdown()` or by
+  reading `os.shutdown_signal()`, finishes when the program ends without a
+  request. It waited forever.
+- A `stop` of a supervisor that `main` requested before it returned finishes
+  before the program ends its `#[background]` actors, also when it waits for the
+  crash hook of one. That hook was cut short.
+- Commands suggested by `hew check`, `hew test` and `hew add` quote arguments
+  that contain spaces or shell punctuation. Debugger source mappings printed
+  by `hew build -g` also preserve spaces.
+- Renaming a type, field, method, trait, constant, actor handler or parameter
+  in the editor changes every file of the project that uses it. Such a rename
+  was refused as soon as another file used the name. A trait's method is
+  renamed together with the methods that implement it.
+- A rename can start from any use, from a name in an import, or from an
+  argument label, and it reaches the test file beside a module. An error
+  elsewhere in a file no longer blocks a rename whose uses are all known.
+- In a file of a directory module, find references, rename, highlights and
+  inlay hints recognize the declarations of that file.
+- Renaming a method in the editor is faster when many files import its type
+  and a trait declares a method with the old or new name.
+- Renaming a method in the editor is faster in directory modules when a
+  trait declares a method with the old or new name.
+- Editor completion no longer offers `simple_one_for_one`, and the browser
+  compiler's `get_keywords` no longer lists it or `race`. Hew has retired both.
+- A `scope` block or its `handle` block can have a local of the enclosing code
+  as its value while later code still uses that local. Before, `let r = scope {
+work() } handle failure { fallback };` followed by a use of `fallback` stopped
+  the compiler with an internal error, and `scope { kept }` was refused as a
+  use after a move.
+- A node no longer keeps a record of released handles for every node that left
+  the cluster while it held handles from it.
+- A program that keeps publishing or withdrawing names no longer queues without
+  limit for a peer that reads slowly. Such a peer loses its connection at 64 MiB
+  unread, as it does for other notices, and gets the current names when it
+  reconnects.
+- A call of a function declared `-> Never` ends its path, as `panic` does, so it
+  needs no unreachable value after it.
+- A repeated or unknown field in a `mailbox` block, and a field number or
+  `optional` on a type that is not `#[wire]`, give one error that says so
+  instead of a string of syntax errors.
+- The error for `is` on something other than an actor reference no longer calls
+  an `Rc` or a resource a value type.
+- A program whose only remaining work is a forked task that waits for something
+  that cannot arrive, such as room in a pipe nobody reads, now reports "program
+  cannot finish" and exits 1. It hung before, except under `--deterministic`.
+- A task inside a generator that an actor keeps now counts as that actor's work
+  after the handler that started it returned: the stall and shutdown reports
+  name the actor, and a shutdown deadline or a second signal ends it. The
+  program ignored both before. In a program with a `#[background]` actor, the
+  program now waits for such a task instead of ending without it.
+- A type that cannot be a `HashMap` key or `HashSet` element is reported once,
+  where it is first written, instead of at every use.
+- A generator can use a trait that a blanket impl gives every iterator when one
+  of the trait's methods returns `Self` inside another type.
+- A closure or function that must not wait can call a static trait method
+  through a bound, such as `T.make()`, when the type it is used with has a
+  method that doesn't wait.
+- A dynamic child that `terminate` itself refused could also start its stop
+  hook; it no longer does.
+- A panic in the `init` or `#[on(start)]` of a restarted child is reported, and
+  counts for the exit status, when a stop had overtaken the restart. It used to
+  be lost.
+- Stopping thousands of dynamic children that had crashed, while a slow `init`
+  held up their restarts, took time that grew with the square of their number.
+- A crash counts as recovered only once its child is back. When restarts of a
+  group overlapped and a child that waited out its `backoff` was asked to end,
+  a crash could count although no replacement had started, and the program could
+  exit 0 instead of 1.
+- When a program ends while a supervisor is being rebuilt, a child of the new
+  supervisor that crashes is not restarted any more, and calls to it answer
+  `Dead`. Nothing waited for that supervisor, which ended right after. If its
+  hook answers `Escalate` and the child is `temporary`, the crash is accepted in
+  every order of events; it could fail the run.
+- A child that fails while a stop waits reads as returning if a supervisor
+  beside it has been asked to stop too and its end will bring the group back. It
+  read as gone until that stop was carried out.
+- A child that fails below a supervisor that is ending reads as gone at once,
+  also while a stop further up waits. It could read as returning if a sibling of
+  that supervisor's child had crashed too, though nothing would restart it.
+- The `spawn` event of a supervisor in a trace names its type.
+- A `permanent` child that is asked to end while its supervisor has no restart
+  left stays gone when it crashes before its end is over. If a stop of the
+  supervisor was waiting for the crash of a sibling, the role could read as
+  returning again.
+- `terminate` ends a handler that spends its time in closes, such as a loop
+  that takes ready items from a stream and releases a resource for each. The
+  handler could go on for seconds, or for good when it never waited.
+- `terminate` is no longer lost when a generator that the handler read earlier
+  had given way to other work in a `close`. The handler slept or waited on as
+  if nothing had been asked.
+- A generator can be read again after a deadline ended a read while the
+  generator was in a `close`. The program could end without a message (abort).
+- A long loop in a resource's `close` no longer ends the handler it cleans up
+  for. After `terminate`, a handler whose result was ready answered `Dead`
+  instead of replying if such a `close` ran on its way out. The handler's own
+  waits and loops still observe the termination.
+- `terminate` ends an actor whose turn computes in a generator behind a
+  stream's `try_recv`. It couldn't before.
+- `terminate` now ends a stop hook that goes on to wait after the request. The
+  hook waited to its end before.
+- A trait method for `string` with the name of one of the type's own methods,
+  such as `iter` or `first`, crashed the compiler when a program called the
+  type's own method.
+- A method that is private to another module no longer hides a trait method of
+  the same name, and is no longer suggested for a misspelled name.
+- A default that uses `==` is refused at the call that needs `Eq`, not at the
+  impl that inherits it.
+- A type whose only copy is its own `Clone`, such as one that holds a closure,
+  can be cloned through `T: Clone`.
+- A closure held in a generic record no longer crashes the compiler.
+- Checking a deep chain of generic calls no longer takes cubic time.
+- `vec.min` and `vec.max` run an authored `Clone` once for the item returned,
+  not once for each comparison.
+- A name from a refused import is no longer also reported as undefined.
+- A `try_recv` on a generator that was still computing could find no item when
+  other work was waiting. It now lets that work run and returns the item. It
+  still finds none when the generator waits for something.
+- Reading a generator that computed for a long time could keep a worker until
+  the generator produced an item: when an ordinary function read it with `recv`,
+  or when it computed in a function it called. With every worker taken, no other
+  actor ran, and terminating the reader had no effect. The read now lets other
+  work run while the generator computes.
+- A `select` could miss its `after` while one arm read a generator that was
+  computing, if nothing else in the program could run.
+- `hew check` reports `E_LIMIT_CLASS_RECURSION` for a generic type that grows
+  without end through an associated type. It ran for half a minute and then
+  crashed, or never finished.
+- An impl's associated type can name a type whose bound needs that same impl,
+  such as `type Next = Wrap<P>;` in `impl Step for P`.
+- `f"{value:?}"` renders a field whose type is an associated type of a generic
+  impl.
+- An enum case without a value accepts written type arguments, as in
+  `Option<string>.None`. It ended in an internal compiler error, and the
+  arguments on your own enums weren't checked.
+- After `import "shapes.hew";`, enum cases with values and associated functions
+  can be reached through the file's module name, as in `shapes.Shape.Full(3)`.
+  The compiler said that the module had no such value.
+- `span[0]` on a type with unnamed fields or on a tuple offers `span.0` as its
+  fix, and `span[i]` says that the position must be known when the program
+  compiles.
+- `location!()` in a file that isn't saved yet works in the editor on Windows.
+  It reported that the file could not be found.
+- On Windows, `hew doctor` and `hew test` print paths as people write them,
+  without the `\\?\` prefix. The summary of `hew test` names a file that does
+  not compile by its path below the current directory, as it names tests.
+  The language server names tests in the same way.
+- `hew fmt` keeps a `wired_to` key written alone, as in `wired_to: { store }`.
+  It used to refuse the whole file.
+
+### Security
+
+- `std.crypto.jwt` rejects a token whose `crit` header names an extension it
+  does not support, as RFC 7515 requires. Before, it ignored the header and
+  accepted the token.
+- A node's own TLS certificate uses ML-DSA-65 instead of ECDSA P-256. Nodes still
+  connect to Hew 0.15 nodes.
+- `hew pkg` refuses a package archive whose long names, extended headers or
+  directory paths would use up memory. An archive of a few hundred bytes could
+  take gigabytes, because the 64 MB limit only counted file contents.
+- On Windows, the commands that `hew` prints for you to run quote file names with
+  quotes, trailing backslashes, `%`, `$`, backticks and line breaks.
+
+### Documentation
+
+- The language guide now describes the index returned by `string.find` in
+  Unicode scalars.
+- `std.crypto.sign` says when NIST stops allowing new signatures with Ed25519
+  alone: after 2027.
 
 ## [0.15.0] - 2027-01-01
 

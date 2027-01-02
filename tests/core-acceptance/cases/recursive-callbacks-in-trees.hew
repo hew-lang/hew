@@ -1,0 +1,60 @@
+//! A recursive function hands itself parts of a tree that holds closures, from
+//! a list, from a map and from a tuple. Each way multiplies the paths on which a
+//! closure can arrive at the call that runs it.
+
+type Label {
+    text: string;
+}
+
+indirect enum Work {
+    Step(Work, fn[clone]() -> i64);
+    Named(Label, Work);
+    Many(Vec<Work>, HashMap<i64, (Label, Option<Work>)>);
+    Done;
+}
+
+indirect enum Plan {
+    Next(Work, Plan, string);
+    End;
+}
+
+fn total(work: Work) -> i64 {
+    match work {
+        .Step(rest, amount) => total(rest) + amount(),
+        .Named(label, rest) => label.text.len() + total(rest),
+        .Many(list, table) => {
+            var sum = 0;
+            for item in list {
+                sum += total(item);
+            }
+            for (_, (label, rest)) in table {
+                sum += label.text.len();
+                sum += match rest {
+                    .Some(item) => total(item),
+                    .None => 0,
+                };
+            }
+            sum
+        }
+        .Done => 0,
+    }
+}
+
+fn cost(plan: Plan) -> i64 {
+    match plan {
+        .Next(work, rest, note) => total(work) + cost(rest) + note.len(),
+        .End => 0,
+    }
+}
+
+fn main() {
+    let three = 3;
+    let step = Work.Step(.Named(Label { text: "abc" }, .Done), || three);
+    let copy = step.clone();
+    println(total(step) + total(copy));
+    var table: HashMap<i64, (Label, Option<Work>)> = HashMap.new();
+    table.insert(1, (Label { text: "zz" }, .Some(copy)));
+    let many = Work.Many([step, copy, step], table);
+    println(total(many));
+    println(cost(.Next(many, .Next(many, .End, "q"), "r")));
+}

@@ -760,6 +760,23 @@ pub unsafe extern "C" fn hew_async_tcp_write(
     }
 }
 
+/// Complete a TCP write with an OS error already observed by a direct probe.
+pub(crate) unsafe fn start_failed_tcp_write(
+    connection: i32,
+    error: &io::Error,
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    crate::transport::record_tcp_error_kind(error.kind());
+    let op = crate::reactor::lookup(connection).map_or_else(
+        || "write TCP connection".to_string(),
+        |slot| format!("write {}", slot.describe()),
+    );
+    // SAFETY: caller borrows a live waker descriptor through construction.
+    let operation = unsafe { HewAsyncIo::new(waker) };
+    operation.complete(Err(IoFailure::from_io(&op, error)));
+    Arc::into_raw(operation)
+}
+
 /// Submit an owned stream envelope through the same TCP readiness authority.
 ///
 /// # Safety

@@ -987,7 +987,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             ));
         }
         let pointer = self.ctx.ptr_type(AddressSpace::default());
-        if let Some(frame) = &self.frame {
+        if *park {
             let probe = self
                 .ctx
                 .append_basic_block(self.value, "stream.send.ready.probe");
@@ -1006,6 +1006,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .build_conditional_branch(cancelled, start, probe)
                 .llvm_ctx("preserve cancellation before send")?;
             self.builder.position_at_end(probe);
+            let parent = self
+                .frame
+                .as_ref()
+                .map_or_else(|| pointer.const_null(), |frame| frame.state);
             let write_ready = get_or_declare_external(
                 self.llvm,
                 "hew_stream_write_ready_native",
@@ -1018,7 +1022,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     handle.into(),
                     self.slots[value.0 as usize].into(),
                     witness.into(),
-                    frame.state.into(),
+                    parent.into(),
                 ],
                 "stream.send.ready.status",
             )?
@@ -1042,7 +1046,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .build_conditional_branch(cancelled_after, stopping, done)
                 .llvm_ctx("admit ready send after cancellation check")?;
             self.builder.position_at_end(stopping);
+            // An ordinary function classifies the cancellation with a wait state
+            // made only on this cold path.
+            let classify = self.begin_wait()?;
             self.initialize_cancellation_fault()?;
+            classify.end(self)?;
+            self.stack_wait.set(None);
             self.emit_edge(cancel)?;
             self.builder.position_at_end(done);
             self.emit_edge(normal)?;

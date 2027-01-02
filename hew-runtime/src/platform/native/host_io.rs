@@ -707,11 +707,11 @@ impl StreamAsyncIo {
     /// # Safety
     /// Caller owns a live exclusive write operation whose last poll reported timeout.
     #[inline]
-    pub(crate) unsafe fn timed_out_committed(&self, write_prefix: usize) -> i64 {
+    pub(crate) unsafe fn timed_out_committed(&self, committed_offset: isize) -> i64 {
         // SAFETY: forwarded from caller contract.
         match unsafe { crate::async_io::write_failure(self.0) } {
             crate::async_io::WriteFailure::TimedOut(committed) => committed
-                .saturating_sub(i64::try_from(write_prefix).unwrap_or(i64::MAX))
+                .saturating_add(i64::try_from(committed_offset).unwrap_or(0))
                 .max(0),
             _ => 0,
         }
@@ -910,12 +910,92 @@ pub(crate) unsafe fn try_nonblocking_stream_write(
     ))
 }
 
+const DIRECT_WRITE_LIMIT: usize = 64 * 1024;
+
+pub(crate) unsafe fn try_direct_tcp_write(
+    sink: *mut crate::stream::HewSink,
+    data: *mut c_void,
+    layout: HewValueLayout,
+    parent: *const crate::coro_state::HewCoroState,
+) -> bool {
+    // SAFETY: caller exclusively borrows `sink`; clears any prior probe state first.
+    let Some(connection) = (unsafe { (*sink).begin_direct_tcp_write() }) else {
+        return false;
+    };
+    if layout.ownership_kind != HewTypeOwnershipKind::Bytes {
+        return false;
+    }
+    // SAFETY: optional `parent` stays live; heap-limited actors always take the ordinary path.
+    if unsafe { crate::owned_value_budget::materialize::invocation_owner(parent) }.is_some() {
+        return false;
+    }
+    content_layout(&layout);
+    // SAFETY: `data` is an initialized `BytesTriple` slot matching `layout`.
+    let triple = unsafe { &mut *data.cast::<crate::bytes::BytesTriple>() };
+    let len = triple.len as usize;
+    if len > DIRECT_WRITE_LIMIT || (len > 0 && triple.ptr.is_null()) {
+        return false;
+    }
+    let cap = crate::request_deadline::RequestDeadline::io_cap();
+    // SAFETY: optional `parent` stays live across this call.
+    let cap =
+        unsafe { parent.as_ref() }.map_or(cap, |s| cap.earlier(s.execution().io_deadline.get()));
+    if cap.expired() || crate::turn_poll::cancellation_is_pending() {
+        return false;
+    }
+    let Some(slot) = crate::reactor::lookup(connection).filter(|s| {
+        !s.is_closed()
+            && !s.has_waiter(crate::reactor::Direction::Write)
+            && s.ensure_nonblocking().is_ok()
+    }) else {
+        return false;
+    };
+    let Some(channel) = slot.bytes().filter(|ch| ch.is_tcp()) else {
+        return false;
+    };
+    if len > 0 {
+        // SAFETY: valid `BytesTriple` active slice `[offset, offset + len)`.
+        let slice =
+            unsafe { std::slice::from_raw_parts(triple.ptr.add(triple.offset as usize), len) };
+        let written = loop {
+            let err = match channel.write(slice) {
+                Ok(0) => {
+                    std::io::Error::new(std::io::ErrorKind::WriteZero, "socket accepted no bytes")
+                }
+                Ok(count) => {
+                    crate::transport::count_written(count);
+                    break count;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return false,
+                Err(e) => e,
+            };
+            // SAFETY: caller exclusively borrows `sink`.
+            unsafe { (*sink).record_direct_write(0, Some(err)) };
+            return false;
+        };
+        if written < len {
+            #[expect(clippy::cast_possible_truncation, reason = "written < len <= 64 KiB")]
+            let adv = written as u32;
+            triple.offset += adv;
+            triple.len -= adv;
+            // SAFETY: caller exclusively borrows `sink`.
+            unsafe { (*sink).record_direct_write(written, None) };
+            return false;
+        }
+    }
+    // SAFETY: unbounded caller (`invocation_owner` is `None`); drop owned value once.
+    unsafe { layout.drop_fn.expect("validated content destructor")(data) };
+    true
+}
+
 pub(crate) unsafe fn try_start_sink_reactor_write(
     sink: *mut crate::stream::HewSink,
     waker: *const HewWaker,
     data: *mut c_void,
     layout: HewValueLayout,
     parent: *const crate::coro_state::HewCoroState,
+    direct: hew_cabi::sink::DirectWriteAttempt,
 ) -> Option<Result<(StreamAsyncIo, StreamIoFields), i32>> {
     // SAFETY: the sender gate retains the exclusive endpoint loan.
     if unsafe { (*sink).is_closed() || !(*sink).channel_core_ptr().is_null() } {
@@ -923,10 +1003,24 @@ pub(crate) unsafe fn try_start_sink_reactor_write(
     }
     Some((|| {
         content_layout(&layout);
+        if let Some(error) = direct.error {
+            // SAFETY: direct probe ran only for unbounded callers; consume `data` once.
+            unsafe { layout.drop_fn.expect("validated content destructor")(data) };
+            // SAFETY: caller retains `sink` and lends a live `waker` descriptor.
+            let io = unsafe {
+                let conn = (*sink).native_connection().unwrap_or(-1);
+                crate::async_io::start_failed_tcp_write(conn, &error, waker)
+            };
+            return Ok((StreamAsyncIo(io), StreamIoFields::EMPTY));
+        }
         // Inspect both sources before changing either; quota refusal preserves them.
         // SAFETY: the sender gate retains the live sink and serializes pending-content access.
         let mut bytes = unsafe { (*sink).pending_content() };
-        let write_prefix = bytes.len();
+        let committed_offset = if direct.prefix > 0 {
+            isize::try_from(direct.prefix).unwrap_or(isize::MAX)
+        } else {
+            -isize::try_from(bytes.len()).unwrap_or(isize::MAX)
+        };
         // SAFETY: data still holds an initialized value matching the checked content descriptor.
         let envelope = unsafe {
             crate::channel_common::encode_elem_envelope(data, &layout, "native content write")
@@ -958,7 +1052,7 @@ pub(crate) unsafe fn try_start_sink_reactor_write(
         Ok((
             StreamAsyncIo(io),
             StreamIoFields {
-                write_prefix,
+                committed_offset,
                 content: Some(content_view),
                 ..StreamIoFields::EMPTY
             },

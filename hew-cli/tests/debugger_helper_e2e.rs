@@ -312,6 +312,28 @@ mod gdb {
     }
 
     #[test]
+    fn next_passes_over_a_function_that_sleeps() {
+        let program = "\
+fn nap(n: i64) -> i64 {
+    sleep(20ms);
+    n + 1
+}
+
+fn main() {
+    let rested = nap(1);
+    println(rested);
+}
+";
+        let call = line_in(program, "nap(1)");
+        let stop = format!("break values.hew:{call}");
+        let transcript = transcript(program, Debugger::Gdb, &[&stop, "run", "next"]);
+        assert!(
+            transcript.contains(&format!("\n{}\t", call + 1)),
+            "{transcript}"
+        );
+    }
+
+    #[test]
     fn a_waiting_actor_shows_its_wait_and_its_stack() {
         // The program ticks until both turns are parked.
         let until_parked = "python \

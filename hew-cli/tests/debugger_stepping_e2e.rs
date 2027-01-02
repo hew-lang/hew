@@ -119,6 +119,10 @@ fn session_with(flags: &[&str], stop: &str, commands: &[&str]) -> String {
     };
     run(stop);
     run("run");
+    // gdb on FreeBSD can lose a step when a thread starts during it.
+    if cfg!(target_os = "freebsd") {
+        run("set scheduler-locking step");
+    }
     for command in commands {
         run(match (*command, gdb) {
             ("WHERE", true) => "frame",

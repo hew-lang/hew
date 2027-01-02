@@ -11,6 +11,7 @@ Or automatically via `hew debug <file.hew>`.
 
 import json
 import re
+import sys
 
 import gdb  # type: ignore[import-untyped]
 import gdb.FrameDecorator  # type: ignore[import-untyped]
@@ -558,6 +559,7 @@ class HewSteps:
         self.lines = {}
         self.thread = None
         self.stop = None
+        self.passing_over = False
         for command in ("step", "next", "finish"):
             gdb.execute(
                 f"define hook-{command}\npython hew_steps.start()\nend\n"
@@ -566,17 +568,25 @@ class HewSteps:
 
     def start(self):
         """A step begins. Let it stop in an adapter, which has no lines."""
+        if self.passing_over:
+            return
         self.thread = None
         if gdb.selected_thread() and is_hew_frame(gdb.newest_frame()):
             self.thread = gdb.selected_thread()
             gdb.execute("set step-mode on")
+            if STEPS_CAN_BE_LOST:
+                hold_other_threads(True)
 
     def finish(self):
         """A step has ended. Go on to a Hew line if it left Hew code."""
+        if self.passing_over:
+            return
         started, self.thread = self.thread, None
         if started is None:
             return
         gdb.execute("set step-mode off")
+        if STEPS_CAN_BE_LOST:
+            hold_other_threads(False)
         if (
             isinstance(self.stop, (gdb.BreakpointEvent, gdb.SignalEvent))
             or not started.is_valid()
@@ -600,6 +610,47 @@ class HewSteps:
             stop in lines for stop in self.stop.breakpoints
         ):
             gdb.execute("frame")
+
+    def next(self):
+        """Step to the next line. Whether it got there undisturbed."""
+        if not gdb.selected_thread():
+            raise gdb.GdbError("The program is not being run.")
+        frame = gdb.newest_frame()
+        self.passing_over = True
+        try:
+            while self.quietly("with step-mode on -- step", hold=True):
+                while called_from(frame):
+                    if not self.quietly("finish", hold=False):
+                        break
+                    if gdb.newest_frame() == frame:
+                        break
+                else:
+                    gdb.execute("frame")
+                    return True
+                if not self.arrived():
+                    break
+        finally:
+            self.passing_over = False
+            hold_other_threads(False)
+        if gdb.selected_thread():
+            if isinstance(self.stop, gdb.BreakpointEvent):
+                numbers = ", ".join(str(b.number) for b in self.stop.breakpoints)
+                gdb.write(f"Breakpoint {numbers}\n")
+            elif isinstance(self.stop, gdb.SignalEvent):
+                gdb.write(f"Program received signal {self.stop.stop_signal}\n")
+            gdb.execute("frame")
+        return False
+
+    def quietly(self, command, hold):
+        """Run a stepping command. Whether it got where it was going."""
+        hold_other_threads(hold)
+        gdb.execute(f"with suppress-cli-notifications on -- {command}", to_string=True)
+        return self.arrived()
+
+    def arrived(self):
+        return gdb.selected_thread() is not None and not isinstance(
+            self.stop, (gdb.BreakpointEvent, gdb.SignalEvent)
+        )
 
     def stopped(self, event):
         self.stop = event
@@ -642,11 +693,49 @@ def hew_lines():
     return sorted(place for place in lines - entered if place[1])
 
 
+def called_from(frame):
+    """Whether the newest frame is of a function that `frame` has called."""
+    caller = gdb.newest_frame().older() if frame.is_valid() else None
+    while caller and caller != frame:
+        caller = caller.older()
+    return caller is not None
+
+
 def breakpoint_on(file, line):
     place = gdb.Breakpoint(source=file, line=line, internal=True)
     place.silent = True
     place.enabled = False
     return place
+
+
+# gdb on FreeBSD, 17.2 included, forgets that it is stepping when a thread starts
+# during the step, and the program runs on. A step that holds the other threads
+# back can't lose its way, but must not run a function that waits for them.
+STEPS_CAN_BE_LOST = sys.platform.startswith("freebsd")
+
+
+def hold_other_threads(hold):
+    """Keep the other threads still during a step, unless the user already does."""
+    if gdb.selected_thread() and gdb.parameter("scheduler-locking") != "on":
+        gdb.execute(f"set scheduler-locking {'step' if hold else 'replay'}")
+
+
+class HewNextCommand(gdb.Command):
+    """Step the program to the next line, passing over the functions it calls.
+
+    Usage: next [N]
+
+    It steps with the other threads held back, and lets them run only while a
+    called function does.
+    """
+
+    def __init__(self):
+        super().__init__("next", gdb.COMMAND_RUNNING)
+
+    def invoke(self, arg, from_tty):
+        for _ in range(int(gdb.parse_and_eval(arg)) if arg else 1):
+            if not hew_steps.next():
+                return
 
 
 # A program built with `-g` names this file, so gdb may load it twice.
@@ -661,4 +750,6 @@ if "hew" not in gdb.frame_filters:
     HewBreakCommand()
     HewBreakReceiveCommand()
     HewBacktraceCommand()
+    if STEPS_CAN_BE_LOST:
+        HewNextCommand()
     print("Hew: hew-actors, hew-actor, hew-break, hew-break-receive, hew-bt")

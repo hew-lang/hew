@@ -3317,6 +3317,20 @@ fn print_cached_package_json(package: &str, installed: &[&registry::InstalledPac
     hew_compile::outln!("{document}");
 }
 
+/// The newest version that this compiler can use and that is not yanked.
+fn newest_supported(entries: &[index::IndexEntry]) -> Option<&index::IndexEntry> {
+    entries
+        .iter()
+        .filter(|entry| entry.yanked == index::YankStatus::Bool(false))
+        .filter(|entry| {
+            entry
+                .hew
+                .as_deref()
+                .is_none_or(|range| hew_compile::compiler_supports(range).unwrap_or(false))
+        })
+        .max_by_key(|entry| semver::Version::parse(&entry.vers).ok())
+}
+
 fn print_remote_package_info(
     package: &str,
     entries: Vec<index::IndexEntry>,
@@ -3328,6 +3342,7 @@ fn print_remote_package_info(
         .map(|entry| (semver::Version::parse(&entry.vers).ok(), entry.vers.clone()))
         .collect();
     versions.sort();
+    let supported = newest_supported(&entries).map(|entry| entry.vers.clone());
     let Some(latest) = entries.into_iter().max_by(|left, right| {
         let left_version =
             semver::Version::parse(&left.vers).unwrap_or_else(|_| semver::Version::new(0, 0, 0));
@@ -3353,6 +3368,8 @@ fn print_remote_package_info(
             "source": "registry",
             "registry": registry_name,
             "checksum": latest.cksum,
+            "hew": latest.hew,
+            "newest_supported": supported,
             "dependencies": dependencies,
             "versions": versions.iter().map(|(_, version)| version).collect::<Vec<_>>(),
         });
@@ -3365,6 +3382,18 @@ fn print_remote_package_info(
         None => hew_compile::outln!("  source: default registry"),
     }
     hew_compile::outln!("  checksum: {}", latest.cksum);
+    if let Some(range) = &latest.hew {
+        hew_compile::outln!("  hew: {range}");
+        if supported.as_ref() != Some(&latest.vers) {
+            let this = hew_compile::COMPILER_VERSION;
+            match &supported {
+                Some(version) => hew_compile::outln!(
+                    "  note: this is Hew {this}; the newest version for it is {version}"
+                ),
+                None => hew_compile::outln!("  note: this is Hew {this}; no version supports it"),
+            }
+        }
+    }
     if !latest.deps.is_empty() {
         hew_compile::outln!("  dependencies:");
         for dep in latest.deps {

@@ -272,7 +272,7 @@ fn append_test_items(
         .first()
         .and_then(|root| path.strip_prefix(root).ok())
         .unwrap_or(path);
-    let file = relative.to_string_lossy().replace('\\', "/");
+    let file = display_path(relative).replace('\\', "/");
     for test in discover_tests(program) {
         let span = authored_test_span(program, &test, path);
         inventory.push(serde_json::json!({

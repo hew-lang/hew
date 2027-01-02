@@ -338,6 +338,15 @@ let _ = chars.next();
 println(chars.next_back() ?? ' ');
 ```
 
+**`request.respond_stream()` sends text or `bytes`.** It returned
+`Sink<string>`, and now returns a sink of what the program sends. A program
+that gives the sink no item and no type must name one:
+
+```hew,ignore
+let body: Sink<string> = request.respond_stream(204)?;
+body.finish();
+```
+
 #### Traits and generics
 
 **A type declares each trait it meets.** Before, a type with every method of a
@@ -623,6 +632,24 @@ value, where `read_f32_le` refused it with `NonFinite`; that error is gone. An
 `f64` that is too large for `as f32` becomes infinite. Check `is_finite()` on the
 value as an `f64` where the format forbids these.
 
+**An HTTP request returns at the headers.** `client.get`, `client.post` and
+`client.request` waited for the whole response. They now return once the status
+and headers arrive, and `body()` and `body_bytes()` wait for the rest. Two things
+move with it:
+
+- `TimedOut`, `BodyTooLarge` and a `Protocol` error for a body that breaks off
+  come from the read, so handle them there. A status is there to read even when
+  the body is not.
+- `timeout:` on the request covers the headers only. Give the read its own:
+
+```hew,ignore
+let response = client.get(url, timeout: 2s)?;
+let text = response.body(timeout: 2s)?;
+```
+
+Read or close a response you keep. Its server may wait to send the rest of the
+body until you do.
+
 #### Hosting compiled programs in a browser
 
 If you copy host files individually, add `stack.js` to the files served
@@ -826,6 +853,21 @@ too, with no effect on the exit status.
 To let a child recover first, wait for it with `restarted(app.second)` before
 the `stop`.
 
+- A panic in a `defer` or a `close` that runs because a `terminate` or a shutdown
+  cancels an actor's `init` or `#[on(start)]` hook now counts when a supervisor
+  was starting the actor. The program reports it and exits 1, where it could
+  exit 0 without a word. If the supervisor of a `children` set ends meanwhile,
+  `spawn sup.set { … }` answers `Faulted` with the panic instead of `Stopping`.
+  Without such a panic it still answers `Stopping`. A program that wants to
+  ignore a failed cleanup handles it there, before it panics.
+- After `main` has returned, a program that only the shutdown can still move
+  announces it and ends. It used to wait for a request from outside, such as
+  Ctrl-C, if what remained was a call to an actor in `os.wait_for_shutdown()`
+  or the requested stop of a supervisor with a child there. The caller gets its
+  answer and the stop finishes. A server in `accept()`, a timer or a signal
+  subscription still keeps the program running. To keep one running with none
+  of these, wait at the end of `main` with `os.wait_for_shutdown();`.
+
 #### Compiler inspection tools
 
 Library paths reserve module and file numbers before program files.
@@ -992,6 +1034,16 @@ post-quantum key exchange.
   `release_flags: 0` (the safe default) or `HewValueLayout::DIRECT_DROP`.
   Rebuild every native library against this version: one built against an
   older `hew_cabi` leaves the byte unset, and the runtime would read it.
+- `hew_http_respond_stream` returns a `HewStreamPair` that holds only the sink,
+  instead of the sink itself. Rebuild objects that an older compiler made.
+- `hew_http_response_body` and `hew_http_response_body_bytes` are no longer
+  exported: reading a body is a wait, started by `hew_async_http_response_body`.
+  `HewHttpResponse` no longer has `body`, `body_len` or
+  `body_allocation_failed`. Rebuild objects that an older compiler made.
+- The `hew_net` messages of a fetch change. The host answers with a `response`
+  that has no body, then with one `chunk`, or `end`, for each `read` the program
+  sends; a `cancel` may also name a body that is still arriving. Update
+  `@hew-lang/wasm-host` with the runtime.
 
 ## Hew 0.15.0
 

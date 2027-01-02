@@ -59,6 +59,9 @@
   `stop` on one takes effect at once. Both waited for the hook. A `stop` of a
   permanent sibling needs a restart too, so the supervisor then gives up without
   waiting for the hook.
+- Releasing two copies of a `Sink` at the same moment on two threads now always
+  frees what they share. Sometimes neither did, which leaked the sink and, for a
+  sink made with an encoder, the values the encoder holds.
 
 ## [0.16.0-rc1] - 2027-01-02
 

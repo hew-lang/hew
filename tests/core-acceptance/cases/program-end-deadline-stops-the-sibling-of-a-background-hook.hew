@@ -1,0 +1,60 @@
+// `main` returns while the stop of its supervisor waits for the stop hook of a
+// `#[background]` child. A shutdown deadline ends that hook without a report.
+// The next child is idle, so it stops gracefully (HEW-SPEC-2026 §5.9.3).
+actor Gate {
+    var open: bool = false;
+
+    receive fn enter() {
+        open = true;
+    }
+
+    receive fn entered() -> bool {
+        open
+    }
+}
+
+actor Worker {
+    #[on(stop)]
+    fn closing() {
+        println("the worker stops");
+    }
+}
+
+#[background]
+actor Slow {
+    let gate: Gate;
+
+    init(shared: Gate) {
+        gate = shared;
+    }
+
+    #[on(stop)]
+    fn closing() {
+        println("the hook runs");
+        gate.enter().expect("the gate answers");
+        sleep(1h);
+        println("never");
+    }
+}
+
+supervisor App(gate: Gate) {
+    child worker: Worker;
+    child slow: Slow { shared: gate };
+}
+
+actor Ender {
+    receive fn end(gate: Gate) {
+        while !gate.entered().expect("the gate answers") {
+            sleep(1ms);
+        }
+        shutdown(within: 0s);
+    }
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let ender = spawn Ender;
+    let _ = mailbox(ender).end(gate);
+    stop(app);
+}

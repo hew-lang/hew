@@ -1,0 +1,53 @@
+// A supervisor stop that `main` requested waits for the stop hook of a
+// `#[background]` child, which takes an hour. A shutdown deadline ends the hook
+// with the rest of the work (HEW-SPEC-2026 §5.9.3).
+actor Gate {
+    var open: bool = false;
+
+    receive fn enter() {
+        open = true;
+    }
+
+    receive fn entered() -> bool {
+        open
+    }
+}
+
+#[background]
+actor Slow {
+    let gate: Gate;
+
+    init(shared: Gate) {
+        gate = shared;
+    }
+
+    #[on(stop)]
+    fn closing() {
+        println("the hook runs");
+        gate.enter().expect("the gate answers");
+        sleep(1h);
+        println("never");
+    }
+}
+
+supervisor App(gate: Gate) {
+    child slow: Slow { shared: gate };
+}
+
+actor Ender {
+    receive fn end(gate: Gate) {
+        while !gate.entered().expect("the gate answers") {
+            sleep(1ms);
+        }
+        shutdown(within: 0s);
+    }
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let ender = spawn Ender;
+    let _ = mailbox(ender).end(gate);
+    stop(app);
+    println(f"{stopped(app):?}");
+}

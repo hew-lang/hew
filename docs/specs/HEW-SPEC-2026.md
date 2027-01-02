@@ -8869,6 +8869,11 @@ returns. The deadline therefore ends a program whose `main` sleeps or waits, so
 a daemon that parks `main` on a wait does not outlive its operator's deadline.
 A deferred action is not cut: one that has started, in `main` or in a turn,
 runs to its end, and the program waits for it.
+A `#[background]` actor is no work, so the cut does not name it, but nothing
+waits for its stop or crash hook any more: one that is already ending, on its
+own or with its supervisor, is terminated at the deadline, and a later stop
+terminates it. If nothing else remains, nothing is reported and the exit status
+stays as it was.
 The runtime writes one report (§5.9.5) and the exit status becomes 1. A
 deadline with no work remaining changes nothing: `shutdown(within: 0s)` with
 every actor idle runs every hook and exits 0.

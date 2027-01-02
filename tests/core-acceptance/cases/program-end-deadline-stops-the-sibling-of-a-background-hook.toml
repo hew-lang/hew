@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-deadline-stops-the-sibling-of-a-background-hook"
+intent = "After main returned, a shutdown deadline ends the stop hook of a background child without a report, and its idle sibling still stops gracefully."
+source = "cases/program-end-deadline-stops-the-sibling-of-a-background-hook.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "the hook runs\nthe worker stops\n"
+exit = 0
+reports = ""

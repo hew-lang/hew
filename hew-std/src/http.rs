@@ -17,6 +17,7 @@ mod host_client;
 
 mod response_body;
 mod runtime;
+mod upload;
 
 // Producer-specific R1/R2/R3 ownership proofs for the seven HTTP string
 // accessors whose classification carries `result-retention = "transferred"`.

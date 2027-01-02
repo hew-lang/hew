@@ -144,6 +144,11 @@ non-declarable-stdlib = [
   "hew_async_http_take_response",
   "hew_async_http_take_response_bytes",
   "hew_async_http_take_response_text",
+  "hew_async_http_take_upload",
+  "hew_async_http_take_upload_send",
+  "hew_async_http_upload_finish",
+  "hew_async_http_upload_open",
+  "hew_async_http_upload_send",
   "hew_async_quic_accept",
   "hew_async_quic_accept_stream",
   "hew_async_quic_connect",
@@ -667,6 +672,8 @@ stable-stdlib = [
   "hew_http_server_port",
   "hew_http_server_set_request_timeout_ms",
   "hew_http_server_stop_accepting",
+  "hew_http_time_left",
+  "hew_http_upload_free",
   "hew_jwt_decode_hew",
   "hew_jwt_decode_insecure",
   "hew_jwt_decode_with_policy_hew",
@@ -4152,6 +4159,50 @@ symbol = "hew_http_response_status"
 result = "none"
 params = ["borrow"]
 resource-param-types = ["std.net.http.client.Response"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_http_time_left"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_http_upload_finish"
+result = "fresh"
+params = ["borrow"]
+resource-result-type = "std.net.http.client.Response"
+resource-param-types = ["std.net.http.client.Upload"]
+release-symbol = "hew_http_response_free"
+discharge-depth = "deep"
+result-retention = "resource-transfer"
+result-retention-basis = "build_response returns one Box::into_raw(HewHttpResponse), which hew_http_response_free reclaims"
+
+[[ownership.contracts]]
+symbol = "hew_http_upload_free"
+result = "none"
+params = ["consume"]
+resource-param-types = ["std.net.http.client.Upload"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_http_upload_open"
+result = "fresh"
+params = ["borrow", "borrow", "borrow", "borrow"]
+resource-result-type = "std.net.http.client.Upload"
+release-symbol = "hew_http_upload_free"
+discharge-depth = "deep"
+result-retention = "resource-transfer"
+result-retention-basis = "the take makes one Box::into_raw(HewHttpUpload); hew_http_upload_free reclaims it and gives up a request without an answer"
+
+[[ownership.contracts]]
+symbol = "hew_http_upload_send"
+result = "none"
+params = ["borrow", "borrow"]
+resource-param-types = ["std.net.http.client.Upload", ""]
 release-symbol = ""
 discharge-depth = "none"
 

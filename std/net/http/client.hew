@@ -72,6 +72,8 @@ pub enum HttpError {
     Cancelled;
     /// `body_stream()` has already taken the response body.
     BodyTaken;
+    /// The stream given as the request's body failed, so the request was given up.
+    BodyFailed(fs.IoError);
 }
 
 impl Error for HttpError {}
@@ -87,6 +89,7 @@ impl Display for HttpError {
             .InvalidUtf8(detail) => f"InvalidUtf8: {detail}",
             .Cancelled => "Cancelled: cancelled by a shutdown request",
             .BodyTaken => "BodyTaken: the response body was taken as a stream",
+            .BodyFailed(cause) => f"BodyFailed: {cause}",
         }
     }
 }
@@ -333,6 +336,112 @@ impl Response {
     }
 }
 
+// ── Request bodies ────────────────────────────────────────────────────
+/// What a request sends: a value it holds, or parts that arrive as it sends.
+pub enum Content {
+    Whole(bytes);
+    Arriving(Stream<Result<bytes, fs.IoError>>);
+}
+
+/// What can be a request's body: text, `bytes`, or a stream of `bytes`.
+pub trait Body {
+    /// Give up the value for what the request sends.
+    fn content(consume self) -> Content;
+}
+
+impl Body for string {
+    fn content(consume self) -> Content {
+        .Whole(self.to_bytes())
+    }
+}
+
+impl Body for bytes {
+    fn content(consume self) -> Content {
+        .Whole(self)
+    }
+}
+
+impl Body for Stream<Result<bytes, fs.IoError>> {
+    fn content(consume self) -> Content {
+        .Arriving(self)
+    }
+}
+
+impl Body for Stream<bytes> {
+    fn content(consume self) -> Content {
+        .Arriving(stream.from_generator(sound_parts(self)))
+    }
+}
+
+gen fn sound_parts(consume parts: Stream<bytes>) -> Result<bytes, fs.IoError> {
+    for part in parts {
+        yield .Ok(part);
+    }
+}
+
+/// A request that is still taking its body. Closing it gives the request up.
+#[resource]
+#[opaque]
+type Upload {
+}
+
+impl Upload {
+    fn close(consume self) {
+        unsafe {
+            hew_http_upload_free(self)
+        };
+    }
+}
+
+/// Send `parts` as the body until they end or the server answers without the
+/// rest.
+fn upload(method: string, url: string, consume parts: Stream<Result<bytes, fs.IoError>>, headers: Vec<(string, string)>, post_quantum: i32) -> Response fails HttpError {
+    let sending = unsafe {
+        hew_http_upload_open(method, url, headers, post_quantum)
+    };
+    if let .Some(failure) = last_failure() {
+        return error failure;
+    }
+    loop {
+        let left = unsafe {
+            hew_http_time_left()
+        };
+        let item = if left < 0 {
+            parts.recv()
+        } else {
+            select {
+                next from parts.recv() => next,
+                after duration.from_nanos(left) => return error HttpError.TimedOut("HTTP request body: the stream gave nothing in time"),
+            }
+        };
+        let .Some(arrived) = item else {
+            break;
+        };
+        let part = arrived handle cause {
+            return error HttpError.BodyFailed(cause);
+        };
+        if part.is_empty() {
+            continue;
+        }
+        let wanted = unsafe {
+            hew_http_upload_send(sending, part)
+        };
+        if let .Some(failure) = last_failure() {
+            return error failure;
+        }
+        if wanted == 0 {
+            break;
+        }
+    }
+    let response = unsafe {
+        hew_http_upload_finish(sending)
+    };
+    if let .Some(failure) = last_failure() {
+        return error failure;
+    }
+    response
+}
+
 // ── Module-level functions ────────────────────────────────────────────
 /// Perform an HTTP request and return its `Response` once the status and
 /// headers are here. A `timeout:` covers that wait; reading the body is a wait
@@ -345,7 +454,14 @@ impl Response {
 /// meet the same rule. A WebAssembly host makes its own connections, so there
 /// it is always `InvalidRequest`.
 ///
-/// The `body` is text or `bytes`; GET, HEAD and DELETE send none.
+/// The `body` is text, `bytes` or a stream of `bytes`; GET, HEAD and DELETE
+/// send none, and refuse a stream. A stream is sent as it is read, so it can be
+/// of any length: a file, a pipe, a generator or another response's body. It
+/// goes out in chunks unless `headers` gives its `Content-Length`. If it fails,
+/// the request is given up and returns `BodyFailed`. A server that answers with
+/// a status of 300 or more before it has the whole body isn't sent the rest. In
+/// a page, the browser holds the whole body before it sends it.
+///
 /// Each header entry is a `(name, value)` pair, e.g. `("Accept", "application/json")`.
 ///
 /// # Examples
@@ -359,13 +475,17 @@ impl Response {
 /// }
 /// ```
 #[io_timeout]
-pub fn request(method: string, url: string, body: dyn fs.Contents = "", headers: Vec<(string, string)> = [], key_exchange: tls.KeyExchange = .Any) -> Response fails HttpError {
+pub fn request(method: string, url: string, consume body: dyn Body = "", headers: Vec<(string, string)> = [], key_exchange: tls.KeyExchange = .Any) -> Response fails HttpError {
     let post_quantum: i32 = match key_exchange {
         .Any => 0,
         .PostQuantum => 1,
     };
+    let data = match body.content() {
+        .Whole(data) => data,
+        .Arriving(parts) => return upload(method, url, parts, headers, post_quantum)?,
+    };
     let response = unsafe {
-        hew_http_request_hew(method, url, body.contents(), headers, post_quantum)
+        hew_http_request_hew(method, url, data, headers, post_quantum)
     };
     if let .Some(failure) = last_failure() {
         return error failure;
@@ -391,8 +511,8 @@ pub fn get(url: string, key_exchange: tls.KeyExchange = .Any) -> Response fails 
     request("GET", url, key_exchange: key_exchange)?
 }
 
-/// Perform an HTTP POST request with a text or `bytes` body and return a
-/// `Response` handle.
+/// Perform an HTTP POST request and return a `Response` handle. The body is
+/// text, `bytes` or a stream of `bytes`, as for `request`.
 ///
 /// # Examples
 ///
@@ -404,14 +524,32 @@ pub fn get(url: string, key_exchange: tls.KeyExchange = .Any) -> Response fails 
 ///     resp.close();
 /// }
 /// ```
+///
+/// A file of any size:
+///
+/// ```hew,no_run
+/// import std.net.http.client;
+/// import std.stream;
+///
+/// fn main() fails dyn Error {
+///     let backup = stream.open("backup.zip")?;
+///     let resp = client.post("https://api.example.com/backups", backup, .Other("application/zip"))?;
+///     println(resp.status());
+/// }
+/// ```
 #[io_timeout]
-pub fn post(url: string, body: dyn fs.Contents, content_type: mime.ContentType, key_exchange: tls.KeyExchange = .Any) -> Response fails HttpError {
+pub fn post(url: string, consume body: dyn Body, content_type: mime.ContentType, key_exchange: tls.KeyExchange = .Any) -> Response fails HttpError {
     request("POST", url, body, [("Content-Type", f"{content_type}")], key_exchange)?
 }
 
 // ── FFI bindings (implementation detail) ──────────────────────────────
 extern "C" {
     fn hew_http_request_hew(method: string, url: string, body: bytes, headers: Vec<(string, string)>, key_exchange: i32) -> Response;
+    fn hew_http_upload_open(method: string, url: string, headers: Vec<(string, string)>, key_exchange: i32) -> Upload;
+    fn hew_http_upload_send(upload: Upload, part: bytes) -> i32;
+    fn hew_http_upload_finish(upload: Upload) -> Response;
+    fn hew_http_upload_free(consume upload: Upload);
+    fn hew_http_time_left() -> i64;
     fn hew_http_last_error() -> string;
     fn hew_http_last_error_kind() -> i32;
     fn hew_http_last_error_limit() -> i64;

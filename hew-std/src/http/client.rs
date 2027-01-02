@@ -149,7 +149,7 @@ impl HttpFailure {
         }
     }
 
-    fn connect(msg: impl Into<String>) -> Self {
+    pub fn connect(msg: impl Into<String>) -> Self {
         Self {
             kind: HTTP_ERR_CONNECT,
             limit: 0,
@@ -541,16 +541,28 @@ pub(super) struct Outbound {
     pub post_quantum: bool,
 }
 
+#[derive(Debug)]
 pub(super) struct Reply {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Body,
 }
 
-/// Send a request and wait for the head of its answer.
 #[cfg(not(target_family = "wasm"))]
 async fn execute_request(
+    mut outbound: Outbound,
+    max_body_bytes: usize,
+    timeout: Option<Duration>,
+) -> Result<Reply, HttpFailure> {
+    let body = outbound.body.take().map(reqwest::Body::from);
+    execute(outbound, body, max_body_bytes, timeout).await
+}
+
+/// Send a request and wait for the head of its answer.
+#[cfg(not(target_family = "wasm"))]
+pub(super) async fn execute(
     outbound: Outbound,
+    body: Option<reqwest::Body>,
     max_body_bytes: usize,
     timeout: Option<Duration>,
 ) -> Result<Reply, HttpFailure> {
@@ -576,7 +588,7 @@ async fn execute_request(
         request = request.header(name, value);
     }
     if matches!(method, Method::POST | Method::PUT | Method::PATCH) {
-        request = request.body(outbound.body.unwrap_or_default());
+        request = request.body(body.unwrap_or_default());
     }
     if let Some(timeout) = timeout {
         request = request.timeout(timeout);
@@ -2900,8 +2912,7 @@ mod tests {
                 16,
                 Some(Duration::from_secs(5)),
             ))
-            .err()
-            .expect("nobody answered");
+            .expect_err("nobody answered");
         assert_eq!(failure.kind, HTTP_ERR_PROTOCOL);
         let listener = server.join().unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -2995,8 +3006,7 @@ mod tests {
                 MAX_BODY_BYTES,
                 Some(Duration::from_secs(5)),
             ))
-            .err()
-            .expect("11th redirect must be rejected");
+            .expect_err("11th redirect must be rejected");
         assert_eq!(err.kind, HTTP_ERR_PROTOCOL);
         stop_hops.store(true, std::sync::atomic::Ordering::Release);
         let _ = std::net::TcpStream::connect(hops_addr);

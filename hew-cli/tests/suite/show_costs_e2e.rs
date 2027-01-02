@@ -1482,3 +1482,61 @@ fn missing_source_reports_a_json_error_with_and_without_costs() {
             .contains("cannot read"));
     }
 }
+
+/// Copying a tree retains its node, and a match that takes the fields out of a
+/// node may copy it. A match on a borrowed tree copies nothing.
+#[test]
+fn show_costs_reports_shared_tree_nodes() {
+    let source = "\
+indirect enum Tree {
+    Node(Tree, string, Tree);
+    Leaf;
+}
+
+fn eat(consume t: Tree) -> i64 {
+    match t {
+        .Node(a, s, b) => s.len() + eat(a) + eat(b),
+        .Leaf => 0,
+    }
+}
+
+fn read(t: Tree) -> i64 {
+    match t {
+        .Node(a, s, b) => s.len() + read(a) + read(b),
+        .Leaf => 0,
+    }
+}
+
+fn main() {
+    let t = Tree.Node(.Leaf, \"b\", .Leaf);
+    let copy = t;
+    println(eat(t) + read(copy));
+}
+";
+    let (_dir, path) = write_fixture("tree.hew", source);
+    let output = Command::new(hew_binary())
+        .args(["check", "--show-costs", "--format", "json"])
+        .arg(&path)
+        .output()
+        .expect("hew binary must run");
+    assert!(output.status.success(), "{}", describe_output(&output));
+    let report: Value = serde_json::from_slice(&output.stdout).expect("a JSON report");
+    let on_line = |text: &str, action: &str| {
+        let line = source.lines().position(|line| line.trim() == text).unwrap() + 1;
+        let events = report["events"].as_array().expect("events array");
+        events.iter().any(|event| {
+            event["action"] == action
+                && event["type"] == "Tree"
+                && event["span"]["start_line"].as_u64() == Some(line as u64)
+        })
+    };
+    assert!(on_line("let copy = t;", "retain"), "{report:#}");
+    let matches: Vec<_> = report["events"]
+        .as_array()
+        .expect("events array")
+        .iter()
+        .filter(|event| event["action"] == "conditional_detach")
+        .map(|event| event["callable"].as_str().expect("a function name"))
+        .collect();
+    assert_eq!(matches, ["eat"], "{report:#}");
+}

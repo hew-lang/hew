@@ -3258,3 +3258,33 @@ fn eval_wasm_inline_block_body_succeeds() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
 }
+
+/// A tree made before its element type gained an authored `clone` stays usable
+/// and is released by the code of later inputs.
+#[test]
+fn eval_keeps_a_tree_whose_element_gains_a_clone() {
+    require_codegen();
+    let input = "\
+type Item { name: string; }
+indirect enum L { Cons(Item, L); Nil; }
+var a: L = .Cons(Item { name: f\"one {1}\" }, .Cons(Item { name: f\"two {2}\" }, .Nil));
+var b = a;
+fn n(l: L) -> i64 { match l { .Cons(i, r) => i.name.len() + n(r), .Nil => 0 } }
+println(n(a) + n(b));
+impl Clone for Item { fn clone(self) -> Item { Item { name: self.name + \"!\" } } }
+fn m(l: L) -> i64 { match l { .Cons(i, r) => i.name.len() + m(r), .Nil => 0 } }
+println(m(a) + m(b));
+var c = b;
+println(m(c));
+a = .Nil;
+b = .Nil;
+println(m(c));
+";
+    let output = run_eval_with_stdin(&["eval"], input);
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "20\n20\n12\n12\n");
+}

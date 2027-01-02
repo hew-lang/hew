@@ -6442,7 +6442,8 @@ and resource close chosen by the compiler for each source line:
   whatever that payload is) and conditional CoW detach on
   write (`conditional_detach` — including variable-prefix `string`
   concatenation such as `x + "!"`, paired with a `retain` when `x` stays
-  live).
+  live, and a match that takes the fields out of an `indirect enum` value
+  whose node another copy may still hold).
 - **Close kinds:** lexical scope exit (`scope_exit_close`), early return or
   `?` propagation (`early_return_close`), overwriting an occupied binding
   (`replacement_close`), temporary or losing `select` arm close

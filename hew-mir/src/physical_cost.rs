@@ -192,9 +192,10 @@ pub struct PhysicalCostReport {
 pub(crate) fn project_cost_report(
     checked: &hew_sir::CheckedModule<'_>,
     inventory: &PhysicalTypeInventory,
+    live_session: bool,
 ) -> Result<PhysicalCostReport, PhysicalError> {
     let module = checked.module();
-    let glue = build_glue(module, inventory)?;
+    let glue = build_glue(module, inventory, live_session)?;
     let names = display_names(module);
     let waiting = waiting_callables(checked);
     let adapters = borrowing_adapters(module);
@@ -530,6 +531,9 @@ impl FunctionCostCtx<'_> {
                     Some(op.id),
                 ));
             }
+            SemOpKind::VariantDestructure { source, .. } => {
+                events.extend(self.node_detach(&op.provenance, source, block, op.id));
+            }
             SemOpKind::ArrayRepeat { value } => {
                 let Some(result) = op.results.first() else {
                     return Ok(());
@@ -641,6 +645,11 @@ impl FunctionCostCtx<'_> {
                     }
                 }
             }
+        }
+
+        // Taking a shared node apart copies it while other values hold it.
+        if let SemTerminator::SwitchVariant { id, scrutinee, .. } = &block.terminator {
+            events.extend(self.node_detach(&block.terminator_provenance, scrutinee, block.id, *id));
         }
 
         // 2. Shared trait-object mutable dispatch may detach at run time.
@@ -1663,6 +1672,35 @@ impl FunctionCostCtx<'_> {
             }
         }
         None
+    }
+
+    /// The copy of one node that taking `source` apart may make. A match on a
+    /// borrowed value reads the node and takes nothing out.
+    fn node_detach(
+        &self,
+        provenance: &Provenance,
+        source: &hew_sir::Operand,
+        block: BlockId,
+        op: OpId,
+    ) -> Option<PhysicalCostEvent> {
+        let ty = self.types.get(&source.value).copied()?;
+        let mut enums = self.glue.variant_glue.iter();
+        if !enums.any(|glue| glue.shares_node && glue.ty == *ty)
+            || self.function.value_own(source.value) != Some(hew_sir::OwnKind::Owned)
+        {
+            return None;
+        }
+        Some(self.make_event(
+            provenance,
+            CostCategory::Copy,
+            CostAction::ConditionalDetach,
+            self.value_binding_name(source.value),
+            Some(ty.user_facing().to_string()),
+            format!("possible detach on shared {}", ty.user_facing()),
+            true,
+            block,
+            Some(op),
+        ))
     }
 
     fn is_unshared_literal_builder(&self, mut value: ValueId) -> bool {

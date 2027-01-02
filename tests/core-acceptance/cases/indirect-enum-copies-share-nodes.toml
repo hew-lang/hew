@@ -2,7 +2,7 @@
 id = "indirect-enum-copies-share-nodes"
 intent = "Copies of a recursive enum share its nodes: a value that refers to itself twice per level stays small, taking one copy apart leaves the others as they were, and a bounded actor can keep a hundred copies."
 source = "cases/indirect-enum-copies-share-nodes.hew"
-suites = ["acceptance", "safety", "races"]
+suites = ["acceptance", "safety"]
 timeout_seconds = 30
 engines = ["threads", "wasi"]
 

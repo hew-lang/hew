@@ -26,6 +26,7 @@ pub struct PhysicalPlan<'a> {
     checked: hew_sir::CheckedModule<'a>,
     inventory: PhysicalTypeInventory,
     sources: BTreeMap<u32, super::PhysicalSourceFile>,
+    live_session: bool,
 }
 
 impl<'a> PhysicalPlan<'a> {
@@ -36,7 +37,17 @@ impl<'a> PhysicalPlan<'a> {
             checked,
             inventory,
             sources: BTreeMap::new(),
+            live_session: false,
         }
+    }
+
+    /// Plan one input of a live session, whose values outlive it. A later
+    /// input can add an authored `clone` to the type of a value made here, so
+    /// no enum may count on copying as it does now: each keeps its own nodes.
+    #[must_use]
+    pub fn for_live_session(mut self) -> Self {
+        self.live_session = true;
+        self
     }
 
     /// Supply the source files bodies index, by file span index. A body whose
@@ -82,7 +93,7 @@ impl<'a> PhysicalPlan<'a> {
     /// Returns a recipe-resolution error if a verified semantic type lacks its
     /// expected physical glue descriptor.
     pub fn cost_report(&self) -> Result<super::cost::PhysicalCostReport, PhysicalError> {
-        super::cost::project_cost_report(&self.checked, &self.inventory)
+        super::cost::project_cost_report(&self.checked, &self.inventory, self.live_session)
     }
 
     /// Realize this plan with target layouts measured for its inventory.
@@ -90,7 +101,13 @@ impl<'a> PhysicalPlan<'a> {
     /// # Errors
     /// Returns a layout, ownership-realization or physical verification diagnostic.
     pub fn lower(self, target: PhysicalTarget) -> Result<VerifiedPhysicalModule, PhysicalError> {
-        lower_physical_with_inventory(&self.checked, &self.inventory, target, self.sources)
+        lower_physical_with_inventory(
+            &self.checked,
+            &self.inventory,
+            target,
+            self.sources,
+            self.live_session,
+        )
     }
 
     /// Realize target representations from primitive target scalars and lower
@@ -141,6 +158,7 @@ fn lower_physical_with_inventory(
     inventory: &PhysicalTypeInventory,
     target: PhysicalTarget,
     sources: BTreeMap<u32, super::PhysicalSourceFile>,
+    live_session: bool,
 ) -> Result<VerifiedPhysicalModule, PhysicalError> {
     let module = checked.module();
 
@@ -154,7 +172,7 @@ fn lower_physical_with_inventory(
         set_glue,
         shared_glue,
         ids,
-    } = build_glue(module, inventory)?;
+    } = build_glue(module, inventory, live_session)?;
 
     let semantic = suspend::semantic_callables(checked, target.stackful_polls());
     let resumable = semantic.resumable;
@@ -577,6 +595,7 @@ pub(crate) struct PhysicalGlue {
 pub(crate) fn build_glue(
     module: &SemModule,
     inventory: &PhysicalTypeInventory,
+    live_session: bool,
 ) -> Result<PhysicalGlue, PhysicalError> {
     let aggregates = inventory
         .aggregates()
@@ -777,7 +796,8 @@ pub(crate) fn build_glue(
     let sharing: Vec<_> = variant_glue
         .iter()
         .map(|glue| {
-            glue.is_indirect
+            !live_session
+                && glue.is_indirect
                 && copies_only_plain_data(
                     glue.id,
                     &aggregate_glue,

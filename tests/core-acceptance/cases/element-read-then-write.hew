@@ -1,0 +1,93 @@
+// A statement may read an element of a collection and then change the same
+// collection. A copy taken before keeps its own contents.
+type Pos {
+    x: f64;
+    y: f64;
+}
+
+type Item {
+    name: string;
+    tag: string;
+    x: i64;
+    y: i64;
+    pos: Pos;
+    kids: Vec<i64>;
+}
+
+fn item(i: i64) -> Item {
+    Item { name: f"n{i}", tag: f"t{i}", x: i, y: 2 * i, pos: Pos { x: 1.5, y: 2.5 }, kids: [i, i + 1] }
+}
+
+fn weight(item: Item) -> i64 {
+    item.x + item.y
+}
+
+fn show(label: string, items: Vec<Item>) {
+    println(label);
+    for it in items {
+        println(f"  {it.name} {it.tag} {it.x} {it.y} {it.pos.x} {it.kids:?}");
+    }
+}
+
+fn numbers(var v: Vec<Item>) -> Vec<Item> {
+    v[0].x = v[0].x + 1;
+    v[1].x = v[1].x * v[2].y + v[0].x;
+    v[2].pos.x = v[2].pos.x + v[0].pos.y;
+    v[v[3].x - 3].y = v[v[3].x].y;
+    v
+}
+
+fn owned(var v: Vec<Item>) -> Vec<Item> {
+    v[0].name = v[1].name;
+    v[1].name = v[1].name + v[2].tag;
+    v[2].kids = v[3].kids;
+    v[2].kids.push(v[2].kids[0]);
+    v[3] = v[0];
+    v
+}
+
+fn called(var v: Vec<Item>) -> Vec<Item> {
+    v[0].x = weight(v[3]) + v[1].kids.len();
+    v[1].y = v[1].kids[1];
+    if v[2].x > 1 && v[2].kids[0] == 2 {
+        v.pop();
+    }
+    v.push(v[0]);
+    v
+}
+
+fn in_map(var m: HashMap<string, Item>) -> HashMap<string, Item> {
+    m["a"].x = m["a"].x + m["b"].kids.len();
+    m["b"].name = m["a"].name + m["b"].name;
+    m
+}
+
+fn in_array(var a: [Item; 2]) -> [Item; 2] {
+    a[0].x = a[1].x + a[0].x;
+    a[1].name = a[0].name;
+    a
+}
+
+/// The right side fails after it has read elements, before anything changes.
+fn fails(var v: Vec<Item>, divisor: i64, at: i64) -> Vec<Item> {
+    v[0].x = scope {
+        v[0].x + v[1].y / divisor + v[at].x
+    } handle fault {
+        println(fault);
+        v[1].kids.len()
+    };
+    v
+}
+
+fn main() {
+    let kept = [item(0), item(1), item(2), item(3)];
+    show("numbers", numbers(kept));
+    show("owned", owned(kept));
+    show("called", called(kept));
+    show("fails", fails(fails(kept, 0, 1), 1, 9));
+    show("kept", kept);
+    let map = in_map({"a": item(5), "b": item(6)});
+    println(f"{map["a"].x} {map["b"].name}");
+    let array = in_array([item(7), item(8)]);
+    println(f"{array[0].x} {array[1].name}");
+}

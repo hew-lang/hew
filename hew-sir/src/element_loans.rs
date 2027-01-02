@@ -4,7 +4,9 @@
 //! the element is kept. Most reads only look inside it, so the copy is made
 //! and released around a use that a loan would serve. This pass proposes the
 //! loan: the call borrows the element, every read of the copy reads the loan,
-//! and the collection stays borrowed until the last of them.
+//! and the collection stays borrowed until the last of them. An element with
+//! no name, as in `rows[i].n = rows[i].n + 1`, is lent only as far as its last
+//! read, so the statement may go on to change the collection.
 //!
 //! The ownership verifier decides. A proposal it refuses, such as one that
 //! would keep a collection borrowed while the body changes it, is dropped and
@@ -33,6 +35,7 @@ pub(crate) fn lend_elements(
     Pass {
         checks,
         silent: checks.silent_types(),
+        flow: Flow::new(function),
     }
     .lend(function)
 }
@@ -62,6 +65,41 @@ impl Loan {
 struct Pass<'a> {
     checks: &'a BodyChecks<'a>,
     silent: SilentTypes<'a>,
+    flow: Flow,
+}
+
+/// The control flow of a body. A loan changes no edge.
+struct Flow {
+    /// The source of every edge into each block, by the block's index.
+    edges: Vec<Vec<BlockId>>,
+    /// Blocks from which the body can still return.
+    returns: BTreeSet<BlockId>,
+}
+
+impl Flow {
+    fn new(function: &SemFunction) -> Self {
+        let mut edges = vec![Vec::new(); function.blocks.len()];
+        let mut pending = Vec::new();
+        for block in &function.blocks {
+            block
+                .terminator
+                .visit_successors(|edge| edges[edge.target.0 as usize].push(block.id));
+            if matches!(block.terminator, SemTerminator::Return { .. }) {
+                pending.push(block.id);
+            }
+        }
+        let mut returns = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if returns.insert(id) {
+                pending.extend(&edges[id.0 as usize]);
+            }
+        }
+        Self { edges, returns }
+    }
+
+    fn into(&self, block: BlockId) -> &[BlockId] {
+        &self.edges[block.0 as usize]
+    }
 }
 
 impl Pass<'_> {
@@ -98,9 +136,10 @@ impl Pass<'_> {
         while *attempts > 0 {
             *attempts -= 1;
             let mut proposed = function.clone();
+            let mut next = next_identities(function);
             let loans: Vec<_> = sites
                 .iter()
-                .filter_map(|&site| self.propose(&mut proposed, site))
+                .filter_map(|&site| self.propose(&mut proposed, site, &mut next))
                 .collect();
             if loans.is_empty() {
                 return None;
@@ -179,8 +218,14 @@ impl Pass<'_> {
         }
     }
 
-    fn propose(&mut self, function: &mut SemFunction, site: BlockId) -> Option<Loan> {
-        let proposal = Proposal::new(function, site)?;
+    /// `next` holds the first value and operation identities not in use.
+    fn propose(
+        &mut self,
+        function: &mut SemFunction,
+        site: BlockId,
+        next: &mut (u32, u32),
+    ) -> Option<Loan> {
+        let proposal = Proposal::new(function, &self.flow, site, *next)?;
         // Releasing a temporary collection later must not be observable.
         if !proposal
             .delayed_releases
@@ -192,9 +237,9 @@ impl Pass<'_> {
         let loan = Loan {
             site,
             locals: proposal.locals.clone(),
-            covered: proposal.blocks.keys().copied().collect(),
+            covered: proposal.covered.clone(),
         };
-        proposal.apply(function, self.checks.facts);
+        *next = proposal.apply(function, self.checks.facts);
         Some(loan)
     }
 
@@ -329,14 +374,72 @@ impl Held {
     }
 }
 
+/// Where an element without a name is read for the last time.
+#[derive(Default)]
+struct LastReads {
+    /// The last reading operation of each block that has one.
+    ops: BTreeMap<BlockId, usize>,
+    /// Blocks whose terminator, or a block after them, still reads it.
+    past_end: BTreeSet<BlockId>,
+    /// The operations that release it.
+    releases: Vec<(BlockId, usize)>,
+    /// Parts of it that an operation lends.
+    parts: BTreeSet<ValueId>,
+}
+
+impl LastReads {
+    fn read(&mut self, block: BlockId, index: usize, op: &SemOp) {
+        let last = self.ops.entry(block).or_insert(index);
+        *last = index.max(*last);
+        let results = op.results.iter();
+        let lent = results.filter(|result| result.own == OwnKind::Guaranteed);
+        self.parts.extend(lent.map(|result| result.id));
+    }
+}
+
+fn reads_any(op: &SemOp, values: &BTreeSet<ValueId>) -> bool {
+    let mut reads = false;
+    op.visit_operands(|_, operand| reads |= values.contains(&operand.value));
+    reads
+}
+
+/// Changes to one block's operations, by their place before any change.
+#[derive(Default)]
+struct Edit {
+    removed: BTreeSet<usize>,
+    inserted: BTreeMap<usize, Vec<SemOp>>,
+}
+
+impl Edit {
+    fn apply(mut self, ops: &mut Vec<SemOp>) {
+        let before = std::mem::take(ops);
+        let end = before.len();
+        ops.reserve(end + 2);
+        for (index, op) in before.into_iter().enumerate() {
+            ops.extend(self.inserted.remove(&index).into_iter().flatten());
+            if !self.removed.contains(&index) {
+                ops.push(op);
+            }
+        }
+        ops.extend(self.inserted.remove(&end).into_iter().flatten());
+    }
+}
+
 /// The rewrite of one element read and everything its copy reaches.
-struct Proposal {
+struct Proposal<'a> {
+    flow: &'a Flow,
     site: BlockId,
     /// The copy, and each payload a switch takes out of it.
     lent: BTreeSet<ValueId>,
     places: BTreeMap<PlaceId, LentPlace>,
     /// Blocks on a path the loan covers, with their new operations.
     blocks: BTreeMap<BlockId, Vec<SemOp>>,
+    /// Changes where the loan ends at the last read instead.
+    edits: BTreeMap<BlockId, Edit>,
+    /// The reads and releases of the copy and its payloads.
+    reads: LastReads,
+    /// The blocks where the loan is live.
+    covered: BTreeSet<BlockId>,
     delayed_releases: Vec<ResolvedTy>,
     /// Locals the collection is borrowed from.
     locals: BTreeSet<PlaceId>,
@@ -344,8 +447,13 @@ struct Proposal {
     next_op: u32,
 }
 
-impl Proposal {
-    fn new(function: &SemFunction, site: BlockId) -> Option<Self> {
+impl<'a> Proposal<'a> {
+    fn new(
+        function: &SemFunction,
+        flow: &'a Flow,
+        site: BlockId,
+        (next_value, next_op): (u32, u32),
+    ) -> Option<Self> {
         let block = block_named(function, site)?;
         let SemTerminator::RtCall {
             family,
@@ -365,16 +473,19 @@ impl Proposal {
         let [element] = block_named(function, normal.target)?.args.as_slice() else {
             return None;
         };
-        if element.own != OwnKind::Owned || predecessors(function, normal.target) != 1 {
+        if element.own != OwnKind::Owned || flow.into(normal.target).len() != 1 {
             return None;
         }
 
-        let (next_value, next_op) = next_identities(function);
         let mut proposal = Self {
+            flow,
             site,
             lent: BTreeSet::from([element.value]),
             places: BTreeMap::new(),
             blocks: BTreeMap::new(),
+            edits: BTreeMap::new(),
+            reads: LastReads::default(),
+            covered: BTreeSet::new(),
             delayed_releases: Vec::new(),
             locals: BTreeSet::new(),
             next_value,
@@ -400,7 +511,30 @@ impl Proposal {
                 _ => None,
             })
             .collect();
-        proposal.cover(function, normal.target, element.value, &owners)?;
+        match proposal.last_reads(function, element.value) {
+            Some(reads) => {
+                let entry = normal.target;
+                // The cleanup of a failure releases what was read one value
+                // after the other. Its blocks are shared, unless a path that
+                // has ended the loan also runs through them.
+                let covered = [true, false].into_iter().any(|share_cleanup| {
+                    proposal
+                        .cover_reads(
+                            function,
+                            entry,
+                            element.value,
+                            &owners,
+                            &reads,
+                            share_cleanup,
+                        )
+                        .is_some()
+                });
+                if !covered {
+                    return None;
+                }
+            }
+            None => proposal.cover(function, normal.target, element.value, &owners)?,
+        }
         if !proposal.delayed_releases.is_empty() && proposal.outlives_expression(function) {
             return None;
         }
@@ -428,11 +562,17 @@ impl Proposal {
     ) -> Option<bool> {
         let mut looks_inside = false;
         for block in &function.blocks {
-            for op in block.operations() {
+            // The last of these can be the terminator's own.
+            for (index, op) in block.operations().enumerate() {
                 let mut uses = 0;
                 op.visit_operands(|_, operand| uses += usize::from(operand.value == value));
                 if uses == 0 {
                     continue;
+                }
+                if matches!(op.kind, SemOpKind::DestroyValue { .. }) {
+                    self.reads.releases.push((block.id, index));
+                } else if index < block.ops.len() {
+                    self.reads.read(block.id, index, op);
                 }
                 match &op.kind {
                     SemOpKind::DestroyValue { .. }
@@ -456,6 +596,7 @@ impl Proposal {
             if uses == 0 {
                 continue;
             }
+            self.reads.past_end.insert(block.id);
             let mut reads = 0;
             if let Some(op) = block.terminator.materialization() {
                 op.visit_operands(|_, operand| reads += usize::from(operand.value == value));
@@ -474,7 +615,7 @@ impl Proposal {
                     reads += 1;
                     looks_inside = true;
                     for arm in arms {
-                        if predecessors(function, arm.target.target) != 1 {
+                        if self.flow.into(arm.target.target).len() != 1 {
                             return None;
                         }
                         for payload in &block_named(function, arm.target.target)?.args {
@@ -575,7 +716,7 @@ impl Proposal {
                     if places.get(&place).is_some_and(|place| place.path.len() > 1))
                     && [normal, failure]
                         .iter()
-                        .any(|edge| predecessors(function, edge.target) != 1)
+                        .any(|edge| self.flow.into(edge.target).len() != 1)
             }
             _ => false,
         });
@@ -588,6 +729,172 @@ impl Proposal {
         }
         self.places.extend(places);
         Some(looks_inside)
+    }
+
+    /// Where the element is last read, when no name, match arm or edge holds it
+    /// or a part lent from it.
+    fn last_reads(&mut self, function: &SemFunction, element: ValueId) -> Option<LastReads> {
+        if self.lent.len() > 1 || !self.places.is_empty() {
+            return None;
+        }
+        let mut reads = std::mem::take(&mut self.reads);
+        // A part can lend parts of its own.
+        let mut known = 0;
+        while known != reads.parts.len() {
+            known = reads.parts.len();
+            for block in &function.blocks {
+                for (index, op) in block.ops.iter().enumerate() {
+                    if reads_any(op, &reads.parts) {
+                        reads.read(block.id, index, op);
+                    }
+                }
+            }
+        }
+        if !reads.parts.is_empty() {
+            for block in &function.blocks {
+                block.terminator.visit_operands(|_, operand| {
+                    if reads.parts.contains(&operand.value) {
+                        reads.past_end.insert(block.id);
+                    }
+                });
+            }
+        }
+        let lent = |value: ValueId| value == element || reads.parts.contains(&value);
+        let named = function
+            .bindings
+            .iter()
+            .any(|binding| matches!(binding.target, BindingTarget::Value(value) if lent(value)));
+        if named {
+            return None;
+        }
+        for &id in &reads.past_end {
+            let block = block_named(function, id)?;
+            let mut passed_on = matches!(
+                &block.terminator,
+                SemTerminator::RtCall { result: CallResult::Value(result), .. }
+                    if result.own == OwnKind::Guaranteed
+            );
+            block.terminator.visit_successors(|edge| {
+                passed_on |= edge.args.iter().any(|arg| lent(arg.value));
+            });
+            if passed_on {
+                return None;
+            }
+        }
+        // A block keeps the loan to its end while a later one still reads.
+        let reading = reads.past_end.iter().chain(reads.ops.keys());
+        let mut pending: Vec<BlockId> = reading.copied().collect();
+        while let Some(id) = pending.pop() {
+            if id == self.site {
+                continue;
+            }
+            for &before in self.flow.into(id) {
+                if !reads.past_end.contains(&before) {
+                    reads.past_end.insert(before);
+                    pending.push(before);
+                }
+            }
+        }
+        Some(reads)
+    }
+
+    /// End the loan on each path after the last read, and drop every release
+    /// of the copy. Nothing observes when a silent element is released.
+    ///
+    /// With `share_cleanup`, a path that can no longer return ends the loan
+    /// where it released the copy.
+    fn cover_reads(
+        &mut self,
+        function: &SemFunction,
+        entry: BlockId,
+        element: ValueId,
+        owners: &BTreeMap<ValueId, Option<ResolvedTy>>,
+        reads: &LastReads,
+        share_cleanup: bool,
+    ) -> Option<()> {
+        self.covered.clear();
+        self.delayed_releases.clear();
+        let mut edits: BTreeMap<BlockId, Edit> = BTreeMap::new();
+        for &(block, index) in &reads.releases {
+            edits.entry(block).or_default().removed.insert(index);
+        }
+        let mut entered: BTreeMap<BlockId, (Held, usize)> = BTreeMap::new();
+        let mut pending = vec![(entry, Held::default())];
+        while let Some((id, mut held)) = pending.pop() {
+            if let Some((known, edges)) = entered.get_mut(&id) {
+                if *known != held {
+                    return None;
+                }
+                *edges += 1;
+                continue;
+            }
+            entered.insert(id, (held.clone(), 1));
+            self.covered.insert(id);
+            let block = block_named(function, id)?;
+            let mut past_end = reads.past_end.contains(&id);
+            // The loan lives through this many of the block's operations.
+            let mut live = reads.ops.get(&id).map_or(0, |last| last + 1);
+            if share_cleanup && live == 0 && !self.flow.returns.contains(&id) {
+                let mut releases = reads.releases.iter();
+                let release = releases.find(|(block, _)| *block == id);
+                past_end |= release.is_none();
+                live = release.map_or(0, |(_, index)| *index);
+            }
+            if past_end {
+                live = block.ops.len();
+            }
+            let edit = edits.entry(id).or_default();
+            for (index, op) in block.ops[..live].iter().enumerate() {
+                if self.delay_release(&mut held, op, owners) {
+                    edit.removed.insert(index);
+                }
+            }
+            if past_end {
+                // A temporary collection must not wait for code that runs for long.
+                if runs_for_long(&block.terminator) && held.delays_release() {
+                    return None;
+                }
+                let before = pending.len();
+                block
+                    .terminator
+                    .visit_successors(|edge| pending.push((edge.target, held.clone())));
+                if pending.len() == before {
+                    return None;
+                }
+            } else {
+                let mut ends = vec![self.end_borrow(element)];
+                self.end_loan(&mut held, &mut ends);
+                edit.inserted.insert(live, ends);
+            }
+        }
+        self.edits = edits;
+        // A block also reached without the loan has none to end.
+        entered
+            .iter()
+            .all(|(id, &(_, edges))| edges == self.flow.into(*id).len())
+            .then_some(())
+    }
+
+    /// Put off an operation that releases the collection the loan reads.
+    fn delay_release(
+        &mut self,
+        held: &mut Held,
+        op: &SemOp,
+        owners: &BTreeMap<ValueId, Option<ResolvedTy>>,
+    ) -> bool {
+        let (SemOpKind::EndBorrow { borrow: owner } | SemOpKind::DestroyValue { value: owner }) =
+            &op.kind
+        else {
+            return false;
+        };
+        let Some(released) = owners.get(&owner.value) else {
+            return false;
+        };
+        if matches!(op.kind, SemOpKind::DestroyValue { .. }) {
+            self.delayed_releases.extend(released.clone());
+        }
+        held.delayed.push(op.clone());
+        true
     }
 
     /// Follow every path from the read to where the copy was released, and
@@ -620,6 +927,7 @@ impl Proposal {
                 return None;
             }
             entered.insert(id, held.clone());
+            self.covered.insert(id);
             let block = block_named(function, id)?;
             let mut ops = Vec::with_capacity(block.ops.len());
             if held.open.is_empty() {
@@ -643,16 +951,8 @@ impl Proposal {
                     }
                     continue;
                 }
-                if let SemOpKind::EndBorrow { borrow: owner }
-                | SemOpKind::DestroyValue { value: owner } = &op.kind
-                {
-                    if let Some(released) = owners.get(&owner.value) {
-                        if matches!(op.kind, SemOpKind::DestroyValue { .. }) {
-                            self.delayed_releases.extend(released.clone());
-                        }
-                        held.delayed.push(op.clone());
-                        continue;
-                    }
+                if self.delay_release(&mut held, op, owners) {
+                    continue;
                 }
                 ops.push(op.clone());
             }
@@ -742,8 +1042,13 @@ impl Proposal {
         id
     }
 
-    fn apply(mut self, function: &mut SemFunction, facts: &TypeFactTable) {
+    fn apply(mut self, function: &mut SemFunction, facts: &TypeFactTable) -> (u32, u32) {
         let blocks = std::mem::take(&mut self.blocks);
+        for (id, edit) in std::mem::take(&mut self.edits) {
+            if let Some(block) = function.blocks.get_mut(id.0 as usize) {
+                edit.apply(&mut block.ops);
+            }
+        }
         let entries: BTreeSet<_> = self.lent.clone();
         for (id, ops) in blocks {
             if let Some(block) = function.blocks.get_mut(id.0 as usize) {
@@ -785,6 +1090,7 @@ impl Proposal {
         if !self.places.is_empty() {
             self.read_locals_through_loan(function);
         }
+        (self.next_value, self.next_op)
     }
 
     /// Replace the locals that named the copy with reads of the loan. Places are
@@ -966,16 +1272,6 @@ fn block_named(function: &SemFunction, id: BlockId) -> Option<&SemBlock> {
         .blocks
         .get(id.0 as usize)
         .filter(|block| block.id == id)
-}
-
-fn predecessors(function: &SemFunction, target: BlockId) -> usize {
-    let mut count = 0;
-    for block in &function.blocks {
-        block
-            .terminator
-            .visit_successors(|edge| count += usize::from(edge.target == target));
-    }
-    count
 }
 
 /// The value a collection operand is read through and every value it is

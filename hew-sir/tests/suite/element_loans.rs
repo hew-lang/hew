@@ -77,6 +77,35 @@ fn an_element_read_that_the_collection_outlives_is_lent() {
 }
 
 #[test]
+fn an_element_read_ends_before_the_statement_changes_its_collection() {
+    let source = format!(
+        "{ROW}
+        fn counted(var rows: Vec<Row>, at: i64) -> Vec<Row> {{ rows[at].id = rows[at].id + 1; rows }}
+        fn renamed(var rows: Vec<Row>, at: i64) -> Vec<Row> {{
+            rows[at].name = rows[0].name + rows[at].name;
+            rows
+        }}
+        fn measured(var rows: Vec<Row>, at: i64) -> Vec<Row> {{
+            rows[at].id = rows[at].tags.len() + score(rows[at]);
+            rows
+        }}
+        fn score(row: Row) -> i64 {{ row.id }}
+        fn chosen(var rows: Vec<Row>, at: i64) -> Vec<Row> {{
+            if rows[at].id > 3 || rows[at].tags.len() > 2 {{ rows.pop(); }}
+            rows
+        }}
+        fn main() {{
+            println(counted(rows(), 0).len() + renamed(rows(), 0).len());
+            println(measured(rows(), 0).len() + chosen(rows(), 0).len());
+        }}"
+    );
+    assert_eq!(element_reads(&source, "counted"), (0, 1));
+    assert_eq!(element_reads(&source, "renamed"), (0, 2));
+    assert_eq!(element_reads(&source, "measured"), (0, 2));
+    assert_eq!(element_reads(&source, "chosen"), (0, 2));
+}
+
+#[test]
 fn an_element_that_leaves_or_outlives_its_collection_is_copied() {
     let source = format!(
         "{ROW}

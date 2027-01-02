@@ -4,6 +4,7 @@ import std.failure.{CrashKind};
 import std.link_monitor.{DownReason};
 
 actor Gate {
+    mailbox unbounded;
     var open: bool = false;
 
     receive fn enter() {
@@ -29,9 +30,9 @@ actor Worker {
     init(gate: Gate) {
         scope within 10ms {
             defer {
+                let _ = mailbox(gate).enter();
                 compute();
             }
-            gate.enter().expect("the gate answers");
             sleep(1h);
         }
     }
@@ -66,7 +67,6 @@ fn cut(starter: Starter, gate: Gate) -> string {
     while !gate.entered().expect("the gate answers") {
         sleep(1ms);
     }
-    sleep(20ms);
     terminate(starter);
     match stopped(starter) {
         DownReason.Crashed(CrashKind.Fault) => "crashed",

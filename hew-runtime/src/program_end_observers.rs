@@ -63,8 +63,6 @@ impl Waiter {
 pub(crate) struct Observers {
     closed: bool,
     next: u64,
-    pub(crate) joins: BTreeMap<u64, join::Join>,
-    pub(crate) calls: BTreeMap<u64, std::sync::Arc<join::Pending>>,
     pub(crate) holds: BTreeMap<u64, (ActorIncarnation, Owner, bool)>,
     waits: BTreeMap<u64, Wait>,
 }
@@ -74,8 +72,6 @@ pub(crate) fn observers() -> MutexGuard<'static, Observers> {
         closed: false,
         next: 0,
         waits: BTreeMap::new(),
-        joins: BTreeMap::new(),
-        calls: BTreeMap::new(),
         holds: BTreeMap::new(),
     });
     OBSERVERS.lock_or_recover()
@@ -86,10 +82,8 @@ pub(super) fn reset() {
     let stale = {
         let mut observers = observers();
         observers.closed = false;
-        observers.joins.clear();
-        observers.holds.clear();
         (
-            std::mem::take(&mut observers.calls),
+            join::clear(&mut observers),
             std::mem::take(&mut observers.waits),
         )
     };
@@ -113,11 +107,12 @@ impl Observers {
             .filter(|owner| matches!(owner, Owner::Actor(_) | Owner::Task(_)))
             .collect();
         if !passive.is_empty() {
+            let waits = join::Waits::lock(self);
             loop {
                 let before = passive.len();
                 for join::Join {
                     owner, children, ..
-                } in self.joins.values()
+                } in waits.joins()
                 {
                     if children
                         .iter()
@@ -235,7 +230,9 @@ pub(super) fn code_waits_for_close() -> bool {
 /// A parked invocation whose only readiness sources are its retained tasks.
 /// The addresses serve as identities and are never dereferenced by the census.
 #[derive(Debug)]
-pub(crate) struct TaskJoin(u64);
+pub(crate) struct TaskJoin {
+    _listed: join::Listed,
+}
 
 impl TaskJoin {
     pub(crate) fn new(
@@ -262,24 +259,11 @@ impl TaskJoin {
         if tasks.is_empty() {
             return None;
         }
-        let mut observers = observers();
-        let id = observers.next_id();
-        observers.joins.insert(
-            id,
-            join::Join {
-                owner,
-                children: tasks,
-                all,
-            },
-        );
-        drop(observers);
-        join::report_cycle(false);
-        Some(Self(id))
-    }
-}
-
-impl Drop for TaskJoin {
-    fn drop(&mut self) {
-        observers().joins.remove(&self.0);
+        let listed = join::Listed::new(join::Join {
+            owner,
+            children: tasks,
+            all,
+        });
+        Some(Self { _listed: listed })
     }
 }

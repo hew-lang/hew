@@ -1,0 +1,64 @@
+//! A reader that holds an actor's stream waits for a task that calls the same
+//! actor. The hold, the wait and the call appear in varying order, while a timer
+//! keeps the program from ever being idle. Every round reports the wait cycle.
+
+fn compute(us: i64) {
+    let t = instant.now();
+    while t.elapsed().micros() < us {}
+}
+
+actor Producer {
+    receive fn busy(us: i64) {
+        compute(us);
+    }
+    receive gen fn values() -> i64 {
+        yield 1;
+        yield 2;
+        yield 3;
+    }
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Ticker {
+    var n: i64 = 0;
+    #[every(1ms)]
+    receive fn tick() {
+        n += 1;
+    }
+}
+
+fn plain(p: Producer, us: i64) -> i64 {
+    compute(us);
+    match p.ping() {
+        .Err(.Trapped(info)) => if info.kind == CrashKind.WaitCycle { 1 } else { 1000 }
+        .Err(_) => 2000,
+        .Ok(_) => 10000,
+    }
+}
+
+fn main() {
+    let rounds = 600;
+    let t = spawn Ticker;
+    var s = 0;
+    for i in 0..rounds {
+        let p = spawn Producer;
+        let _ = mailbox(p).busy((i * 7) % 60);
+        let values = p.values();
+        if i % 3 == 0 {
+            let _ = values.recv();
+        } else {
+            let _ = values.try_recv();
+        }
+        let a = fork plain(p, (i * 13) % 50);
+        compute((i * 5) % 40);
+        s += await a;
+        values.close();
+        stop(p);
+        stopped(p);
+    }
+    stop(t);
+    stopped(t);
+    println(f"{s} of {rounds} cycles reported");
+}

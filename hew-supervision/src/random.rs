@@ -93,15 +93,45 @@ impl Dice {
         tree(STRATEGIES[self.roll(3)], self.roll(4) as u64, children)
     }
 
+    /// A supervisor in a supervisor in a supervisor, each with few restarts to
+    /// give: what one decides is often overtaken by another above it.
+    fn deep_shape(&mut self, levels: usize) -> Shape {
+        let mut children: Vec<_> = (0..=self.roll(3))
+            .map(|_| {
+                let child = actor(KINDS[self.roll(2)]);
+                if self.once_in(2) {
+                    delayed(child)
+                } else {
+                    child
+                }
+            })
+            .collect();
+        if levels > 0 {
+            let child = nested(KINDS[self.roll(3)], self.deep_shape(levels - 1));
+            let child = if self.once_in(5) {
+                delayed(child)
+            } else {
+                child
+            };
+            children.insert(self.roll(children.len() + 1), child);
+        }
+        tree(STRATEGIES[self.roll(3)], self.roll(3) as u64, children)
+    }
+
     fn case(&mut self) -> Case {
-        let shape = self.shape(0);
+        let deep = self.once_in(3);
+        let shape = if deep {
+            self.deep_shape(3)
+        } else {
+            self.shape(0)
+        };
         let answers = if self.once_in(3) {
             vec![Answer::Restart, Answer::GiveUp, Answer::Escalate]
         } else {
             vec![Answer::Restart]
         };
         let budget = Budget {
-            crashes: 1 + self.below(6),
+            crashes: if deep { 3 } else { 1 } + self.below(6),
             failures: self.below(3),
             joins: self.below(4),
             role_requests: (0..self.roll(4)).map(|_| self.request()).collect(),

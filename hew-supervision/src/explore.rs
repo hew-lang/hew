@@ -229,10 +229,10 @@ struct World {
     next: u64,
     left: Budget,
     raised: BTreeMap<FaultId, Raised>,
-    /// Roles that read as gone, and how many supervisors above were ending.
+    /// Roles that read as gone, and which supervisors above were ending.
     /// That is final, except that the end of a supervisor whose own role
     /// returns brings all of its roles back.
-    gone: BTreeMap<(NodeId, RoleIx, usize), Option<[usize; 4]>>,
+    gone: BTreeMap<(NodeId, RoleIx, Vec<NodeId>), Option<[usize; 4]>>,
     built: BTreeMap<(NodeId, RoleIx), u64>,
     asked_roles: BTreeSet<(NodeId, RoleIx, Request)>,
     asked_nodes: BTreeSet<(NodeId, Request)>,
@@ -814,7 +814,7 @@ impl World {
                                     || forest.is_taken(parent, role))
                         })
                 })
-                .count();
+                .collect::<Vec<_>>();
             let mut members = BTreeMap::new();
             for (role, slot) in state.roles.walk() {
                 if slot.declared.set && forest.own_ruling(*node, role) != Ruling::Gone {
@@ -839,7 +839,7 @@ impl World {
                 let late = forest
                     .path((*node, *role))
                     .any(|(at, role)| forest.is_late(at, role));
-                let at = (*node, *role, ending);
+                let at = (*node, *role, ending.clone());
                 let since = [self.gave_up.len(), hooks, answered, to_ask];
                 if ruling == Ruling::Gone {
                     let before = late.then_some(since);
@@ -959,7 +959,13 @@ impl World {
                 let first = state.starting && forest.recoveries.of(*node, role).next().is_none();
                 // A stop is ahead of its restart. Only the crash of a
                 // `#[background]` child, which is no work, could bring it back.
-                let late = held
+                // Once a restart is to replace a supervisor above, which ends the
+                // stop, that restart stands for all below.
+                let replaced = || {
+                    let mut above = forest.path((*node, role)).skip(1);
+                    above.any(|at| owed.contains(&at) || crashed(at.0, at.1))
+                };
+                let late = (held || replaced())
                     && (state.late.contains_key(&role)
                         || state.failing.get(&role).is_some_and(|failing| failing.late));
                 assert!(

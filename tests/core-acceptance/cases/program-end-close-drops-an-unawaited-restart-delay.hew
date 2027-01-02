@@ -73,6 +73,8 @@ supervisor Tree(gate: Gate) {
     intensity: 9 within 60s;
     child steady: Steady { shared: gate };
     child worker: Worker backoff: restart.exponential(initial: 1h, maximum: 2h);
+    // The second delay must outlast the rest of the work, also where a seeded
+    // schedule lets the clock run 3 s ahead of it.
     child broken: Broken { gate: gate } backoff: restart.exponential(initial: 2s, maximum: 2h);
 }
 

@@ -20,342 +20,24 @@
   building the value again no longer copies the collection when nothing else
   holds it, so a loop over such an update is no longer quadratic.
 
-## [0.15.0-rc2]
-
-### Changed (breaking)
-
-- `frames(stream.Lines {})` refuses a line longer than 1 MiB as
-  `CodecError.FrameTooLarge`.
-- The `where` clause of a trait method binds any method that fills a trait
-  object's slot without coming from an impl of the trait, such as an inherent
-  method or another trait's method of the same name. A type that does not
-  satisfy it can no longer become a trait object of the trait.
-- A method that two traits implemented for an alias both provide is ambiguous
-  on the alias, `E_AMBIGUOUS_METHOD`, even when the alias's target has a
-  method of that name. The target's method was called instead.
-- A trait that is its own supertrait, directly or through other traits, is
-  refused with `E_SUPERTRAIT_CYCLE`, once for each group of traits that reach
-  one another, at its earliest-declared trait, naming the cycle.
-- Remote admission refuses two peers that number two same-typed `#[wire]`
-  fields or variants the other way round, with `LookupError.TypeMismatch` at
-  lookup and the incompatible-offer error at a session offer. They were
-  admitted and exchanged the values. Metadata schema fingerprints now cover
-  member keys. 0.15.0-rc1 and 0.15.0 nodes do not interoperate.
-- A service contract names each payload type by its declaration name alone,
-  and refuses one that reaches two types with one name, such as
-  `orders.Event` and `audit.Event`, with `E_WIRE_SERVICE_CONTRACT`. Adding such
-  a handler used to rename the existing payload and break existing clients.
-- An `#[offload]` or `#[blocking_on]` extern function whose parameter or result
-  is not `Send`, such as `Rc<T>`, `Weak<T>` or a record or collection holding
-  one, is refused with `E_OFFLOAD_SIGNATURE` or `E_BLOCKING_ON_SIGNATURE`
-  respectively. The job's copy was released on a blocking-pool thread while the
-  caller could still use the original, so the non-atomic count could be updated
-  from two threads at once.
-- `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
-  follows from `remaining()`, and refuses header lines that other HTTP servers
-  can read as different headers.
-- `std.net.http.codec` refuses a request or response with more than 256 header
-  lines as `TooLarge`, as it does a head over 64 KiB. A read loop reads every
-  line again after each read, so a client that sent thousands of short lines,
-  then a byte at a time, could use many seconds of a server's CPU.
-- `std.net.http.codec` refuses a `Content-Length` of more than 19 digits,
-  leading zeros included, as `TooLarge`. HTTP allows that padding, but a
-  client could send 65,000 zeros and make each later read check them again.
-- A node closes a connection whose peer reads nothing for 10 seconds, and limits
-  the unsent data it holds for each peer to 64 MiB.
-- A remote client that the cluster has forgotten after an outage must look its
-  actors up again.
-- `--locked` refuses a `hew.lock` whose local packages no longer match their
-  manifests and checksums each installed registry package on every build. On
-  Windows, a path dependency copied instead of linked may no longer hold a
-  symbolic link or junction.
-- A generator is `Send` only if every value alive at a `yield` is, a binding
-  moved away earlier in its scope included, and so is the first value of a
-  `_`-prefixed name that the same scope binds again; declare that value in
-  an inner block. Generic recursion is checked
-  for `Send` and waiting in every instance it builds; when the instances
-  cannot all be listed, the call is refused.
-- A generic function that forks a block over a generator holding a value of
-  its type parameter, as in `fork { g.next() }`, is refused in each instance
-  whose type is not `Send`, such as an `Rc`. It compiled before.
-- A generic closure, such as `|<T> consume x: T| { ... }`, that forks or
-  sends a generator holding `x` is refused whatever it is called with,
-  because a generic closure's instances are not listed. It compiled, with an
-  `Rc` too. Write it as a generic function.
-
-### Fixed
-
-- A generic function that calls itself with a type that is not `Send` can no
-  longer send a generator, or start a task over one, that holds a value of
-  that type. Every instance the recursion builds is checked, through one
-  function, two, a closure or a trait method, and so is a callback passed
-  where a `fn[nowait]` is expected.
-- A generic impl method that a trait object's table holds is checked for
-  `Send` and waiting in the instance each coercion builds. When `Holder<T>`'s
-  `walk` sends a generator holding `x`, this coercion is refused, whether or
-  not a call names that method:
-  `let w: dyn Walk = Holder { x: Rc.new(1) };`.
-- A generic method that meets a trait bound without an `impl` of the trait is
-  checked for `Send` and waiting when only the bound reaches it. 0.15.0-rc1
-  accepted such a call with an `Rc`; 0.14.0 refused it.
-- A generic call or a coercion to `dyn Trait` inside a generator block or a
-  `gen fn` is checked in the instance that made the generator, and one inside
-  a trait's default method in each impl that inherits it. A generic call in
-  a generator block over `Send` types was refused with "captured `T` is not
-  proven Send". A default
-  method that erases its receiver, as in `let d: dyn Walk = Holder { x: self };`,
-  compiles; the compiler used to stop with an internal error.
-- A closure passed as `fn[send, once]`, and a lambda actor, can capture a
-  generator whose frame holds a type parameter of the enclosing function.
-  Each instance is checked on its own, so `run(5)` compiles and
-  `run(Rc.new(1))` is refused. Both were refused with "captured `T` is not
-  proven Send", and that error now names the instance's type, as in
-  `Rc<i64>`. This holds for a generator the closure captures itself; one
-  inside a captured tuple or another closure is still refused in every
-  instance.
-- A `Send` error for a generator that a `fork` body or an actor callback
-  captures names the value alive at the `yield` and how to release it. The
-  note for a generic instance points at the call or coercion that brings in
-  the type that is not `Send`, in the file that holds it.
-- A generator that keeps a value alive at a `yield` on some path only, or in
-  a temporary of the statement around the `yield`, is no longer `Send` when
-  that value is not. The error names the binding, its type and the `yield`.
-- A recursive function that wraps its callback at each call, such as
-  `fold(n - 1, move |acc| k(acc + n))`, can be called from a `Display` impl,
-  a `close` method and a `#[nowait]` function when no callback waits. It was
-  refused as waiting.
-- A generator inside a closure or a `fork` body that takes a captured value,
-  or loops over a captured stream, compiles. The compiler used to stop with
-  an internal error.
-- A transport stream's `lines()` reports invalid UTF-8 as
-  `.Err(IoError.InvalidUtf8(error))` and ends, where it used to fault.
-- Decoding a finite number past the `f32` range into `f32` is
-  `.Err(DecodeError.Range)`, where it used to be `.Ok` with an infinity.
-- `gzip_decompress` returns every gzip member, and `gzip_decompress`,
-  `zlib_decompress` and `deflate_decompress` refuse bytes after the compressed
-  data as corrupt input. Trailing bytes used to be ignored. Zero padding after
-  the last gzip member is still accepted.
-- `string.to_float()` results are correctly rounded, so some values differ in
-  the last bit, and a magnitude past the `f64` range is an infinity rather
-  than a hang, a trap or NaN.
-- `stream.forward_io` fails with `IoError.TimedOut` or `IoError.Cancelled` when
-  a write stops partway, where it used to return success.
-- A QUIC stream whose send timed out or was cancelled is reset, and later
-  sends on it fail.
-- `brew install hew-lang/hew/hew` gives finished releases, and
-  `hew-lang/hew/hew-next` release candidates too. `hew` used to follow
-  candidates.
-
-### Fixed
-
-- A set member that ends on its first turn, for example one whose `init`
-  queues its own work, still reports its start. `spawn sup.set { ... }`
-  returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the
-  job twice, and a bounded set could answer `.Err(.Full(..))` with no member
-  alive. A member now takes its first turn only once its supervisor holds it.
-- A supervisor whose declared `child` or `count:` member stops or crashes on
-  its first turn, for example one whose `init` queues its own work, no longer
-  fails to start. `spawn` of such a supervisor could fail with
-  `UnknownFault (-5)` when a worker ran the child before the supervisor had
-  recorded it, and a restart of such a child could
-  make its supervisor give up. Every supervised child now takes its first turn
-  only once its supervisor holds it.
-- A one-way send to a full `drop_old` or `coalesce` mailbox no longer waits
-  for the receiver's next dequeue after it met a parked call being admitted.
-  A receiver whose next handler called the sender back could wait forever.
-- A stalled program cancels a turn that was resuming when the stall asked
-  and that then waits again. The request found the turn running, woke
-  nobody, and the turn parked for good with its cancellation still pending.
-- A send wakes a parked worker even when the scheduler's record of parked
-  workers is out of date. With spinning off (`HEW_SPIN=0`, or more workers
-  than cores) the work could wait until a busy worker finished its turn.
-- `string.to_float()` returns the correctly rounded `f64` at once for any
-  input. A long exponent such as `"1e9999999999999"` used to hang and a
-  20-digit one trapped with `IntegerOverflow`; `"0e400"` gave NaN,
-  `"5e-324"` gave zero and ordinary decimals such as `"1.1038"` could miss by
-  one bit. The accepted text is unchanged.
-- `lines()` on a file, socket or child stream yields
-  `.Err(IoError.InvalidUtf8(error))` for a line that is not UTF-8, then ends,
-  instead of faulting the reading task.
-- `frames(stream.Lines {})` stops at the first newline of each frame, so a
-  chunk of many short lines costs time linear in its length, and it waits for
-  a long line with one native search per chunk. A line longer than 1 MiB is
-  `CodecError.FrameTooLarge` instead of being buffered without limit. A 64 KiB
-  chunk of newlines took about a second.
-- `io.read_all(timeout:)` that times out, fails or is cancelled returns the
-  input it had read to standard input, so the next read starts with it. The
-  input used to be lost.
-- Decoding a finite number past the `f32` range into an `f32` is
-  `.Err(DecodeError.Range)` in every format, as an integer past its type is.
-  It used to give an infinity.
-- `compress.gzip_decompress` returns every member of a multi-member file, with
-  the output limit applied to their sum. It used to return the first member
-  only.
-- `path.basename`, `dirname`, `extension` and `stem` take time linear in the
-  path. Trailing separators, many segments or many dots made them quadratic.
-- `io.read_line(timeout:)` ends at its deadline while input keeps arriving
-  without a newline, and the part of the line already read stays for the next
-  read. A worker used to stay in the read past the deadline and past `SIGTERM`.
-- A standard input or output deadline prints as `TimedOut(0)` on every
-  platform. It carried the socket timeout code, so Windows described a stdin
-  timeout as a failed connection.
-- `stream.forward_io` returns `IoError.TimedOut` when a socket write passes its
-  deadline partway through an item, and `IoError.Cancelled` when it is
-  cancelled. It used to report success.
-- A QUIC `send` or `send_timeout` that a deadline or cancellation stops partway
-  resets the stream's send side, so later sends fail instead of following a
-  truncated item.
-- `std.net.http.codec` reads the headers once per call. Parsing a small
-  request takes about 85% fewer instructions, and a client that sends 64 KB of
-  headers and then single bytes costs a server less than half the CPU it did.
-  `request_complete` now also returns true for a message over a limit, so the
-  caller stops reading and lets `parse_request` refuse it.
-- An editor rename changes every use of a name and nothing else, or refuses
-  and says what is in the way. Renaming an actor handler, a parameter that
-  calls label, a field that a pattern names, or a method or constant used
-  inside an f-string used to leave uses behind. Renaming a parameter to the
-  name of a constant in the same function used to change what the function
-  computes. An `extern "C"` function keeps its name, because the linker looks
-  it up, unless `#[extern_symbol(name)]` gives the symbol separately.
-  In a large package, renaming a method that shares its old or new name with a
-  trait's method can take up to a minute. The editor keeps answering
-  meanwhile, and shows a message from which the rename can be cancelled.
-- `hew query refs`, `hew query calls` and "Find references" include actor
-  handler calls, argument and `spawn` labels, shorthand field patterns, uses
-  under an import alias, uses inside f-strings, and names such as `state` that
-  are keywords elsewhere. They leave out builtins that only share a name. A
-  query lists the places that could be uses but that the compiler cannot
-  confirm, in text and as `unresolved` in JSON, instead of leaving them out.
-- A recursive type alias, or a declaration that redeclares a protected prelude
-  name, in a peer file of a directory module is reported in that file instead
-  of the module's first file. The prelude refusal no longer adds an internal
-  identity error.
-- A method call on a value of a recursive type alias reports the alias instead
-  of hanging the compiler.
-- A method call on a trait of a supertrait cycle reports the method missing
-  instead of overflowing the compiler's stack.
-- A method with type parameters of its own no longer satisfies a trait method
-  that has none. A bound or trait object that relied on it is refused with
-  `E_TRAIT_BOUND` instead of failing inside the compiler.
-- `{:?}` renders a fixed array as `[1, 2, 3]`, on its own and inside records,
-  enum payloads, tuples, collections and other arrays. A record holding one
-  passed the checker and then failed to compile with `E_PHYSICAL_LOWERING`.
-- `{:?}` on a value with a part that has no structural rendering, such as a
-  record holding a callable, is refused with `E_TRAIT_BOUND` naming that part
-  and the type of this package to give `Display`. In a generic function that
-  renders a type parameter with `:?` or compares it in `assert`, the call that
-  chooses such a type is refused. Both passed the checker and failed when the
-  rendering was lowered. A failed `assert` comparison of a generic record now
-  shows its fields, not its type name.
-- `{:?}` renders a `Vec`, fixed array, `Option` or tuple of `duration` or
-  another builtin that prints through `Display`, as `[1s, 250ms]`. A `Vec` or
-  array of one was refused with `E_TRAIT_BOUND`.
-- `std.net.http.codec` no longer puts a pipelined request in the previous
-  body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
-  second `Host`.
-- A peer that stops reading no longer delays calls, relayed circuits or failure
-  detection on a node's other connections.
-- `Node.shutdown()` sends the replies of handlers that finish while the node
-  drains.
-- A node frees the actor handles held by a client that shut down, or that the
-  cluster has forgotten after a crash. They used to count against the node's
-  256 grants until it restarted, so later clients got `LookupError.AtCapacity`.
-  It also frees them when an actor stops after its name was published again
-  for another actor.
-- A supervisor restarting a group of children looks again when a child it
-  waits on finishes stopping just as the restart goes back to waiting, and
-  sends its wake-up again when the runtime could not queue it. The restart
-  could wait for good, and the program ended with "cannot finish".
-- A supervisor's stop that starts to wait just after another actor's turn
-  ended is looked at once more before the program is reported as unable to
-  finish.
-- A build rereads the manifests of every local package below the root. A
-  local package's own path dependency that moves to another directory, or
-  whose requirement or version changes, now reaches the next `hew run`,
-  `hew build` or `hew check`, and `--locked` refuses the old `hew.lock` as
-  `hew pkg install --locked` does. A build used to keep the package the lock
-  had linked. A build judges registry packages by their copies in
-  `.hew/packages`, so it still works after the package cache is cleared, and
-  replaces a copy edited since the install. A registry copy that has lost its
-  provenance is reinstalled from the package cache, checked against the
-  checksum in `hew.lock`; the build used to refuse it.
-- Each build writes its intermediate objects to a directory of its own.
-  Outputs that share a stem, such as `program.one` and `program.two`, used to
-  share `program.o`, so one build could delete an object that `--emit-obj` had
-  written and concurrent builds could link each other's program. An
-  interrupted build removes the directory.
-- `runInWorker` in `@hew-lang/wasm-host` starts a queued run's time limit when
-  that run starts, so a run no longer pays for the one ahead of it. Runs that
-  share a thread or worker now take turns.
-- **The Windows installer keeps your PATH entries as they are.** It wrote out
-  entries such as `%USERPROFILE%\bin` as fixed folders. Running it again when
-  Hew is installed now adds Hew to your PATH if it is missing.
-- A `var self` method call in a `select` arm, on a parameter, a vector
-  element, a map value or a nested element, and an indexed write through a
-  `#[resource]` key held in a variable (`entries[key].push(3)`), no longer
-  stops the compiler with an internal error.
-- A `match`, `if let` or `let … else` on a borrowed enum or `Option` whose
-  payload is a collection of values with no copy no longer stops the
-  compiler with an internal error when an arm names an element or loops over
-  the collection.
-- Closing a monitor just as its node reconnects no longer leaves the peer
-  counting a watcher that is gone. The close could be sent before the
-  monitor's repeated registration, which nothing then took back.
-- **Registry packages with Rust code compile once.** Every `hew run` compiled
-  their crate and all its dependencies again. When the installed Rust version is
-  wrong, the error now names a fix you can apply. The first build says
-  that it is compiling the crate, and Cargo's own output appears only if it
-  fails. For a crate of your own, Cargo's output appears as it is written.
-- A copy of a record, tuple or other value that holds an `Rc` or `Weak` stays
-  a holder until its own scope ends. With `{ let b = a; }`, `a` used to be
-  emptied at the copy, so `strong_count()` read one too few, `Weak.upgrade()`
-  gave `.None` while `a` was still in scope and a resource closed early.
-  A value handed to a `consume` parameter, a collection, a `match` on its
-  enum variant or back to its own variable, and one whose copy runs an
-  authored `Clone`, still moves at its last use. A tuple, record,
-  nested-payload or `let` pattern copies the parts it binds, and the
-  variable keeps its value until its scope ends.
-- A record literal evaluates its `..base` before its fields, wherever the base
-  is written, as `hew fmt` writes it. `Q { ..q, a: { q.b = 99; 7 } }` used to
-  read `q` after the field and carry `99`. A base moved out of a variable
-  that a field assigns keeps the value the variable had.
-- A call no longer copies an argument because a later argument is a call or
-  names another variable: `inspect(p, text)` and `read(t, one())` lend `p`
-  and `t` instead of running their authored `Clone`. A later argument that
-  changes the first one still leaves the call the value it was given.
-- A variable passed to a `consume` parameter, declared or inferred, moves
-  after the arguments that read it, so `eat(d, d.n)` runs no `Clone` and
-  `v = grow(v, v.len())` grows the vector in place. One that a later
-  argument changes, as in `eat(v, v.pop())`, is passed as it was, and so is
-  actor state, which a call may change without naming it.
-- A consuming trait method called on a generic or `dyn` receiver may read the
-  receiver in its arguments, as on a concrete type:
-  `request.respond(request.label())` no longer reports a use after move.
-- A destructuring `for` loop such as `for (k, v) in pairs` copies each item
-  at most once, and not at all when it consumes the collection. It used to
-  run an authored `Clone` two or three times per item.
-- Reading a field of a vector element or map value, or calling a borrowing
-  method on one, no longer runs the element's authored `Clone`: `v[0].n`,
-  `m[k].n` and `v[0].show()` lend the element as 0.14.0 did. A read whose
-  value is kept still copies it once.
-- A vector repeat `[x; n]` moves a temporary `x`, or a variable read for the
-  last time, into its last element, so it runs an authored `Clone` `n - 1`
-  times rather than `n`.
-- Reading a field of an element that holds an `Rc`, or calling a borrowing
-  method on one, no longer copies the element: `v[0].r.strong_count()` counts
-  the holders the program made, not one more.
-- The help for `unwrap`, `unwrap_or` and `??` on a `Result` shows how to recover
-  with `handle`. It used to suggest `??`, which takes only an `Option`.
-- `compileToSandboxBytecode(source)` from `@hew-lang/wasm` works without its
-  second argument, as the README shows. It used to throw a `TypeError`.
-- `hew-wasm-run --stdin -` gives a program the command's own standard input, and
-  a wrong option prints the usage instead of a stack trace.
-- `hew new` no longer warns when git is not installed.
-
-## [0.15.0-rc1] - 2026-12-27
+## [0.15.0] - 2027-01-01
 
 ### Added
 
+- `std.crypto.sign` has an `Algorithm` that a program can choose while it runs,
+  such as from configuration: `MlDsa65Ed25519`, the default, or `Ed25519`.
+- Experimental: Hew compiles and runs inside a web page, with no server and no
+  LLVM. `@hew-lang/browser-compiler` turns source into a WebAssembly module and
+  returns the checker's diagnostics. The module runs with `@hew-lang/wasm-host`
+  and the `hew_runtime.wasm` in the compiler's package, actors and supervisors
+  included. The code it writes is not optimized, so a program that spends its
+  time in tight loops runs several times slower than one built with
+  `hew build --target wasm32-wasi`, or worse. Sockets, HTTP, processes,
+  distributed nodes and C code are refused with an error.
+  Browsers give WebAssembly about 1 MB of stack, so very deep recursion ends
+  the program with the browser's own error, `Maximum call stack size exceeded`
+  in Chromium, where a native build reports `StackOverflow`. Node runs the same
+  module normally with `hew-wasm-run`.
 - Traits can be implemented for tuples and fixed arrays, so `(1, 2).area()`
   works, and `impl<A: Area, B: Area> Area for (A, B)` gives a pair the trait
   when both parts have it. Only the package that declares the trait can do
@@ -551,8 +233,969 @@
   `hew test --watch` replace `hew watch`. `hew --help` groups the commands
   by task.
 
+### Changed
+
+- An impl that targets a bare type parameter, `impl<T> Trait for T` or
+  `impl<T> T`, is reported by the checker as `E_BLANKET_IMPL`, with the rest of
+  the program's errors, instead of failing later in lowering.
+- Copies of `Vec`, `HashMap` and `HashSet` share one backing and detach one
+  level on a shared write, so copying, sending, looping and capturing are
+  O(1). Writes through a `var` binding's fields, vector elements and map
+  entries happen in place when the storage is unique, including rows that own
+  resources. Compound writes evaluate each index once.
+- Direct calls borrow parameters the callee only reads and transfer the owner
+  when it changes or keeps the value, so `v = add(v, i)` reuses unique storage
+  and `s = s + t` grows like `s += t`. No signature changes are needed.
+- Actor timers keep their periodic phase while they wait for capacity, and
+  Observe reports destination refusals and timer rejections separately.
+
+### Changed (breaking)
+
+- `quic.new_client()` checks the server's certificate against the bundled
+  public authorities. `quic.new_client_with_ca(pem)` trusts a private authority,
+  and the new `quic.new_insecure_client()` accepts any server. See
+  [BREAKING.md](BREAKING.md#behaviour-changes).
+- `hew pkg install` refuses packages without the signatures it needs unless you
+  pass `--allow-unsigned`; packages from the official registry always need the
+  registry's signature, and packages take compiler flags from a known list. See [BREAKING.md](BREAKING.md#behaviour-changes).
+- Password costs and template nesting have limits, the HTTP client
+  no longer follows a redirect from HTTPS to HTTP, and log messages stay apart
+  from their fields. See
+  [BREAKING.md](BREAKING.md#behaviour-changes).
+- `std.crypto.sign` signs with ML-DSA-65 and Ed25519 together (RFC 10073) by
+  default, and such a signature is valid only when both parts are. Its key and
+  verification functions have changed. See
+  [BREAKING.md](BREAKING.md).
+- Cluster nodes and authorities sign with ML-DSA-65 and Ed25519 together. The
+  node and wire protocol is version 16, and every node needs a new key and
+  enrolment. Peers on an earlier protocol, such as 0.15.0-rc1 to rc4, are refused.
+  See [BREAKING.md](BREAKING.md).
+- The first Ctrl-C or SIGTERM now ends `main` in a program with actors. In
+  0.14.0 it closed listeners and refused new calls from `main`, but `main`
+  itself ran on: a `sleep`, a loop or an `io.read_line()` kept the program
+  open until it finished or a second Ctrl-C skipped all cleanup. `main` now
+  ends where it waits or at its next loop check. Its `defer`s and closes run,
+  its actors finish the messages they accepted, and the stop hooks run.
+- A `main` that has called `os.wait_for_shutdown()`, waited for a connection,
+  opened `os.shutdown_signal()` or called `shutdown()` still decides for itself
+  when to end. It can now keep calling its actors, and start processes and
+  connections, until it returns, so it can save something at the end.
+- After a `shutdown()` in a handler, any other `main` ends quietly at the next
+  new work it starts, where that work used to fail with an error. A call to an
+  actor that it has just started counts, so a loop that starts one each round
+  ends too.
+- A monitor or link on a named actor of another node keeps the grant it was
+  made under while it lasts, also after the handle is gone. It counts toward
+  `HEW_NODE_GRANT_LIMIT`.
+- A stop or a terminate reaches a supervised role in the cases where a restart
+  delay or an earlier stop used to hide it, and a `transient` nested supervisor
+  restarts after a `terminate`. See
+  [BREAKING.md](BREAKING.md#behaviour-changes).
+- A private actor method that can fail with a state field moved out is refused
+  when its caller could carry on and read the empty field. See
+  [BREAKING.md](BREAKING.md#source-changes).
+- A constant is computed as the running program computes the same expression.
+  A constant that mixed integer widths could have another value without an
+  error. See [BREAKING.md](BREAKING.md#behaviour-changes).
+- Set members started together join their set, and so take their stop order,
+  in the order their `init` finishes rather than the order their starts began.
+- `frames(stream.Lines {})` refuses a line longer than 1 MiB as
+  `CodecError.FrameTooLarge`.
+- The `where` clause of a trait method binds any method that fills a trait
+  object's slot without coming from an impl of the trait, such as an inherent
+  method or another trait's method of the same name. A type that does not
+  satisfy it can no longer become a trait object of the trait.
+- A method that two traits implemented for an alias both provide is ambiguous
+  on the alias, `E_AMBIGUOUS_METHOD`, even when the alias's target has a
+  method of that name. The target's method was called instead.
+- A trait that is its own supertrait, directly or through other traits, is
+  refused with `E_SUPERTRAIT_CYCLE`, once for each group of traits that reach
+  one another, at its earliest-declared trait, naming the cycle.
+- Remote admission refuses two peers that number two same-typed `#[wire]`
+  fields or variants the other way round, with `LookupError.TypeMismatch` at
+  lookup and the incompatible-offer error at a session offer. They were
+  admitted and exchanged the values. Metadata schema fingerprints now cover
+  member keys.
+- A service contract names each payload type by its declaration name alone,
+  and refuses one that reaches two types with one name, such as
+  `orders.Event` and `audit.Event`, with `E_WIRE_SERVICE_CONTRACT`. Adding such
+  a handler used to rename the existing payload and break existing clients.
+- `string.repeat` and `pad_left`/`pad_right` with a length that cannot be
+  allocated trap the actor with `HeapExceeded` instead of aborting the process.
+- A `#[max_heap]` actor counts extern string, bytes and collection results,
+  offloaded and native I/O results, codec results, interceptor metadata,
+  `split`, `lines`, regex captures and a pending `mailbox(self, after:)`
+  message against its budget, so a program near its limit can trap where it
+  used to run.
+- A `#[max_heap]` actor pays for the ring a `std.deque.Deque` grows and the
+  fields a `std.encoding.protobuf.Message` holds, in state or in a local. A
+  push or set it cannot hold traps the actor with `HeapExceeded`; both grew
+  without limit before.
+- The C ABI's `hew_deque_push_front`, `hew_deque_push_back`,
+  `hew_proto_msg_set_string` and `hew_proto_msg_set_varint` are now
+  `_checked` forms that return `0`, or `HEAP_EXCEEDED` with the deque or
+  message unchanged when a `#[max_heap]` actor cannot hold the growth.
+- An `#[offload]` or `#[blocking_on]` extern function whose parameter or result
+  is not `Send`, such as `Rc<T>`, `Weak<T>` or a record or collection holding
+  one, is refused with `E_OFFLOAD_SIGNATURE` or `E_BLOCKING_ON_SIGNATURE`
+  respectively. The job's copy was released on a blocking-pool thread while the
+  caller could still use the original, so the non-atomic count could be updated
+  from two threads at once.
+- `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
+  follows from `remaining()`, and refuses header lines that other HTTP servers
+  can read as different headers.
+- `std.net.http.codec` refuses a request or response with more than 256 header
+  lines as `TooLarge`, as it does a head over 64 KiB. A read loop reads every
+  line again after each read, so a client that sent thousands of short lines,
+  then a byte at a time, could use many seconds of a server's CPU.
+- `std.net.http.codec` refuses a `Content-Length` of more than 19 digits,
+  leading zeros included, as `TooLarge`. HTTP allows that padding, but a
+  client could send 65,000 zeros and make each later read check them again.
+- A node closes a connection whose peer reads nothing for 10 seconds, and limits
+  the unsent data it holds for each peer to 64 MiB.
+- A remote client that the cluster has forgotten after an outage must look its
+  actors up again.
+- `--locked` refuses a `hew.lock` whose local packages no longer match their
+  manifests and checksums each installed registry package on every build. On
+  Windows, a path dependency copied instead of linked may no longer hold a
+  symbolic link or junction.
+- A generator is `Send` only if every value alive at a `yield` is, a binding
+  moved away earlier in its scope included, and so is the first value of a
+  `_`-prefixed name that the same scope binds again; declare that value in
+  an inner block. Generic recursion is checked
+  for `Send` and waiting in every instance it builds; when the instances
+  cannot all be listed, the call is refused.
+- A generic function that forks a block over a generator holding a value of
+  its type parameter, as in `fork { g.next() }`, is refused in each instance
+  whose type is not `Send`, such as an `Rc`. It compiled before.
+- A generic closure, such as `|<T> consume x: T| { ... }`, that forks or
+  sends a generator holding `x` is refused whatever it is called with,
+  because a generic closure's instances are not listed. It compiled, with an
+  `Rc` too. Write it as a generic function.
+- A transport stream's `lines()` reports invalid UTF-8 as
+  `.Err(IoError.InvalidUtf8(error))` and ends, where it used to fault.
+- Decoding a finite number past the `f32` range into `f32` is
+  `.Err(DecodeError.Range)`, where it used to be `.Ok` with an infinity.
+- `gzip_decompress` returns every gzip member, and `gzip_decompress`,
+  `zlib_decompress` and `deflate_decompress` refuse bytes after the compressed
+  data as corrupt input. Trailing bytes used to be ignored. Zero padding after
+  the last gzip member is still accepted.
+- `string.to_float()` results are correctly rounded, so some values differ in
+  the last bit, and a magnitude past the `f64` range is an infinity rather
+  than a hang, a trap or NaN.
+- `stream.forward_io` fails with `IoError.TimedOut` or `IoError.Cancelled` when
+  a write stops partway, where it used to return success.
+- A QUIC stream whose send timed out or was cancelled is reset, and later
+  sends on it fail.
+- `brew install hew-lang/hew/hew` gives finished releases, and
+  `hew-lang/hew/hew-next` release candidates too. `hew` used to follow
+  candidates.
+  The [migration guide](BREAKING.md#hew-0150) gives the old code, the new code
+  and the diagnostic for each change.
+
+- **Traits and generics:** impls involving `instant` are refused
+  (`E_IMPL_RECEIVER`, `E_CONFLICTING_IMPL`, `E_TRAIT_BOUND`); a type
+  satisfies a trait without an `impl` only by declaring every method with the
+  trait's receiver; impl signatures must match the trait
+  (`E_TRAIT_IMPL_SIGNATURE`); trait arguments must meet the trait's bounds;
+  `impl Send` and `impl Sync` are refused (`E_DERIVED_PREDICATE_IMPL`);
+  `Frozen` is no longer built in; a trait method's `where Self: ..` clause is
+  proved, for written bodies as for defaults; a type satisfies a subtrait only
+  where its own supertrait impls apply; defaults that compare need `Eq`; a borrowing default cannot call a
+  consuming one on a value with no copy; a call inside a trait default runs
+  that trait's method; ordering a still-open type needs `PartialOrd`;
+  `indirect enum` derives no ordering; a call must settle every type
+  parameter; unbounded specialization is refused in uncalled code; a generic
+  annotation needs its arguments; and a type that contains itself through an
+  associated type is `E_RECURSIVE_TYPE`.
+- **Closures and captures:** a closure that takes a captured value with no
+  copy runs once (`E_OWN_USE_AFTER_MOVE`, `fn[once]`); a lambda actor cannot
+  rename a captured payload with no copy (`E_USE_AFTER_CONSUME`); a closure
+  that can run again needs a copy of a captured `T` (`E_TRAIT_BOUND`); a
+  callable type needs `fn[send]` to cross a boundary; and `HashMap.update`
+  takes `fn(consume V) -> V`.
+- **Resources, matches and results:** a discarded `Result` is refused at the
+  end of a branch or loop body and in `fork` and `defer` (`E_RESULT_DROPPED`);
+  matches on another package's open enums need `_`, and the standard
+  library's error enums, `ActorError`, `TrapKind` and `CrashKind` are open;
+  `#[opaque]` handles move; cleanup and runtime hooks cannot wait; only an
+  inherent impl supplies `close`; a `#[linear]` value given to `_` is
+  `E_MUST_CONSUME`; machines hold only data; and named regex groups bind
+  through `as m`.
+- **Actors and concurrency:** mailboxes default to 1,024 messages and 1,024
+  waiters, with options in a `mailbox { ... }` block; `on_full: .Wait` and
+  `.DropNewest` are removed; `ActorError` gains `Full`; `receive gen fn`
+  streams yield `Result` items; a written `Generator` is local-only; `race` is
+  removed; interceptors wait only through `call.proceed()`; lambda actor
+  handles lose `.send`; supervisor pools become `children` sets; `CrashInfo`
+  gains `stage`; `Node.publish` and `Node.lookup<A>` replace
+  `Node.register`, `whereis` and untyped lookups, with `PublishError`;
+  `#[offload]` calls return `Result<T, OffloadError>`; and `with` is a
+  keyword.
+- **Numerics and constants:** division by a constant zero, out-of-range
+  constant shifts, invalid constant durations, negative or out-of-range
+  constant indices and invalid protobuf field numbers are refused, and
+  `instant` does not satisfy `Num`.
+- **Standard library API:** `fs.IoError` replaces `io.IoError`;
+  `IoError.Other` and `NetError.Other` become `Message`; node, config,
+  stream, codec, metrics, process, OS, path, HTTP, SMTP, compression,
+  MessagePack, CSV, URL, password and JWT errors have new variants;
+  `Connection.recv()` and transport streams yield `Result` items;
+  `client.set_timeout`, `dns.resolve_timed` and `dns.lookup_host_timed` give
+  way to a `timeout:` argument; `path.combine` is `path.join`;
+  `string.lines()` drops the empty last line; `HashSet.clone()` needs
+  `T: Clone`; `HashSet` iterates as `HashSetIter<T>`; and seven built-in
+  metric names are reserved.
+- **Attributes, imports and syntax:** importing a private name is refused;
+  private trait methods stay in their module; a quoted file import binds its
+  file name (`E_IMPORT_BINDING_COLLISION`); compiler-only attributes and
+  `#[returns_receiver]` are `E_UNKNOWN_ATTRIBUTE`; attribute arguments are
+  checked; a parenthesized record literal name is a syntax error; a variadic
+  `extern` is written `, ...`; and distributed operations are refused on
+  WASI.
+- **Tooling warnings:** `hew wire check --against` fails on new required
+  fields and unreserved removals, and `repeated_detach`,
+  `invalid_stdlib_literal` and `dead_error_handler` are on by default.
+- **Copies and `Clone`:** an authored `impl Clone` runs for every copy that
+  clones, including where a body copies a borrowed parameter (declare it
+  `consume` to avoid the copy); collections are copy-on-write; a resource
+  passed to a `consume self` default closes when the default returns; a `_`
+  arm closes a resource it ignores; and `HashMap.update` and compound writes
+  fault without reinserting a taken key.
+- **Numbers:** float `math.min` and `math.max` follow IEEE 754-2019 on every
+  engine and optimization level, `vec.min` and `vec.max` skip NaN and order
+  the zeros, and `"-0.0".to_float()` returns `-0.0`.
+- **Actor runtime:** timers follow the destination's overflow policy and
+  `#[every]` keeps at most one pending tick; obligated calls are never
+  discarded; `waiters: 0;` refuses parking; `ActorError.Refused` reports
+  `CallOutcome.Ran`; crash reports carry a delivery stage; actor generator
+  streams start at their first pull; I/O inherits deadlines; transport reads
+  report `fs.IoError`; a failing `close()` during cancellation is the primary
+  fault; open wire enums accept unknown tags; children sets return refused
+  keys; the deterministic clock starts at the Unix epoch; and untraced relays
+  forward trace identifiers unchanged.
+- **Standard library behaviour:** encoders share the decoders' depth limit of
+  127; OS errors carry their description; child working directories fail
+  alike on every host; HTTP header names are checked; `regex.new` bounds
+  search memory at 256 MiB; `msgpack.to_json` refuses non-finite numbers;
+  `path.absolute` and `path.glob` fail closed; and the largest `CodecError`
+  payload grew by eight bytes.
+- **Command line and packages:** package commands moved under `hew pkg`,
+  `hew watch` became `--watch`, `hew check --fix` became `hew fix`,
+  `hew check --explain-cow` became `hew query cow`, and `hew tool live` is
+  removed; machine output is `--format json` and `HEW_FORMAT` selects it
+  wherever a command offers it; failures exit with 5 or 2 and carry a code;
+  builds optimize by default; commands install missing dependencies;
+  `hew eval` keeps values and has no default time limit; whole packages are
+  checked; `hew test` fails on unresolved imports and leaves out unlisted
+  nested packages; `hew add`, `hew update`, `hew pkg install` and
+  `hew pkg outdated` follow the registry and the lock; a root `path` decides
+  a package's source; diagnostics use relative paths and
+  `E_MODULE_NOT_FOUND`; the browser sandbox stops at 512 MiB; and the
+  processor example can answer 429 earlier.
+- **Distributed peers:** wire protocol 15 refuses older peers; service
+  contracts are structural and limited to 256 operations and 65,408 bytes
+  for peers; and open enums change layout.
+- **C embedders:** about 400 runtime exports that no compiled program calls
+  are gone, including the C actor, mailbox, supervisor, cluster, timer-wheel,
+  tracing, scheduler-metrics, Arc, iterator and actor-group APIs and most
+  typed vector entry points; collection mutators take the address of the
+  handle; and several runtime signatures and status codes changed.
+- **Rust crates using Hew's libraries:** `hew-cabi`, `hew-auth`,
+  `hew-runtime` and the compiler crates add, rename and remove public
+  variants and fields.
+- **Sandbox and browser hosts:** regenerate sandbox packages, and give a
+  custom `UnicodeBridge` `stringToUpper`, `stringToLower` and `stringTrim`.
+
 ### Fixed
 
+- A program that uses `hew.db.postgres` links on Windows. The build stopped with
+  "undefined symbol: GetUserNameExW".
+- A function that passes a closure or a `dyn` value to an actor and waits
+  nowhere else compiles. It stopped with "resumable destruction lacks caller
+  continuation".
+- `link`, `monitor` and `unlink` act for the actor whose code calls them in
+  `init`, in an `#[on(start)]` hook and in a task the actor forks. They acted
+  for the actor that spawned it, so that actor received the notice or the
+  crash, and answered `LinkError.NoContext` when `main` did the spawning or a
+  task made the call.
+- An actor with `#[max_heap]` can take strings, lists, maps and other owned
+  values as `init` arguments. They were left in the memory account of the actor
+  that spawned it, so the program aborted or stopped responding when `init` or
+  a later handler changed or dropped them. An actor that can't hold the
+  arguments is now refused with `HeapExceeded` before `init` runs.
+- An item from a byte stream that a package's C code makes counts against the
+  `#[max_heap]` limit of the actor that reads it. It didn't, and the program
+  ended when the actor released the item.
+- A cluster subscription can move to or from an actor with `#[max_heap]`, as a
+  field or as an argument for `init`. The program ended without a message, or
+  the new actor was refused with `HeapExceeded`. Its queue is foreign state,
+  which the limit doesn't count.
+- A supervisor's arguments, and the keys of its members, no longer count
+  against the `#[max_heap]` limit of the actor that started it. Starting
+  several supervisors could end that actor with `HeapExceeded`, or stop the
+  program when a child changed an argument.
+- Decoding into an actor with `#[max_heap]` keeps its memory account right when
+  an element is left out of the result, and so does an `Rc` cycle made by the
+  initializer of a field, an error that a one-way message leaves to its actor,
+  and the partial text of a list or map whose element panics in its `Display`.
+- A generator passed to `init` keeps working after the actor that spawned the
+  new one has ended. The `Rc` values of its running task were released with
+  that actor.
+- A fault of the runtime on a worker thread ends the program with a message
+  instead of leaving it waiting.
+- A program with a `#[background]` actor waits for a child that crashes as
+  `main` returns. It could end before the supervisor decided to restart the
+  child, and then exited 1. A program could also end, or stop with "program
+  cannot finish", just as a restart delay ran out.
+- A program with a `#[background]` actor waits for the replacement of a child
+  that `stop` or `terminate` ended. It ended while the replacement's `init`
+  still waited. A group restart under way when `main` returns also brings back
+  every child it takes, when a `#[background]` one of them is slow to stop or
+  start, and so does a nested supervisor that returns after a delay.
+- A Ctrl-C or SIGTERM that arrives just before `main` starts to wait ends
+  `main` there. When the stop finished what `main` was about to wait for, such
+  as a call to an actor whose listener loop it ended, `main` could take the
+  result and run on.
+- Setting a key again on a template context replaces its value, `mime` reads file
+  extensions in any case, `std.encoding.csv` takes time in proportion to its
+  input, and closing a QUIC endpoint no longer waits for its peers.
+- `hew fmt` replaces a file in one step, so an interrupted run leaves it whole.
+- `hew test`, `hew run --deterministic` and `hew generate` no longer use all of
+  the memory on a generic function that calls itself with its arguments in
+  other orders, or on callbacks that a chain of functions wraps more than once.
+- A generator that waits at a `yield` follows the cancellation of whoever reads
+  it next. One first read inside a `scope within` failed with a deadline fault
+  at every read after that scope's time had run out, also outside the scope.
+  `terminate` also couldn't end an actor whose turn computed in a generator that
+  an earlier turn had started. A generator that yields in a `scope` of its own,
+  or that forks, still belongs to the reader that started it, and a `select` or
+  `try_recv` doesn't change its reader either.
+- A program that handles a generator's fault and reads the generator again gets
+  that fault again, as from a failed pipe. The read ended its program, handler
+  or task without a message, with exit status 0 for a program, or crashed. If
+  the reader's own cancellation or time limit ended the body, the generator is
+  finished and the next read finds no item.
+- A `try_recv` on a generator that waits for an actor no longer leaves that wait
+  registered as the caller's, which could report a wait cycle that did not
+  exist. A read that does wait for a moved generator now finds a real cycle.
+- Moving a generator to an actor after its body has finished an `await` no longer
+  uses freed memory.
+- `try_recv` of a string or bytes item from a generator no longer aborts the
+  process in an actor with `#[max_heap]`.
+- In the browser VM, a generator runs only while something reads it, and
+  `try_recv` returns an item that is ready at once. A generator that waited ran
+  on without a reader, `try_recv` found nothing, and a handled fault of a
+  generator could still end the program with exit status 1.
+- A read that a time limit or cancellation ended just after the generator had
+  published its item no longer crashes the program at the next read.
+- Dropping a generator that waits in a `scope within` whose time has run out now
+  cancels the rest of its body. The drop waited until the body had finished, and
+  in the browser VM it still does.
+- A crash of a replacement in its `init` is reported with the role it was made
+  for, such as `supervised as App#3/worker`, and appears in the crash list that
+  `hew observe` shows. The report named the supervisor as the failed actor.
+- A program that exits 1 because of a crash nobody recovered always says so, with
+  the number of crashes. The last line was missing when `terminate` or the
+  program's end cut a restart, and when a stop hook failed.
+- A program recovers from any number of crashes that wait for their restart at
+  the same time. From the 65th on, each such crash counted as unrecovered, so
+  the program exited 1 although every child came back.
+- A supervisor with thousands of children restarts them faster. The time for a
+  group restart, or for a crash or stop of many children at once, grew with the
+  square of their number, and now it grows with the number.
+- Several restarts of one supervisor at the same time no longer lose a child or
+  miscount a crash. It took a restart delay or a slow `init`, together with
+  another crash, a `stop` or a `terminate`:
+  - Stopping a child that waited out its delay could leave a sibling down that
+    had crashed too, although its kind brings it back.
+  - A crash could count as unrecovered, so that the program exited 1, although
+    its child came back. The other way round, a crash could count as recovered
+    although a `stop` had ended its restart.
+  - When a member of a `children` set failed in its `init` during a group
+    restart, children that were already back could be restarted once more.
+  - A call to a child, `restarted` and `stopped` could take a child for gone
+    that was still to come back, or the other way round.
+  - A child that crashed with the restart budget spent read as gone, and its
+    supervisor gave up, although a sibling's restart delay was about to end in a
+    group restart that takes both.
+  - When a shutdown cancelled one restart of a group, another that was still to
+    run left the children both take down, and counted their crashes as recovered.
+- A `stop` during the rebuild of a supervisor that gave up without a crash runs
+  the stop hooks of the new children whose `init` has finished. They used to end
+  without them. A child whose `init` is still running is cancelled, as before.
+- `terminate`, and a `stop:` bound on a supervisor above, cut the stop hook of a
+  dynamic child that its stopping supervisor refused. The stop used to wait for
+  the whole hook, however long.
+- When a program cannot finish, or its shutdown deadline passes, `main` and the
+  waiting handlers are cancelled before the children they wait for read as gone.
+  Code after a `restarted` could run although the program was already ending.
+- A SIGTERM that reaches a program just as it finishes no longer kills it
+  before its last output and its exit status. A second signal still ends it at
+  once.
+- `shutdown()` and SIGTERM end a program whose supervisor and a supervisor
+  below it both restart children. With one more crash waiting for its restart,
+  the runtime failed and the program never exited.
+- A supervisor that gives up always says so, on stderr and in traces. When a
+  `terminate` arrived at the same moment, the report could be missing.
+  A nested supervisor that its parent leaves down also has its
+  `supervisor_escalate` trace event again.
+- The trace events and stderr lines of a supervisor tree appear in the order the
+  decisions were made. When two children crashed at the same moment, a
+  supervisor's restart could follow its own give-up, or a give-up could follow
+  the one that it caused. A program that calls `exit` also writes the reports
+  that were still due, and a supervisor that gives up no longer waits for a slow
+  reader of stderr before it ends its children.
+- A nested supervisor whose restart was cancelled because the program is ending
+  no longer counts against its parent when it gives up. The parent could give up
+  too and stop children that still had work.
+- A socket's read or write timeout limits only the time spent waiting for the
+  peer. On a busy machine, a write could report `SendError.WriteTimedOut`
+  before it was tried, a read or write could time out although its socket had
+  become ready in time, and closing a sink with nothing left to send could end
+  the program with `TCP I/O timeout`.
+- On Windows, `irm https://hew.sh/install.ps1 | iex` no longer closes the
+  PowerShell window when Hew is up to date or the install fails, and no longer
+  leaves strict mode and `$ErrorActionPreference = "Stop"` on in the session.
+  Run as a file, the script still exits 1 when it fails.
+- A child that waits with `restarted` on a nested supervisor above it, while
+  that supervisor stops it for a group restart, no longer hangs the program.
+  The child is ended at once and the restart finishes.
+- A program that is stopping now refuses new network clients at once, over TCP,
+  WebSocket and QUIC as it already did over HTTP. Before, a client could still
+  connect while the program finished its work, and then waited for an answer
+  until the program exited.
+- A `defer` in a cancelled function now runs to its end when it sends a
+  message, as with `mailbox(leases, on_full: .Reject).release(id)`. Such a
+  message from an actor that `terminate` ended used to be lost, together with
+  the rest of the `defer`, and one sent after a `scope within` deadline was
+  refused. An actor that such a `defer` starts now runs too, and a generator
+  that it reads yields to its end.
+- A shutdown deadline no longer cuts a `defer` that runs for more than a
+  second.
+- After Ctrl-C, a `defer` or stop hook that takes longer than a second says
+  what the program is waiting for.
+- `hew run --watch` passes Ctrl-C and SIGTERM on, so the program's `defer`s and
+  stop hooks run, and the watch then ends.
+- An interrupted `hew test` removes its temporary directories.
+- `hew live` asks for a restart when an edit changes the `hash` or `eq` of a
+  type that a map or set has as its key, or a function either of them calls.
+  Before, it applied the edit, and maps the program already had could miss the
+  keys they held.
+- An actor with a heap limit no longer crashes with `HeapExceeded` far below
+  that limit when a value from another actor arrives at an address the actor
+  has just freed, as while it grows a vector.
+- `hew eval` writes everything a line printed before it answers the next line
+  or ends. On a busy machine the output of the last line could be lost.
+- A crash asked for from another thread, such as a call refused by the
+  receiver's `#[max_heap]`, is no longer lost when the actor is just becoming
+  idle. It was recorded as a clean stop: nothing reported it, and a program
+  with no other failure exited 0.
+- `restarted(role)` right after a call answered `Trapped` because of the
+  receiver's `#[max_heap]` waits for the replacement. It could return before
+  the supervisor knew of the crash, so the next call was answered `Dead`.
+- A monitor's notice that an actor ended is handled before a call made because
+  of that end. On more than one worker the call could be handled first.
+- A socket write that timed out while the socket became ready again could
+  freeze all of the program's network I/O.
+- A program that ends while a supervisor restarts a group can no longer hang
+  when a child that the restart left behind, after failing to stop it, waits
+  for one of the group's roles.
+- While a nested supervisor starts, a child whose restart budget is already
+  spent is reported as `Restarting`, as it is once the subtree runs, because
+  the parent can still bring it back. It was reported as `Dead`, for good.
+- A child that crashes while its supervisor is still starting no longer reads
+  parts of the supervisor that are being written.
+- A `spawn` into a supervisor's set that waits behind a group restart when the
+  supervisor is stopped always answers `.Stopping`. It could answer `.Ok` with
+  an actor that was already being stopped.
+- A node that stops while a peer is linking to one of its actors no longer
+  waits out its five-second limit for accepted requests. An actor that ended
+  during a node's stop also kept its worker waiting until the stop was over.
+- An actor whose link with a peer's actor is still being set up when its own
+  node stops no longer crashes as if the peer had been lost.
+- When a connection between nodes drops and comes back, a monitor reports how
+  its target really ended. Before, it could report `MonitorLost` if the program
+  no longer held the target's handle, or if a named target had ended while the
+  connection was down.
+- An actor linked to one on another node no longer crashes when the connection
+  returns if the other actor stopped cleanly or unlinked in the meantime. If
+  the other actor crashed, the link reports that crash and not a partition.
+- When a member of a `children` set faults in `init` while its group restarts,
+  the children after it start again. They stayed down, and a program that waited
+  for one could not finish.
+- `stop` waits for the rebuild of a nested supervisor whose child crashed before
+  the parent had taken the new subtree in. It cut the rebuild, so a program that
+  had recovered could exit with status 1.
+- A program whose replacement `init` awaits a task that starts a member of its
+  own supervisor is reported as a stall at its end. It hung with no report.
+- `stop` answers a member start `Stopping` when the `init` of a restarting child
+  waits on it, whenever the stop comes and also from a supervisor above. A stop
+  that came after the start, or reached a nested supervisor, waited for ever.
+- `stop` and `terminate` of a child below a supervisor that is being replaced
+  reach the child that the new supervisor starts, and `stopped` waits for that
+  child. The request was lost, and `stopped` answered for the old child. The same
+  holds for a request that already waited when the replacement began.
+- A restart is refused only when one intensity window holds it and too many
+  others. One that began before earlier restarts were charged could be refused
+  although no window held them all.
+- A replacement that a stop or the program's end makes unwanted, and a
+  `children` member stopped as it joins a set with `stop: 0s`, run no stop
+  hook. Neither was ever in service.
+- The line that says a supervisor gives up is written when it does. It could
+  appear although a stop had come first.
+- A supervised actor whose replacement panics in `init` reports the panic.
+- Trace events and crash reports name a supervisor by its type. A crash
+  report always gives the full path from the top-level supervisor, also while
+  the parent restarts or stops the subtree.
+- A host program that shuts the runtime down no longer has its `permanent`
+  children rebuilt as they stop.
+- A program that is stuck behind a stop always reports its stall. The report
+  could be missed when another call used the supervisor at that moment.
+- A nested supervisor that its `stop:` bound cuts ends as `Terminated`, as an
+  actor does. `stopped` and a monitor read `Stopped`.
+- A program that ends while another thread stops a supervisor no longer waits
+  forever for that supervisor. The stop could hand its last work to the
+  scheduler just as the scheduler's threads left.
+- Ending the runtime frees an actor that was still waiting for its turn when
+  the scheduler's threads left. It was reported as non-quiescent and leaked.
+- In the browser, a stop or a terminate of a supervised role reaches the same
+  incarnation as in a native program while a supervisor is being replaced. It
+  could be lost, end the wrong incarnation, or leave `stopped` answering for an
+  old one.
+- A program could, very rarely, end with "program cannot finish" while an actor
+  that had waited in an ordinary function was about to go on.
+- Traces record every `crash` and `stop` of an actor. They left out the crash of
+  an actor with a `#[on(stop)]` hook and most requested stops. A nested
+  supervisor that gives up records `supervisor_escalate` again.
+- `hew observe` keeps a crash with its role after a supervisor above it is
+  replaced, and shows a replacement that crashed in its `init` under the role it
+  was made for. Both were listed as actors of their own below the tree.
+- A program that ended while one of its supervisors was still stopping could
+  read an actor that the supervisor had just freed.
+- `monitor` and `link` on a supervised child no longer fail with a send error
+  when two children in a row end just as the call looks for one. From another
+  node, they no longer report a crashed child as stopped when its replacement
+  starts during the call.
+- `monitor` and `link` from another node hear how an actor ended when it ends
+  during the call. A `monitor` heard that the actor was lost, and a `link`
+  treated the end as a lost connection.
+- `monitor` on an actor that is still closing its resources reports a crash if a
+  close fails. It could report a clean stop.
+- `hew observe` shows for how long a cluster link has been quiet. Its `ACTIVE`
+  column showed when the link was last active, counted from the program's start.
+- A task no longer gives way to another while a C function that called back
+  into Hew is still running, whatever the C function was built with. If its
+  code had no unwind tables, as in a Rust library with `panic = "abort"` on
+  macOS, another task could run in the middle of the C function.
+- An HTTP server answers 413 as soon as the program reads the body of a request
+  whose `Content-Length` is over the limit, without waiting for the body. It
+  answers 400, not 500, when a client ends its body early or sends a malformed
+  one.
+- An `impl` that names an associated type its trait does not declare, such as
+  `type Output` in `impl Add for Point`, gets an ordinary error. The compiler
+  reported an internal error before.
+- An actor handler that takes a state field and then returns or panics on
+  every path no longer has to put the field back at an end it never reaches.
+  Each `return` is still checked.
+- `Vec<()>` can be indexed and sliced directly, as it already could be in
+  generic code.
+- An `#[on(crash)]` hook that assigns a state field the failed turn left empty
+  no longer closes a value that never existed.
+- An actor can call one of its own generic methods while a state field the
+  method does not use is moved out. The compiler stopped with an internal
+  error.
+- In the browser playground, replacing or clearing a character held in a
+  collection no longer stops the program with an internal error when another
+  copy of that character is in use. A bounds fault now names an index beyond
+  2^53 exactly.
+- In the browser playground, an `Rc` cycle left by the initializer of an
+  actor's field is released when that actor ends, as in a native program. It
+  waited for the actor that started the new one. An actor whose first state is
+  over its `#[max_heap]` limit is refused. The program stopped there with an
+  internal error.
+- `hew fmt` formats a file with a `///` comment inside the attribute of a macro
+  call. It refused the file, because the comment swallowed the rest of the
+  attribute.
+- `hew fmt` keeps a list on several lines when an item has type arguments, as
+  in `make<A, B>(x)`. It joined the list onto one line.
+- `hew fmt` formats a record whose `..base` has a comment beside it or fields
+  after it, and `82 .e7`, a field named like an exponent. It refused these files.
+- A constant can use `%` on floats, and a `<<` in a constant drops the bits
+  that leave the type, as it does elsewhere. Both were refused.
+- A closure can use the value that a catch-all arm of a `match` or an arm of a
+  `select` binds, as in `other => items.map(|item| item + other)`. The compiler
+  stopped with an internal error.
+- A program with a nested supervisor that its parent stops during a group
+  restart no longer ends, rarely, with "program cannot finish".
+- A nested supervisor stopped by its parent no longer reads one of its own
+  actors after another thread has freed it.
+- `hew live` asks for a restart when an edit adds or removes the `close` or the
+  `Clone` of a type that running actors hold. It used to apply the edit, and
+  the program could abort when it replaced or copied a value it already held.
+- A generic function that calls itself with a type that is not `Send` can no
+  longer send a generator, or start a task over one, that holds a value of
+  that type. Every instance the recursion builds is checked, through one
+  function, two, a closure or a trait method, and so is a callback passed
+  where a `fn[nowait]` is expected.
+- A generic impl method that a trait object's table holds is checked for
+  `Send` and waiting in the instance each coercion builds. When `Holder<T>`'s
+  `walk` sends a generator holding `x`, this coercion is refused, whether or
+  not a call names that method:
+  `let w: dyn Walk = Holder { x: Rc.new(1) };`.
+- A generic call or a coercion to `dyn Trait` inside a generator block or a
+  `gen fn` is checked in the instance that made the generator, and one inside
+  a trait's default method in each impl that inherits it. A generic call in
+  a generator block over `Send` types was refused with "captured `T` is not
+  proven Send". A default
+  method that erases its receiver, as in `let d: dyn Walk = Holder { x: self };`,
+  compiles; the compiler used to stop with an internal error.
+- A closure passed as `fn[send, once]`, and a lambda actor, can capture a
+  generator whose frame holds a type parameter of the enclosing function.
+  Each instance is checked on its own, so `run(5)` compiles and
+  `run(Rc.new(1))` is refused. Both were refused with "captured `T` is not
+  proven Send", and that error now names the instance's type, as in
+  `Rc<i64>`. This holds for a generator the closure captures itself; one
+  inside a captured tuple or another closure is still refused in every
+  instance.
+- A `Send` error for a generator that a `fork` body or an actor callback
+  captures names the value alive at the `yield` and how to release it. The
+  note for a generic instance points at the call or coercion that brings in
+  the type that is not `Send`, in the file that holds it.
+- A generator that keeps a value alive at a `yield` on some path only, or in
+  a temporary of the statement around the `yield`, is no longer `Send` when
+  that value is not. The error names the binding, its type and the `yield`.
+- A recursive function that wraps its callback at each call, such as
+  `fold(n - 1, move |acc| k(acc + n))`, can be called from a `Display` impl,
+  a `close` method and a `#[nowait]` function when no callback waits. It was
+  refused as waiting.
+- A generator inside a closure or a `fork` body that takes a captured value,
+  or loops over a captured stream, compiles. The compiler used to stop with
+  an internal error.
+- A `#[max_heap]` actor that cancels a `mailbox(self, after:)` timer gets its
+  message back in its budget. The cancelled message stayed counted, so a later
+  string of a different length could trap with `HeapExceeded`, and one of the
+  same length went uncounted.
+- A set member's `init` no longer holds up the rest of its supervisor. While
+  one member's `init` waited, every other start in the supervisor waited too,
+  and a crashed sibling was not restarted: calls to it answered `Restarting`
+  until that `init` returned. A member whose `init` started another member of
+  the same supervisor, or waited for a sibling's restart, never finished.
+  Members now join their set as their own `init` returns, in that order,
+  natively and in the playground.
+- A restart whose replacement's `init` waits, through a call to another
+  actor, on work that cannot arrive is reported as a stall at the program's
+  end. The program kept running with no report.
+- A replacement's `init` that starts a member of its own supervisor directly
+  now waits idle and is reported as a stall at the program's end. The
+  supervisor kept rerunning its turn, using the processor, and the program
+  never ended.
+- In the playground, a member built while its supervisor stops runs its own
+  stop hooks within its declaration's `stop:` bound, as natively. It ended
+  without them.
+- `stop(sup.role)` of a transient role whose restart delay had just passed no
+  longer stops the whole supervisor. When the restart was still waiting for
+  the supervisor, for example behind a sibling's restart, the supervisor took
+  it anyway, found the role gone and gave up, stopping its healthy children.
+- A group restart that replaces a role whose restart delay passes before the
+  supervisor takes that restart, for example while the group waits on a
+  sibling's stop hook, charges the restart budget once. The waiting restart
+  charged it a second time, so a supervisor could give up with budget to
+  spare.
+- A crash of a role that a group restart has taken, while the group still
+  stops its roles, joins the group without charging the restart budget again,
+  whether or not the role has a restart delay. A supervisor at its intensity
+  limit gave up on such a crash, so a program may now keep running where it
+  stopped before. A crash hook's `GiveUp` or `Escalate` keeps its meaning,
+  and a crash that widens the group or of a replacement it started is still
+  charged.
+- The editor's rename works for a field, function or type declared in a file that
+  has not been saved yet. It was refused as changing what the name means.
+- On Windows, `path.dirname` returns `/` for a path of repeated separators such
+  as `////`, which it returned whole, and `path.join` keeps the drive when the
+  second path starts with three or more separators. Only two separators before a
+  name start a server path, and they may be `/`, `\` or one of each.
+- A scope that forks, such as `main` or a long-running handler, no longer
+  keeps every finished child until it exits. Each `fork`, awaited or
+  discarded, held its task and result, about 600 bytes, so a service that
+  forked actor calls grew without bound, and an actor with `#[max_heap]`
+  failed with `HeapExceeded` once finished forks filled its budget. A child
+  now leaves its scope as soon as it has finished and its handle is gone,
+  even while the scope forks nothing more.
+- In the sandbox VM, a `close` that fails on a discarded `fork` result fails
+  its scope, as it does natively, and reaches the scope's `handle failure`.
+  The VM lost the fault.
+- A set member that ends on its first turn, for example one whose `init`
+  queues its own work, still reports its start. `spawn sup.set { ... }`
+  returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the
+  job twice, and a bounded set could answer `.Err(.Full(..))` with no member
+  alive. A member now takes its first turn only once its supervisor holds it.
+- A supervisor whose declared `child` or `count:` member stops or crashes on
+  its first turn, for example one whose `init` queues its own work, no longer
+  fails to start. `spawn` of such a supervisor could fail with
+  `UnknownFault (-5)` when a worker ran the child before the supervisor had
+  recorded it, and a restart of such a child could
+  make its supervisor give up. Every supervised child now takes its first turn
+  only once its supervisor holds it.
+- A nested supervisor that gives up as soon as it starts, for example one
+  with `intensity: 0` whose child crashes on its first turn, no longer ends
+  the program. It could give up before its parent had recorded it and was then
+  treated as the root of the tree: `spawn` of the parent failed with
+  `UnknownFault (-5)`, or a restart was lost, and the program exited 1. The
+  failure now reaches the parent, which rules on it by its own policy.
+- `stop(sup.role)` settles at once when the role is a nested supervisor that
+  waits out a restart delay, or when the stop arrives before the supervisor
+  has ruled on the role's crash. The stop was held until the delay passed: the
+  subtree was built again and only then stopped, and the program exited 0
+  although the crash was never recovered.
+- A crash that the program's own policy leaves down, in a `temporary` child or
+  after a crash hook answers `GiveUp`, no longer makes the program exit 1 when
+  it arrives while its supervisor is stopping during a member start.
+- A `temporary` nested supervisor that gives up, or whose child's crash hook
+  escalates, while its parent is stopping no longer makes the program exit 1.
+  The stopping tree could not rule on the escalation, or the subtree had
+  already been detached from it, and counted it as unrecovered; it now
+  leaves the role down, as its ruling would have, on native targets and in
+  the playground.
+- A `temporary` nested supervisor that gives up now stops the children it
+  still holds and ends when its parent leaves the role down. It used to stay
+  until the parent ended, so `stopped(parent.role)` never returned and the
+  program failed with "program cannot finish".
+- When two children of a nested supervisor crash together and it gives up, the
+  program's exit status no longer depends on when the stopped supervisor hears
+  of the second crash. If that came after the parent had restarted the
+  subtree, the second crash counted as unrecovered and the program exited 1
+  with the subtree running again. The parent's ruling now answers every crash
+  of the subtree it took over, on native targets and in the playground. That
+  includes a child that crashes only while the subtree is still stopping,
+  after the parent left a `temporary` role down or a group restart stopped a
+  `temporary` nested role for good.
+- In the playground, a crash in a nested supervisor that gave up, while it
+  stops for its parent's restart or because its parent leaves a `temporary`
+  role down, names its role from that supervisor down, as a compiled program
+  does. The playground still named the parent, so its crash report differed.
+- In the playground, a parent whose restart budget is spent reports that it
+  gives up as soon as a nested supervisor escalates to it, as a compiled
+  program does. The report was missing when the program stopped the parent
+  before the nested supervisor had ended.
+- In the playground, a `transient` nested supervisor that gives up is
+  restarted by its parent, as it is in a compiled program. The playground
+  treated the give-up as a requested stop: the subtree stayed down, calls to
+  it answered `Dead`, and the program exited 1.
+- A one-way send to a full `drop_old` or `coalesce` mailbox no longer waits
+  for the receiver's next dequeue after it met a parked call being admitted.
+  A receiver whose next handler called the sender back could wait forever.
+- A stalled program cancels a turn that was resuming when the stall asked
+  and that then waits again. The request found the turn running, woke
+  nobody, and the turn parked for good with its cancellation still pending.
+- A send wakes a parked worker even when the scheduler's record of parked
+  workers is out of date. With spinning off (`HEW_SPIN=0`, or more workers
+  than cores) the work could wait until a busy worker finished its turn.
+- `string.to_float()` returns the correctly rounded `f64` at once for any
+  input. A long exponent such as `"1e9999999999999"` used to hang and a
+  20-digit one trapped with `IntegerOverflow`; `"0e400"` gave NaN,
+  `"5e-324"` gave zero and ordinary decimals such as `"1.1038"` could miss by
+  one bit. The accepted text is unchanged.
+- `lines()` on a file, socket or child stream yields
+  `.Err(IoError.InvalidUtf8(error))` for a line that is not UTF-8, then ends,
+  instead of faulting the reading task.
+- `frames(stream.Lines {})` stops at the first newline of each frame, so a
+  chunk of many short lines costs time linear in its length, and it waits for
+  a long line with one native search per chunk. A line longer than 1 MiB is
+  `CodecError.FrameTooLarge` instead of being buffered without limit. A 64 KiB
+  chunk of newlines took about a second.
+- `io.read_all(timeout:)` that times out, fails or is cancelled returns the
+  input it had read to standard input, so the next read starts with it. The
+  input used to be lost.
+- Decoding a finite number past the `f32` range into an `f32` is
+  `.Err(DecodeError.Range)` in every format, as an integer past its type is.
+  It used to give an infinity.
+- `compress.gzip_decompress` returns every member of a multi-member file, with
+  the output limit applied to their sum. It used to return the first member
+  only.
+- `path.basename`, `dirname`, `extension` and `stem` take time linear in the
+  path. Trailing separators, many segments or many dots made them quadratic.
+- `io.read_line(timeout:)` ends at its deadline while input keeps arriving
+  without a newline, and the part of the line already read stays for the next
+  read. A worker used to stay in the read past the deadline and past `SIGTERM`.
+- A standard input or output deadline prints as `TimedOut(0)` on every
+  platform. It carried the socket timeout code, so Windows described a stdin
+  timeout as a failed connection.
+- `stream.forward_io` returns `IoError.TimedOut` when a socket write passes its
+  deadline partway through an item, and `IoError.Cancelled` when it is
+  cancelled. It used to report success.
+- A QUIC `send` or `send_timeout` that a deadline or cancellation stops partway
+  resets the stream's send side, so later sends fail instead of following a
+  truncated item.
+- `std.net.http.codec` reads the headers once per call. Parsing a small
+  request takes about 85% fewer instructions, and a client that sends 64 KB of
+  headers and then single bytes costs a server less than half the CPU it did.
+  `request_complete` now also returns true for a message over a limit, so the
+  caller stops reading and lets `parse_request` refuse it.
+- An editor rename changes every use of a name and nothing else, or refuses
+  and says what is in the way. Renaming an actor handler, a parameter that
+  calls label, a field that a pattern names, or a method or constant used
+  inside an f-string used to leave uses behind. Renaming a parameter to the
+  name of a constant in the same function used to change what the function
+  computes. An `extern "C"` function keeps its name, because the linker looks
+  it up, unless `#[extern_symbol(name)]` gives the symbol separately.
+  In a large package, renaming a method that shares its old or new name with a
+  trait's method can take up to a minute. The editor keeps answering
+  meanwhile, and shows a message from which the rename can be cancelled.
+- `hew query refs`, `hew query calls` and "Find references" include actor
+  handler calls, argument and `spawn` labels, shorthand field patterns, uses
+  under an import alias, uses inside f-strings, and names such as `state` that
+  are keywords elsewhere. They leave out builtins that only share a name. A
+  query lists the places that could be uses but that the compiler cannot
+  confirm, in text and as `unresolved` in JSON, instead of leaving them out.
+- A recursive type alias, or a declaration that redeclares a protected prelude
+  name, in a peer file of a directory module is reported in that file instead
+  of the module's first file. The prelude refusal no longer adds an internal
+  identity error.
+- A method call on a value of a recursive type alias reports the alias instead
+  of hanging the compiler.
+- A method call on a trait of a supertrait cycle reports the method missing
+  instead of overflowing the compiler's stack.
+- A method with type parameters of its own no longer satisfies a trait method
+  that has none. A bound or trait object that relied on it is refused with
+  `E_TRAIT_BOUND` instead of failing inside the compiler.
+- `"ab".repeat(n)` and `pad_left`/`pad_right` with a huge length trap the
+  actor with `HeapExceeded` instead of aborting the process, and repeat writes
+  its result once at its final length. On WASI a count past the address space
+  used to give an empty string.
+- A `#[max_heap]` actor no longer aborts the whole process when it drops a
+  value from `split`, `lines`, regex captures, `os.env`, `path.join`,
+  `fs.read`, an extern call, a codec such as `json.decode`, a failed
+  `Node.peer`, or `call.meta` in an interceptor, or when it encodes, formats
+  or hashes a map or set it holds. Those values now count against its
+  budget, and a refusal traps only that actor.
+- A `#[max_heap]` actor can hold any `#[opaque]` handle, generic or not: a
+  socket, file, regex pattern, URL, child process, signing key, stream pair,
+  `Publication<A>` lease or a package's own FFI type, also inside a closure.
+  Spawning one used to fail with a bare `HeapExceeded` in the spawning code.
+  A read in such an actor, from TCP, TLS, QUIC, a pipe or a file stream,
+  takes at most what the actor can hold, so a reader that keeps one chunk
+  live at a time drains any stream on a small budget.
+- `pad_left` and `pad_right` write their result once, so a `#[max_heap]`
+  actor needs room only for the padded string, as with `repeat`. They needed
+  room for the padding twice over.
+- In the browser sandbox, a pending `mailbox(self, after:)` message counts
+  against a `#[max_heap]` actor's budget from when it is armed, as it does
+  natively, so an actor that keeps arming timers traps at the same point.
+- `{:?}` renders a fixed array as `[1, 2, 3]`, on its own and inside records,
+  enum payloads, tuples, collections and other arrays. A record holding one
+  passed the checker and then failed to compile with `E_PHYSICAL_LOWERING`.
+- `{:?}` on a value with a part that has no structural rendering, such as a
+  record holding a callable, is refused with `E_TRAIT_BOUND` naming that part
+  and the type of this package to give `Display`. In a generic function that
+  renders a type parameter with `:?` or compares it in `assert`, the call that
+  chooses such a type is refused. Both passed the checker and failed when the
+  rendering was lowered. A failed `assert` comparison of a generic record now
+  shows its fields, not its type name.
+- `{:?}` renders a `Vec`, fixed array, `Option` or tuple of `duration` or
+  another builtin that prints through `Display`, as `[1s, 250ms]`. A `Vec` or
+  array of one was refused with `E_TRAIT_BOUND`.
+- `std.net.http.codec` no longer puts a pipelined request in the previous
+  body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
+  second `Host`.
+- A peer that stops reading no longer delays calls, relayed circuits or failure
+  detection on a node's other connections.
+- `Node.shutdown()` sends the replies of handlers that finish while the node
+  drains.
+- A node frees the actor handles held by a client that shut down, or that the
+  cluster has forgotten after a crash. They used to count against the node's
+  256 grants until it restarted, so later clients got `LookupError.AtCapacity`.
+  It also frees them when an actor stops after its name was published again
+  for another actor.
+- A supervisor restarting a group of children looks again when a child it
+  waits on finishes stopping just as the restart goes back to waiting, and
+  sends its wake-up again when the runtime could not queue it. The restart
+  could wait for good, and the program ended with "cannot finish".
+- A supervisor's stop that starts to wait just after another actor's turn
+  ended is looked at once more before the program is reported as unable to
+  finish.
+- A build rereads the manifests of every local package below the root. A
+  local package's own path dependency that moves to another directory, or
+  whose requirement or version changes, now reaches the next `hew run`,
+  `hew build` or `hew check`, and `--locked` refuses the old `hew.lock` as
+  `hew pkg install --locked` does. A build used to keep the package the lock
+  had linked. A build judges registry packages by their copies in
+  `.hew/packages`, so it still works after the package cache is cleared, and
+  replaces a copy edited since the install. A registry copy that has lost its
+  provenance is reinstalled from the package cache, checked against the
+  checksum in `hew.lock`; the build used to refuse it.
+- Each build writes its intermediate objects to a directory of its own.
+  Outputs that share a stem, such as `program.one` and `program.two`, used to
+  share `program.o`, so one build could delete an object that `--emit-obj` had
+  written and concurrent builds could link each other's program. An
+  interrupted build removes the directory.
+- `runInWorker` in `@hew-lang/wasm-host` starts a queued run's time limit when
+  that run starts, so a run no longer pays for the one ahead of it. Runs that
+  share a thread or worker now take turns.
+- **The Windows installer keeps your PATH entries as they are.** It wrote out
+  entries such as `%USERPROFILE%\bin` as fixed folders. Running it again when
+  Hew is installed now adds Hew to your PATH if it is missing.
+- A `var self` method call in a `select` arm, on a parameter, a vector
+  element, a map value or a nested element, and an indexed write through a
+  `#[resource]` key held in a variable (`entries[key].push(3)`), no longer
+  stops the compiler with an internal error.
+- A `match`, `if let` or `let … else` on a borrowed enum or `Option` whose
+  payload is a collection of values with no copy no longer stops the
+  compiler with an internal error when an arm names an element or loops over
+  the collection.
+- Closing a monitor just as its node reconnects no longer leaves the peer
+  counting a watcher that is gone. The close could be sent before the
+  monitor's repeated registration, which nothing then took back.
+- **Registry packages with Rust code compile once.** Every `hew run` compiled
+  their crate and all its dependencies again. When the installed Rust version is
+  wrong, the error now names a fix you can apply. The first build says
+  that it is compiling the crate, and Cargo's own output appears only if it
+  fails. For a crate of your own, Cargo's output appears as it is written.
+- A copy of a record, tuple or other value that holds an `Rc` or `Weak` stays
+  a holder until its own scope ends. With `{ let b = a; }`, `a` used to be
+  emptied at the copy, so `strong_count()` read one too few, `Weak.upgrade()`
+  gave `.None` while `a` was still in scope and a resource closed early.
+  A value handed to a `consume` parameter, a collection, a `match` on its
+  enum variant or back to its own variable, and one whose copy runs an
+  authored `Clone`, still moves at its last use. A tuple, record,
+  nested-payload or `let` pattern copies the parts it binds, and the
+  variable keeps its value until its scope ends.
+- A record literal evaluates its `..base` before its fields, wherever the base
+  is written, as `hew fmt` writes it. `Q { ..q, a: { q.b = 99; 7 } }` used to
+  read `q` after the field and carry `99`. A base moved out of a variable
+  that a field assigns keeps the value the variable had.
+- A call no longer copies an argument because a later argument is a call or
+  names another variable: `inspect(p, text)` and `read(t, one())` lend `p`
+  and `t` instead of running their authored `Clone`. A later argument that
+  changes the first one still leaves the call the value it was given.
+- A variable passed to a `consume` parameter, declared or inferred, moves
+  after the arguments that read it, so `eat(d, d.n)` runs no `Clone` and
+  `v = grow(v, v.len())` grows the vector in place. One that a later
+  argument changes, as in `eat(v, v.pop())`, is passed as it was, and so is
+  actor state, which a call may change without naming it.
+- A consuming trait method called on a generic or `dyn` receiver may read the
+  receiver in its arguments, as on a concrete type:
+  `request.respond(request.label())` no longer reports a use after move.
+- A destructuring `for` loop such as `for (k, v) in pairs` copies each item
+  at most once, and not at all when it consumes the collection. It used to
+  run an authored `Clone` two or three times per item.
+- Reading a field of a vector element or map value, or calling a borrowing
+  method on one, no longer runs the element's authored `Clone`: `v[0].n`,
+  `m[k].n` and `v[0].show()` lend the element as 0.14.0 did. A read whose
+  value is kept still copies it once.
+- A vector repeat `[x; n]` moves a temporary `x`, or a variable read for the
+  last time, into its last element, so it runs an authored `Clone` `n - 1`
+  times rather than `n`.
+- Reading a field of an element that holds an `Rc`, or calling a borrowing
+  method on one, no longer copies the element: `v[0].r.strong_count()` counts
+  the holders the program made, not one more.
+- The help for `unwrap`, `unwrap_or` and `??` on a `Result` shows how to recover
+  with `handle`. It used to suggest `??`, which takes only an `Option`.
+- `compileToSandboxBytecode(source)` from `@hew-lang/wasm` works without its
+  second argument, as the README shows. It used to throw a `TypeError`.
+- `hew-wasm-run --stdin -` gives a program the command's own standard input, and
+  a wrong option prints the usage instead of a stack trace.
+- `hew new` no longer warns when git is not installed.
 - A seed keeps reconnecting when its connection drops while a second
   connection to the same node is being admitted and that admission then
   fails. The failed admission used to restore the dropped connection as live,
@@ -961,140 +1604,101 @@
   divides a large program and compiles its parts in parallel, unless the build
   uses `-g`, AddressSanitizer, `--emit-llvm` or `--emit-obj`.
 
-### Changed
+### Removed
 
-- An impl that targets a bare type parameter, `impl<T> Trait for T` or
-  `impl<T> T`, is reported by the checker as `E_BLANKET_IMPL`, with the rest of
-  the program's errors, instead of failing later in lowering.
-- Copies of `Vec`, `HashMap` and `HashSet` share one backing and detach one
-  level on a shared write, so copying, sending, looping and capturing are
-  O(1). Writes through a `var` binding's fields, vector elements and map
-  entries happen in place when the storage is unique, including rows that own
-  resources. Compound writes evaluate each index once.
-- Direct calls borrow parameters the callee only reads and transfer the owner
-  when it changes or keeps the value, so `v = add(v, i)` reuses unique storage
-  and `s = s + t` grows like `s += t`. No signature changes are needed.
-- Actor timers keep their periodic phase while they wait for capacity, and
-  Observe reports destination refusals and timer rejections separately.
+- The runtime's circuit breakers and its hand-built supervisors, which no Hew
+  program could reach, and the three `supervisor_circuit_*` trace events.
 
-### Changed (breaking)
+### Security
 
-The [migration guide](BREAKING.md#hew-0150) gives the old code, the new code
-and the diagnostic for each change.
+- `hew pkg` checks publisher keys, registry keys and archives more strictly,
+  downloads over HTTPS only from an HTTPS registry, bounds what it unpacks, and
+  keeps key and token files private to their owner.
+- `hew doc` shows raw HTML in Markdown as text, without its comments and with
+  `<br>` as a line break, and leaves out script links.
+- The profiler's HTTP server (`HEW_PPROF`) answers only local requests, and
+  `hew live` checks who sends it a reload.
+- Standard library and host limits: HTTP responses are refused by their declared
+  size, stalled WebSocket clients no longer hold up others, `@hew-lang/wasm-host`
+  bounds its file system and output, and encoding a document longer than `bytes`
+  can hold fails instead of ending the process.
+- `hew pkg` checks packages from the official registry against a registry key
+  that Hew carries. It downloads packages cached by an earlier version again,
+  so run `hew pkg install` online once before you build offline.
+- Markdown with many nested image wikilinks, `![[![[…]]]]`, no longer takes
+  time that grows with the square of its length to render
+  (`RUSTSEC-2026-0433`). Only the innermost one is now an image; the outer
+  brackets stay as text. This covers `std.encoding.markdown` and `hew doc`.
+- `hew-live-node` moves to the Wasmtime 48.0.12 long-term-support release,
+  from 49.0.6, which no longer receives fixes. This clears 18 Wasmtime
+  advisories, among them `RUSTSEC-2026-0634` and `RUSTSEC-2026-0637`: in both,
+  Cranelift could miscompile a crafted component so that it ran arbitrary
+  native code in the node that hosted it. An authenticated deployment or job
+  peer could send such a component to `hew-live-node serve`.
+- The release dependency check and `THIRD-PARTY-LICENSES` now cover every
+  optional feature. Before, they missed the Wasmtime crates that ship in
+  `hew-live-node`, so its advisories went unreported and its licence notices
+  were missing from the release archive.
 
-- **Traits and generics:** impls involving `instant` are refused
-  (`E_IMPL_RECEIVER`, `E_CONFLICTING_IMPL`, `E_TRAIT_BOUND`); a type
-  satisfies a trait without an `impl` only by declaring every method with the
-  trait's receiver; impl signatures must match the trait
-  (`E_TRAIT_IMPL_SIGNATURE`); trait arguments must meet the trait's bounds;
-  `impl Send` and `impl Sync` are refused (`E_DERIVED_PREDICATE_IMPL`);
-  `Frozen` is no longer built in; a trait method's `where Self: ..` clause is
-  proved, for written bodies as for defaults; a type satisfies a subtrait only
-  where its own supertrait impls apply; defaults that compare need `Eq`; a borrowing default cannot call a
-  consuming one on a value with no copy; a call inside a trait default runs
-  that trait's method; ordering a still-open type needs `PartialOrd`;
-  `indirect enum` derives no ordering; a call must settle every type
-  parameter; unbounded specialization is refused in uncalled code; a generic
-  annotation needs its arguments; and a type that contains itself through an
-  associated type is `E_RECURSIVE_TYPE`.
-- **Closures and captures:** a closure that takes a captured value with no
-  copy runs once (`E_OWN_USE_AFTER_MOVE`, `fn[once]`); a lambda actor cannot
-  rename a captured payload with no copy (`E_USE_AFTER_CONSUME`); a closure
-  that can run again needs a copy of a captured `T` (`E_TRAIT_BOUND`); a
-  callable type needs `fn[send]` to cross a boundary; and `HashMap.update`
-  takes `fn(consume V) -> V`.
-- **Resources, matches and results:** a discarded `Result` is refused at the
-  end of a branch or loop body and in `fork` and `defer` (`E_RESULT_DROPPED`);
-  matches on another package's open enums need `_`, and the standard
-  library's error enums, `ActorError`, `TrapKind` and `CrashKind` are open;
-  `#[opaque]` handles move; cleanup and runtime hooks cannot wait; only an
-  inherent impl supplies `close`; a `#[linear]` value given to `_` is
-  `E_MUST_CONSUME`; machines hold only data; and named regex groups bind
-  through `as m`.
-- **Actors and concurrency:** mailboxes default to 1,024 messages and 1,024
-  waiters, with options in a `mailbox { ... }` block; `on_full: .Wait` and
-  `.DropNewest` are removed; `ActorError` gains `Full`; `receive gen fn`
-  streams yield `Result` items; a written `Generator` is local-only; `race` is
-  removed; interceptors wait only through `call.proceed()`; lambda actor
-  handles lose `.send`; supervisor pools become `children` sets; `CrashInfo`
-  gains `stage`; `Node.publish` and `Node.lookup<A>` replace
-  `Node.register`, `whereis` and untyped lookups, with `PublishError`;
-  `#[offload]` calls return `Result<T, OffloadError>`; and `with` is a
-  keyword.
-- **Numerics and constants:** division by a constant zero, out-of-range
-  constant shifts, invalid constant durations, negative or out-of-range
-  constant indices and invalid protobuf field numbers are refused, and
-  `instant` does not satisfy `Num`.
-- **Standard library API:** `fs.IoError` replaces `io.IoError`;
-  `IoError.Other` and `NetError.Other` become `Message`; node, config,
-  stream, codec, metrics, process, OS, path, HTTP, SMTP, compression,
-  MessagePack, CSV, URL, password and JWT errors have new variants;
-  `Connection.recv()` and transport streams yield `Result` items;
-  `client.set_timeout`, `dns.resolve_timed` and `dns.lookup_host_timed` give
-  way to a `timeout:` argument; `path.combine` is `path.join`;
-  `string.lines()` drops the empty last line; `HashSet.clone()` needs
-  `T: Clone`; `HashSet` iterates as `HashSetIter<T>`; and seven built-in
-  metric names are reserved.
-- **Attributes, imports and syntax:** importing a private name is refused;
-  private trait methods stay in their module; a quoted file import binds its
-  file name (`E_IMPORT_BINDING_COLLISION`); compiler-only attributes and
-  `#[returns_receiver]` are `E_UNKNOWN_ATTRIBUTE`; attribute arguments are
-  checked; a parenthesized record literal name is a syntax error; a variadic
-  `extern` is written `, ...`; and distributed operations are refused on
-  WASI.
-- **Tooling warnings:** `hew wire check --against` fails on new required
-  fields and unreserved removals, and `repeated_detach`,
-  `invalid_stdlib_literal` and `dead_error_handler` are on by default.
-- **Copies and `Clone`:** an authored `impl Clone` runs for every copy that
-  clones, including where a body copies a borrowed parameter (declare it
-  `consume` to avoid the copy); collections are copy-on-write; a resource
-  passed to a `consume self` default closes when the default returns; a `_`
-  arm closes a resource it ignores; and `HashMap.update` and compound writes
-  fault without reinserting a taken key.
-- **Numbers:** float `math.min` and `math.max` follow IEEE 754-2019 on every
-  engine and optimization level, `vec.min` and `vec.max` skip NaN and order
-  the zeros, and `"-0.0".to_float()` returns `-0.0`.
-- **Actor runtime:** timers follow the destination's overflow policy and
-  `#[every]` keeps at most one pending tick; obligated calls are never
-  discarded; `waiters: 0;` refuses parking; `ActorError.Refused` reports
-  `CallOutcome.Ran`; crash reports carry a delivery stage; actor generator
-  streams start at their first pull; I/O inherits deadlines; transport reads
-  report `fs.IoError`; a failing `close()` during cancellation is the primary
-  fault; open wire enums accept unknown tags; children sets return refused
-  keys; the deterministic clock starts at the Unix epoch; and untraced relays
-  forward trace identifiers unchanged.
-- **Standard library behaviour:** encoders share the decoders' depth limit of
-  127; OS errors carry their description; child working directories fail
-  alike on every host; HTTP header names are checked; `regex.new` bounds
-  search memory at 256 MiB; `msgpack.to_json` refuses non-finite numbers;
-  `path.absolute` and `path.glob` fail closed; and the largest `CodecError`
-  payload grew by eight bytes.
-- **Command line and packages:** package commands moved under `hew pkg`,
-  `hew watch` became `--watch`, `hew check --fix` became `hew fix`,
-  `hew check --explain-cow` became `hew query cow`, and `hew tool live` is
-  removed; machine output is `--format json` and `HEW_FORMAT` selects it
-  wherever a command offers it; failures exit with 5 or 2 and carry a code;
-  builds optimize by default; commands install missing dependencies;
-  `hew eval` keeps values and has no default time limit; whole packages are
-  checked; `hew test` fails on unresolved imports and leaves out unlisted
-  nested packages; `hew add`, `hew update`, `hew pkg install` and
-  `hew pkg outdated` follow the registry and the lock; a root `path` decides
-  a package's source; diagnostics use relative paths and
-  `E_MODULE_NOT_FOUND`; the browser sandbox stops at 512 MiB; and the
-  processor example can answer 429 earlier.
-- **Distributed peers:** wire protocol 15 refuses older peers; service
-  contracts are structural and limited to 256 operations and 65,408 bytes
-  for peers; and open enums change layout.
-- **C embedders:** about 400 runtime exports that no compiled program calls
-  are gone, including the C actor, mailbox, supervisor, cluster, timer-wheel,
-  tracing, scheduler-metrics, Arc, iterator and actor-group APIs and most
-  typed vector entry points; collection mutators take the address of the
-  handle; and several runtime signatures and status codes changed.
-- **Rust crates using Hew's libraries:** `hew-cabi`, `hew-auth`,
-  `hew-runtime` and the compiler crates add, rename and remove public
-  variants and fields.
-- **Sandbox and browser hosts:** regenerate sandbox packages, and give a
-  custom `UnicodeBridge` `stringToUpper`, `stringToLower` and `stringTrim`.
+### Known issues
+
+- `hew pkg install` can report that no version matches when a later dependency
+  lowers a package's version. Naming an older version yourself avoids it.
+- If an actor panics in `init` or in its `#[on(start)]` hook, actors that
+  monitor it receive `DownReason.Terminated` instead of `Crashed`, and actors
+  linked to it are not told. The `spawn` itself still fails with the panic.
+- A program can end before a `one_for_all` or `rest_for_one` group restarts
+  if the group's `#[background]` child was ended just as `main` returned. The
+  end of a `#[background]` actor isn't work that a program waits for.
+- `std.net.http.codec` still reads a message's head again after each read.
+  A client that sends 64 KB of headers and then single bytes can cost a
+  server seconds of CPU time. Give a read loop that serves untrusted clients
+  a deadline.
+- `restarted(sup.child)` can return although failures of other children are
+  about to end that supervisor, so the next call can fail. For a nested
+  supervisor, wait with `restarted(sup.nested)` instead.
+- A crash hook must not wait for `restarted` on its own role or on a
+  supervisor above it, directly or through other actors. The program then
+  ends with "program cannot finish".
+- A request to an actor that is being terminated can be answered `Dead`
+  instead of with its reply when a resource's `close` runs a very long loop.
+- When thousands of dynamic children crash and are all stopped while a slow
+  `init` holds up their restarts, stopping them takes time that grows with
+  the square of their number: about 35 s for 4,000.
+- A stop of a supervisor whose children keep crashing can wait until its
+  restart budget runs out.
+- When a supervisor is stopped while it restarts a child, and that child's new
+  `init` or `#[on(start)]` panics, the panic is not reported, and the program
+  can exit with status 0.
+- In the browser sandbox, `terminate` still waits for the stop hook of a dynamic
+  child that its stopping supervisor refused.
+- In the browser sandbox, overlapping failures of one supervisor can go
+  differently than in a compiled program. A child can read `Restarting` though
+  the restart budget is spent, a group can restart twice and bring back a child
+  that was stopped, `terminate` can wait, and the exit status can be 1 instead
+  of 0. Check such a program with `hew run`.
+- A generator that yields inside a `scope` of its own, or that forks, stays tied
+  to the cancellation of whoever read it first. If the first read is inside
+  `scope within 10ms { ... }` and that time later runs out, the next read
+  outside the scope fails. Read such a generator once outside the scope before
+  using it inside.
+- `try_recv` on a generator that is still computing can return no item when
+  other work is waiting, and a time limit around that call may not stop the
+  generator. Use `recv` to wait for the item.
+- A bounded actor (`#[max_heap]`) attached to a TLS or WebSocket connection
+  with `attach` traps with `HeapExceeded` if the peer sends faster than its
+  handler drains the messages. For a peer you do not trust, read with
+  `conn.read(size)` or `recv()` instead of attaching.
+- On a machine without the Rust version Hew pins, `hew test` over several
+  packages with Rust code can fail with `E_NATIVE_TOOLCHAIN`, because each
+  package starts its own `rustup toolchain install` at the same time.
+  Install that toolchain once first, then run the tests again.
+- Filling a large `HashMap` or `HashSet` from a loop over another one takes
+  quadratic time: copying 350,000 integer entries takes about 4 s, and
+  1.4 million about 68 s. To copy a map, use `clone()`; to build another map
+  from one, insert from its sorted keys instead of looping over the map
+  itself. Sets and maps keyed by whole numbers stored as `f64` are also slow
+  to fill, and these workarounds don't help them.
 
 ## [0.14.0] - 2026-12-14
 

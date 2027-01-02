@@ -1124,3 +1124,149 @@ fn generator_driving_main_reports_an_unrecovered_fault() {
         &["unsupervised crash beside a generator drive"],
     );
 }
+
+const TRAP_BESIDE_A_GENERATOR: &str = r#"import std.stream;
+
+extern "C" {
+    fn hew_panic();
+}
+
+fn work(consume ready: Sink<i64>) -> i64 {
+    let cell = Rc.new(7);
+    ready.send(1).expect("ready");
+    sleep(200ms);
+    cell.get()
+}
+
+gen fn values(consume ready: Sink<i64>) -> i64 {
+    scope {
+        let task = fork work(ready);
+        yield 1;
+        yield await task;
+    }
+}
+
+fn started() -> Stream<i64> {
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let items = stream.from_generator(values(ready));
+    println(items.recv() ?? -1);
+    let _ = started.recv();
+    items
+}
+
+gen fn without_rc() -> i64 {
+    scope {
+        let task = fork { sleep(200ms); 7 };
+        yield 1;
+        yield await task;
+    }
+}
+
+actor Holder {
+    var kept: Option<Stream<i64>> = .None;
+
+    receive fn own(_next: Holder) {
+        let items = started();
+        unsafe { hew_panic(); }
+        println(items.recv() ?? -1);
+    }
+
+    receive fn forked(_next: Holder) {
+        let items = scope { let task = fork started(); await task };
+        unsafe { hew_panic(); }
+        println(items.recv() ?? -1);
+    }
+
+    receive fn give(next: Holder) {
+        mailbox(next).hold(started()).expect("given");
+    }
+
+    receive fn give_without_rc(next: Holder) {
+        let items = stream.from_generator(without_rc());
+        println(items.recv() ?? -1);
+        mailbox(next).hold(items).expect("given");
+    }
+
+    receive fn hold(consume items: Stream<i64>) {
+        unsafe { hew_panic(); }
+        println(items.recv() ?? -1);
+    }
+
+    receive fn give_to_keep(next: Holder) {
+        mailbox(next).keep(started()).expect("given");
+        mailbox(next).take_kept().expect("asked");
+    }
+
+    receive fn keep(consume items: Stream<i64>) {
+        kept = .Some(items);
+    }
+
+    receive fn take_kept() {
+        let last = kept.take();
+        unsafe { hew_panic(); }
+        match last {
+            .Some(items) => println(items.recv() ?? -1),
+            .None => {}
+        }
+    }
+
+    receive fn pass(next: Holder) {
+        mailbox(next).finish(started()).expect("passed");
+        unsafe { hew_panic(); }
+    }
+
+    receive fn finish(consume items: Stream<i64>) {
+        println(items.recv() ?? -1);
+    }
+
+    receive fn done() {}
+}
+
+fn main() {
+    let first = spawn Holder;
+    let second = spawn Holder;
+    mailbox(first).HANDLER(second).expect("start");
+    stopped(CRASHED);
+    second.done() handle _ {};
+    println("went on");
+}
+"#;
+
+/// A trap that skips the handler's cleanup leaves the tasks of its generators
+/// running, and their `Rc` values are the crashed actor's to free. That holds
+/// for a generator from another actor too, but not for one that the actor has
+/// passed on.
+#[test]
+fn trap_ends_the_program_beside_the_running_task_of_a_held_generator() {
+    require_codegen();
+    let dir = tempdir();
+    let run = |handler: &str, crashed: &str| {
+        let source = TRAP_BESIDE_A_GENERATOR
+            .replace("HANDLER", handler)
+            .replace("CRASHED", crashed);
+        let output = run_fixture(&compile_fixture(&source, dir.path(), handler));
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    for (handler, crashed) in [
+        ("own", "first"),
+        ("forked", "first"),
+        ("give", "second"),
+        ("give_without_rc", "second"),
+        ("give_to_keep", "second"),
+    ] {
+        let (code, stdout, stderr) = run(handler, crashed);
+        assert_ne!(code, Some(0), "{handler}: {stderr}");
+        assert!(
+            stderr.contains("whose tasks may still run"),
+            "{handler}: {stderr}"
+        );
+        assert_eq!(stdout, "1\n", "{handler}");
+    }
+    let (code, stdout, stderr) = run("pass", "first");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(stdout, "1\n7\nwent on\n", "{stderr}");
+}

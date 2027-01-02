@@ -3491,6 +3491,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_callable_release( *mut HewCallableValue, *mut i32, ) -> *mut HewFault",
+        "wasm32-wasip1": "fn hew_callable_release( *mut HewCallableValue, *mut i32, ) -> *mut HewFault"
+      },
+      "symbol": "hew_callable_release"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_callable_release_begin( *mut HewCallableValue, ) -> *mut HewReleaseCursor",
         "wasm32-wasip1": "fn hew_callable_release_begin( *mut HewCallableValue, ) -> *mut HewReleaseCursor"
       },
@@ -4948,6 +4963,21 @@
         "wasm32-wasip1": "fn hew_coro_state_give_way( *const HewCoroState)"
       },
       "symbol": "hew_coro_state_give_way"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_coro_state_go_on( *const HewCoroState)",
+        "wasm32-wasip1": "fn hew_coro_state_go_on( *const HewCoroState)"
+      },
+      "symbol": "hew_coro_state_go_on"
     },
     {
       "availability": [

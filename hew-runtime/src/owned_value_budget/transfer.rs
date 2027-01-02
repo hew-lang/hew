@@ -100,7 +100,7 @@ pub(crate) fn current_binding() -> DestinationBinding {
     } {
         return DestinationBinding {
             actor_turn: scope.actor_turn,
-            rc_owner: scope.rc_owner.clone(),
+            rc_owner: scope.rc_owner.allocations().cloned(),
         };
     }
     let actor = crate::actor::hew_actor_self();
@@ -195,9 +195,8 @@ pub unsafe fn transfer_waker(
 
 /// Whether moving a value of `layout` from `source` to `destination` has
 /// nothing to freeze, account or rebind: neither side keeps a value account,
-/// and the value either owns nothing (plain bytes without a destructor), has
-/// no managed visitor, or uses the canonical string/bytes leaf visitor (which
-/// returns 0 on every transfer walk because text and bytes hold no providers).
+/// and the compiler marked the type as plain data throughout, or the value owns
+/// nothing (plain bytes without a destructor) or has no managed visitor.
 ///
 /// # Safety
 /// `layout` is null or a live value layout.
@@ -210,24 +209,12 @@ pub(crate) unsafe fn is_inert(
         && destination.is_none()
         // SAFETY: the caller retains the layout.
         && unsafe { layout.as_ref() }.is_some_and(|layout| {
-            (layout.ownership_kind == hew_cabi::value::HewTypeOwnershipKind::Plain
-                && layout.drop_fn.is_none()
-                && layout.release_start.is_none())
+            layout.is_transfer_inert_unbudgeted()
+                || (layout.ownership_kind == hew_cabi::value::HewTypeOwnershipKind::Plain
+                    && layout.drop_fn.is_none()
+                    && layout.release_start.is_none())
                 // SAFETY: a live layout retains its managed descriptor.
-                || unsafe { layout.managed.as_ref() }.is_some_and(|managed| match managed.visit {
-                    None => true,
-                    Some(visit) => {
-                        core::ptr::fn_addr_eq(
-                            visit,
-                            super::visit::hew_managed_visit_string
-                                as hew_cabi::managed::HewManagedValueVisit,
-                        ) || core::ptr::fn_addr_eq(
-                            visit,
-                            super::visit::hew_managed_visit_bytes
-                                as hew_cabi::managed::HewManagedValueVisit,
-                        )
-                    }
-                })
+                || unsafe { layout.managed.as_ref() }.is_some_and(|managed| managed.visit.is_none())
         })
 }
 

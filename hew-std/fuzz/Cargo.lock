@@ -839,7 +839,7 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "hew-auth"
-version = "0.15.0-rc1"
+version = "0.16.0"
 dependencies = [
  "argon2",
  "getrandom 0.4.4",
@@ -851,21 +851,21 @@ dependencies = [
 
 [[package]]
 name = "hew-cabi"
-version = "0.15.0-rc1"
+version = "0.16.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "hew-calendar"
-version = "0.15.0-rc1"
+version = "0.16.0"
 dependencies = [
  "time",
 ]
 
 [[package]]
 name = "hew-codec"
-version = "0.15.0-rc1"
+version = "0.16.0"
 dependencies = [
  "ayaml",
  "base64 0.23.1",
@@ -881,11 +881,11 @@ dependencies = [
 
 [[package]]
 name = "hew-debug-abi"
-version = "0.15.0-rc1"
+version = "0.16.0"
 
 [[package]]
 name = "hew-observe-protocol"
-version = "0.15.0-rc1"
+version = "0.16.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "hew-runtime"
-version = "0.15.0-rc1"
+version = "0.16.0"
 dependencies = [
  "aws-lc-rs",
  "cap-std",
@@ -907,6 +907,7 @@ dependencies = [
  "hew-debug-abi",
  "hew-observe-protocol",
  "hew-signature",
+ "hew-supervision",
  "hyper-util",
  "libc",
  "memchr",
@@ -937,7 +938,7 @@ dependencies = [
 
 [[package]]
 name = "hew-signature"
-version = "0.15.0-rc1"
+version = "0.16.0"
 dependencies = [
  "aws-lc-rs",
  "ed25519-dalek",
@@ -949,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "hew-std"
-version = "0.15.0-rc1"
+version = "0.16.0"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -1005,6 +1006,10 @@ dependencies = [
  "serde_json",
  "tungstenite",
 ]
+
+[[package]]
+name = "hew-supervision"
+version = "0.16.0"
 
 [[package]]
 name = "hmac"

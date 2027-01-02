@@ -699,15 +699,7 @@ fn callable_slot<'ctx>(
         .build_conditional_branch(suspends, asynchronous, synchronous)
         .llvm_ctx("select callable release path")?;
     values.builder.position_at_end(synchronous);
-    let drop = external_drop(values.ctx, values.llvm, "hew_callable_drop")?;
-    values.emit_release_in_sink(|| {
-        values
-            .builder
-            .build_call(drop, &[source.into()], "")
-            .llvm_ctx("release synchronous callable")?;
-        Ok(())
-    })?;
-    publish_fault(values, frame)?;
+    values.emit_callable_release(source, || publish_fault(values, frame))?;
     values
         .builder
         .build_unconditional_branch(done)

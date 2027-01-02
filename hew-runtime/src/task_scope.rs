@@ -181,11 +181,10 @@ pub struct HewTaskScope {
     pub(crate) cancel_token: *mut HewCancellationToken,
     checked_deadline: *mut crate::coro_sleep::HewCoroSleep,
     pub(crate) actor_turn: crate::lifetime::live_actors::ActorIncarnation,
-    pub(crate) rc_owner: Option<std::sync::Arc<crate::rc::RcAllocations>>,
+    pub(crate) rc_owner: crate::rc::ScopeOwner,
     pub(crate) value_owner: Option<crate::owned_value_budget::ValueOwner>,
-    /// The count of open scopes this one is part of, where the actor's own
-    /// turn opened it. The actor outlives every scope of its turn.
-    turn_scopes: *const std::sync::atomic::AtomicUsize,
+    /// Counted while the turn that opened it may still have it.
+    pub(crate) turn: crate::actor_native::TurnScope,
     /// Its own code asked it to cancel its tasks, for a cancellation it read
     /// or a failure it drains. A cancellation of an outer scope alone does not
     /// set this.

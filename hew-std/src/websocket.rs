@@ -3739,13 +3739,14 @@ mod tests {
         let clients: Vec<_> = clients
             .into_iter()
             .map(|mut client| {
-                client
-                    .write_all(
-                        b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\
-                          Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
-                          Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
-                    )
-                    .expect("request is sent");
+                write!(
+                    client,
+                    "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\
+                     Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+                     Sec-WebSocket-Key: {}\r\n\r\n",
+                    tungstenite::handshake::client::generate_key()
+                )
+                .expect("request is sent");
                 client
             })
             .collect();

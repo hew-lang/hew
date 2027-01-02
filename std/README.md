@@ -124,7 +124,10 @@ command levels in a `Result`; it never prints or exits.
 Pass arguments after the executable name. Options before a child command belong
 to the parent; subsequent options belong to the child. Single-value options
 reject duplicates; declare `.repeated()` to retain values in input order.
-A leaf command's `.positionals("FILE")` accepts a positional tail, and `--`
+`cli.required("INPUT", help)` and `cli.optional("OUTPUT", help)` declare
+positional arguments by name: a missing one is refused, and help lists both.
+Read them with `matches.required("INPUT")` and `matches.value("OUTPUT")`.
+A leaf command's `.positionals("FILE")` accepts any number more, and `--`
 preserves every subsequent argument literally, including leading dashes.
 
 See [`cli_argparse.hew`](../examples/cli_argparse.hew) for an application using

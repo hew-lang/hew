@@ -1549,16 +1549,21 @@ impl Builder<'_, '_> {
         let result = self.lower_block(body, super::OwnedBindingUse::ScopeResult)?;
         if self.is_open() {
             self.end_scopes(floor)?;
+            self.leave_scope();
+            // The handler's temporaries end before its path rejoins the
+            // scope's. A failing release must also release the result.
+            self.destroy_temporaries_since_at(caught.owned_live, result.as_ref(), exit_site)?;
+        } else {
+            self.leave_scope();
+        }
+        if self.is_open() {
             if let Some(result) = &result {
                 self.owned_live.remove(&result.value);
             }
-            self.leave_scope();
             exits.push(super::MatchExit {
                 state: self.control_state(),
                 result,
             });
-        } else {
-            self.leave_scope();
         }
         self.merge_match_exits(exits, &result_ty)
     }

@@ -19,11 +19,12 @@ use hew_runtime::async_io::library::{start_operation, take_library_result, Opera
 use hew_runtime::async_io::HewAsyncIo;
 use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use hew_runtime::wake::HewWaker;
+use hyper_util::client::legacy::connect::{Connected, Connection, HttpInfo};
 use reqwest::Client;
 use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
 use std::sync::{mpsc, Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 /// Structured error-kind tags for [`hew_http_last_error_kind`].
@@ -419,17 +420,133 @@ fn redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
+tokio::task_local! {
+    /// The local address of the connection that this task's request opened. The
+    /// request may still go out on a kept one that came free in the meantime.
+    static OPENED: std::cell::Cell<Option<std::net::SocketAddr>>;
+}
+
+fn local_addr(connection: &impl Connection) -> Option<std::net::SocketAddr> {
+    address_of(&connection.connected())
+}
+
+fn address_of(connection: &Connected) -> Option<std::net::SocketAddr> {
+    let mut extras = hyper::http::Extensions::new();
+    connection.get_extras(&mut extras);
+    extras.get::<HttpInfo>().map(HttpInfo::local_addr)
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    Client::builder().redirect(redirect_policy())
+}
+
 /// The process's client, which keeps its connections between requests.
 fn http_client() -> Result<Client, String> {
     static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     HTTP_CLIENT
         .get_or_init(|| {
-            Client::builder()
-                .redirect(redirect_policy())
+            client_builder()
+                .connector_layer(tower::util::MapResponseLayer::new(|connection| {
+                    let _ = OPENED.try_with(|opened| opened.set(local_addr(&connection)));
+                    connection
+                }))
                 .build()
                 .map_err(|error| error.to_string())
         })
         .clone()
+}
+
+/// The process's client that opens a connection for every request.
+fn fresh_http_client() -> Result<Client, String> {
+    static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    HTTP_CLIENT
+        .get_or_init(|| {
+            client_builder()
+                .pool_max_idle_per_host(0)
+                .build()
+                .map_err(|error| error.to_string())
+        })
+        .clone()
+}
+
+/// Whether a kept connection, not the one that the request `opened`, ended
+/// before any part of an answer arrived.
+fn closed_unanswered(error: &reqwest::Error, opened: Option<std::net::SocketAddr>) -> bool {
+    use std::io::ErrorKind;
+    if error.is_timeout() || error.is_connect() {
+        return false;
+    }
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(cause) = cause.downcast_ref::<hyper_util::client::legacy::Error>() {
+            let used = cause.connect_info().and_then(address_of);
+            if opened.is_some() && used == opened {
+                return false;
+            }
+        }
+        if let Some(cause) = cause.downcast_ref::<hyper::Error>() {
+            if cause.is_incomplete_message() || cause.is_canceled() {
+                return true;
+            }
+        }
+        if let Some(cause) = cause.downcast_ref::<std::io::Error>() {
+            if matches!(
+                cause.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
+            ) {
+                return true;
+            }
+        }
+        source = cause.source();
+    }
+    false
+}
+
+/// Send a request. A server may close a kept connection just as the request
+/// goes out on it, which says nothing about the request. One that only reads
+/// then goes out once more, on a connection of its own.
+async fn send_outbound(
+    method: &reqwest::Method,
+    outbound: &mut Outbound,
+    timeout: Option<Duration>,
+) -> Result<reqwest::Response, HttpFailure> {
+    use reqwest::Method;
+
+    let client = http_client().map_err(HttpFailure::connect)?;
+    let started = Instant::now();
+    let body = matches!(*method, Method::POST | Method::PUT | Method::PATCH)
+        .then(|| outbound.body.take().unwrap_or_default());
+    let request = |client: &Client| {
+        let mut request = client.request(method.clone(), &outbound.url);
+        for (name, value) in &outbound.headers {
+            request = request.header(name, value);
+        }
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout.saturating_sub(started.elapsed()));
+        }
+        request
+    };
+    let mut first = request(&client);
+    if let Some(body) = body {
+        first = first.body(body);
+    }
+    let (sent, opened) = OPENED
+        .scope(std::cell::Cell::new(None), async {
+            let sent = first.send().await;
+            (sent, OPENED.with(std::cell::Cell::get))
+        })
+        .await;
+    let sent = match sent {
+        Err(error)
+            if matches!(*method, Method::GET | Method::HEAD)
+                && closed_unanswered(&error, opened) =>
+        {
+            let fresh = fresh_http_client().map_err(HttpFailure::connect)?;
+            request(&fresh).send().await
+        }
+        sent => sent,
+    };
+    sent.map_err(|error| HttpFailure::from_reqwest(&error, error.to_string()))
 }
 
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
@@ -448,7 +565,7 @@ struct Reply {
 }
 
 async fn execute_request(
-    outbound: Outbound,
+    mut outbound: Outbound,
     max_body_bytes: usize,
     timeout: Option<Duration>,
 ) -> Result<Reply, HttpFailure> {
@@ -468,21 +585,7 @@ async fn execute_request(
             )))
         }
     };
-    let client = http_client().map_err(HttpFailure::connect)?;
-    let mut request = client.request(method.clone(), &outbound.url);
-    for (name, value) in &outbound.headers {
-        request = request.header(name, value);
-    }
-    if matches!(method, Method::POST | Method::PUT | Method::PATCH) {
-        request = request.body(outbound.body.unwrap_or_default());
-    }
-    if let Some(timeout) = timeout {
-        request = request.timeout(timeout);
-    }
-    let mut response = request
-        .send()
-        .await
-        .map_err(|error| HttpFailure::from_reqwest(&error, error.to_string()))?;
+    let mut response = send_outbound(&method, &mut outbound, timeout).await?;
     let status = response.status().as_u16();
     let headers = capture_headers(response.headers())?;
     let limit = i64::try_from(max_body_bytes).unwrap_or(i64::MAX);
@@ -1420,6 +1523,103 @@ mod tests {
         assert_eq!(status, -1);
     }
 
+    // -- Kept connections ---------------------------------------------
+
+    /// A server that answers the first request and keeps the connection. It
+    /// reads the next one and closes without an answer. New connections get
+    /// one answer each. Returns the address and the
+    /// request lines it saw.
+    fn server_that_closes(answer_first: bool) -> (String, mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = format!("http://{}", listener.local_addr().expect("address"));
+        let (saw, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            for (index, connection) in listener.incoming().enumerate() {
+                let mut connection = connection.expect("accept");
+                let mut reader = BufReader::new(connection.try_clone().expect("clone"));
+                let mut answers = if index == 0 {
+                    usize::from(answer_first)
+                } else {
+                    1
+                };
+                loop {
+                    let mut request = String::new();
+                    let mut length = 0;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        if request.is_empty() {
+                            line.trim_end().clone_into(&mut request);
+                        }
+                        if let Some(value) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            length = value.trim().parse().expect("length");
+                        }
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    if request.is_empty() {
+                        break;
+                    }
+                    let mut body = vec![0; length];
+                    std::io::Read::read_exact(&mut reader, &mut body).expect("body");
+                    if saw.send(request).is_err() {
+                        return;
+                    }
+                    if answers == 0 {
+                        break;
+                    }
+                    answers -= 1;
+                    connection
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                        .expect("answer");
+                }
+            }
+        });
+        (address, seen)
+    }
+
+    fn status_of(method: &str, url: &str) -> i32 {
+        // SAFETY: send_request returns an owned response.
+        unsafe { take_response(send_request(method, url, None, &[])).0 }
+    }
+
+    #[test]
+    fn a_read_that_meets_a_closing_kept_connection_goes_out_again() {
+        for method in ["GET", "HEAD"] {
+            let (address, seen) = server_that_closes(true);
+            assert_eq!(status_of("GET", &format!("{address}/first")), 200);
+            assert_eq!(status_of(method, &format!("{address}/second")), 200);
+            assert_eq!(seen.recv().expect("first"), "GET /first HTTP/1.1");
+            let second = format!("{method} /second HTTP/1.1");
+            assert_eq!(seen.recv().expect("second"), second);
+            assert_eq!(seen.recv().expect("second again"), second);
+        }
+    }
+
+    #[test]
+    fn a_change_that_meets_a_closing_kept_connection_goes_out_once() {
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            let (address, seen) = server_that_closes(true);
+            assert_eq!(status_of("GET", &format!("{address}/first")), 200);
+            assert_eq!(status_of(method, &format!("{address}/second")), -1);
+            assert_eq!(seen.try_iter().count(), 2, "{method}");
+        }
+    }
+
+    #[test]
+    fn a_read_that_its_own_new_connection_left_unanswered_goes_out_once() {
+        let (address, seen) = server_that_closes(false);
+        assert_eq!(status_of("GET", &format!("{address}/first")), -1);
+        assert_eq!(seen.try_iter().count(), 1);
+    }
+
     // -- Response free ------------------------------------------------
 
     #[test]
@@ -2288,12 +2488,18 @@ mod tests {
 
     #[test]
     fn classify_protocol_error_on_malformed_peer_response() {
-        use std::io::Write as _;
+        use std::io::{BufRead as _, Write as _};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            // Closing with the request unread would reset the connection.
+            let request = std::io::BufReader::new(stream.try_clone().unwrap());
+            request
+                .lines()
+                .take_while(|line| !line.as_ref().unwrap().is_empty())
+                .for_each(drop);
             let _ = stream.write_all(b"NOT-HTTP GARBAGE\r\n\r\n");
         });
 

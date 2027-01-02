@@ -64,6 +64,21 @@
   program now waits for such a task instead of ending without it.
 - In the browser engine, an actor whose `scope` closes a result that nobody took
   no longer ends the run with an internal error while a caller waits for it.
+- A generator can be read again after a deadline ended a read while the generator
+  was in a `close`. The program could abort without a message.
+- A `GET` or `HEAD` request of `std.net.http.client` that meets a kept
+  connection which its server is closing goes out again on a new connection.
+  It used to fail now and then with `Protocol: error sending request`, for
+  example when the server had just stopped.
+- An actor whose `init` or `#[on(start)]` hook fails tells its links and
+  monitors that it crashed. Links heard nothing, and a monitor received
+  `DownReason.Terminated`.
+- When restarts of a supervised group overlap, a crash whose child never comes
+  back counts as unrecovered. The program could exit 0 instead of 1.
+- A `#[on(stop)]` hook that waits for the shutdown goes on when the program ends
+  by itself. It waited forever.
+- In the browser engine, a cancelled `init` or `#[on(start)]` hook ends its actor
+  as `Terminated`, as in native programs, and no longer as a crash.
 
 ### Changed
 

@@ -1553,7 +1553,9 @@ fn main_is_still() -> Option<u64> {
     }
 }
 
-/// The program's work ended: actors may stop in order.
+/// The program's work ended: actors may stop in order. Stop follows Close
+/// (spec 5.9.4), also when nothing requested the end: a stop hook may still
+/// wait for the shutdown.
 pub(crate) fn settle() {
     crate::profiler::record();
     let timer = {
@@ -1569,6 +1571,12 @@ pub(crate) fn settle() {
         remove_deadline_timer(handle);
     }
     crate::supervisor::cut_restarts().carry_out();
+    if lock().admission == Admission::Open {
+        // First: a `#[background]` actor that waits for the shutdown would run
+        // on once it has come, and could still end the program its own way.
+        ProgramStop::end_background();
+        request(Origin::Program, None);
+    }
     crate::platform::executor::publish_shutdown_phase(Phase::Stopping);
 }
 

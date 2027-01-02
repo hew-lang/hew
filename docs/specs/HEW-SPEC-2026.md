@@ -9277,7 +9277,8 @@ A request moves the program through three phases.
 
 When only shutdown observers remain after `main` returns, Close wakes them
 and Finish runs their continuations. A program with no work or observers
-goes straight to Stop.
+goes through Close to Stop, so a stop hook that waits for the shutdown
+returns at once.
 
 **Cut.** When a `within` deadline arrives with work remaining, the remaining
 work is cut. Each busy actor gets `terminate` semantics: its turn is cancelled
@@ -9379,10 +9380,10 @@ work. A `main` parked on this wait is still live: a daemon may wait this way
 until a handler or termination signal requests shutdown. This also applies
 while `main` is joining its own observer tasks before returning.
 
-A request made by `shutdown`, or by a signal with no subscriber, also ends
-every `os.shutdown_signal()` stream: a parked receive returns `None`, and a
-later receive returns `None` at once, because the request it waits for has
-been made. A `main` that ends with `let _ = os.shutdown_signal().recv();`
+Close also ends every `os.shutdown_signal()` stream, whether `shutdown`, a
+signal with no subscriber or the end of all work led to it: a parked receive
+returns `None`, and a later receive returns `None` at once, because the end it
+waits for has come. A `main` that ends with `let _ = os.shutdown_signal().recv();`
 therefore returns when a handler calls `shutdown`.
 
 A plain session read can hold the program open until its peer sends data or
@@ -9772,6 +9773,12 @@ connection. It closes connections beyond `max_connections` (1 to 1024).
 `max_connection_age: .Some(age)` sets one deadline from TCP acceptance through
 all requests and responses, including the drain. `.None` omits this deadline.
 Durations must be positive and round up to whole milliseconds.
+
+The HTTP client keeps connections open between requests. A server may close a
+kept connection just as the next request goes out on it. A `GET` or `HEAD`
+request that got no part of an answer then goes out once more on a new
+connection, within the same timeout. Other methods report
+`HttpError.Protocol`, because the server may have acted on the request.
 
 A WebSocket server begins
 the closing handshake at a message boundary. If a message has started,

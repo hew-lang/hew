@@ -66,6 +66,27 @@ fn private_function_by_qualifier_or_selection_points_to_its_declaration() {
 }
 
 #[test]
+fn bare_call_says_how_to_reach_a_function_of_an_imported_module() {
+    for (declaration, advice) in [
+        (
+            "fn",
+            "`tools` keeps it private: mark it `pub`, then write `tools.helper`",
+        ),
+        ("package fn", "`tools` declares it: write `tools.helper`"),
+        ("pub fn", "`tools` exports it: write `tools.helper`"),
+    ] {
+        let output = check_with_module(
+            "tools",
+            &format!("{declaration} helper() {{}}\n"),
+            "import tools; fn main() { helper(); }",
+        );
+        let text = strip_ansi(&describe_output(&output));
+        assert!(text.contains("undefined function `helper`"), "{text}");
+        assert!(text.contains(advice), "{text}");
+    }
+}
+
+#[test]
 fn bare_test_call_identifies_the_private_function_in_its_companion() {
     support::require_codegen();
     let dir = support::tempdir();

@@ -747,7 +747,7 @@ Durations must be positive and round up to whole milliseconds.
 
 The HTTP client keeps connections open between requests. A server may close a
 kept connection just as the next request goes out on it. A `GET` or `HEAD`
-request whose connection closes without an answer goes out once more on a new
+request that got no part of an answer then goes out once more on a new
 connection, within the same timeout. Other methods report
 `HttpError.Protocol`, because the server may have acted on the request.
 

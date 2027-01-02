@@ -409,6 +409,9 @@ minor and the release finishes on its own branch.
 
 ## Phase 1 — Assemble the candidate
 
+Read the release's section of the [roadmap](roadmap.md) first. Each outcome there
+is met, or moved or turned down in a pull request, before the first candidate.
+
 ```bash
 # Ensure you're on a clean, up-to-date main, or vX.Y.Z-fixes for a release
 # from a fix branch
@@ -900,7 +903,8 @@ macOS release notes:
 - [ ] Verify the live `hew --version` on a freshly-installed binary matches the tagged version.
 - [ ] Open the next planned development version on main in a separate PR. After
       v0.7.0, set the base to `0.7.1`. Do not alter the qualified release commit,
-      move its tag, or change edition 2026.
+      move its tag, or change edition 2026. The same PR removes a final release's
+      section from the [roadmap](roadmap.md).
 
 From a clean branch based on current main, run the existing bump machinery:
 

@@ -136,7 +136,7 @@ repositories the merge is the deployment.
 | 0     | tree-sitter-hew, vim-hew    | the release's syntax                      | Sync the grammar (see [Downstream grammar sync](#downstream-grammar-sync)). Tag tree-sitter-hew from the commit in the release's `tools/downstream/tree-sitter.lock`, not from a later `main`. | tree-sitter-hew: `v*` tag, npm behind its `npm` environment. vim-hew: merge                                                                     |
 | 1     | hew                         | the tag                                   | GitHub Release, npm, GHCR, `dist.hewpkg.com`, homebrew-hew                                                                                                                                     | `release.yml` behind its `release` environment                                                                                                  |
 | 2     | docs.hew.sh                 | group 1                                   | Dispatch `Prepare docs.hew.sh release` in hew.sh                                                                                                                                               | that workflow                                                                                                                                   |
-| 2     | ecosystem                   | group 1                                   | Set `HEW_REVISION` and `HEW_VERSION` in `toolchain.env`, the packages' `hew` range and the README; run its tests and `make publish-check`                                                      | merge publishes every new package version; then run `Publish packages` with `compiler_package` for the ready-built libraries and `hew.compiler` |
+| 2     | ecosystem                   | group 1                                   | Set `HEW_REVISION` and `HEW_VERSION` in `toolchain.env`, the packages' `hew` range and the README; run its tests and `make publish-check`                                                      | merge publishes every new package version; ready-built libraries come [before the release](#native-libraries-before-the-release)                |
 | 2     | vscode-hew                  | group 1                                   | Bump `package.json`, write the changelog, pin the four archives in `hew-release.sha256`, run `npm run check:fixtures`                                                                          | merge, then a `v*` tag; the Marketplace step waits in `vs-marketplace`                                                                          |
 | 2     | hew-app-ios                 | npm packages                              | `scripts/bundle_compiler.mjs` with the published packages, the vendored grammar, `HewSyntax.swift`, the app version, 11 release notes; run the simulator tests on a Mac                        | merge starts a TestFlight build; the App Store submission is manual                                                                             |
 | 2     | playground                  | the tag, npm packages                     | Set `HEW_DEFAULT_VERSION`, publish both images, pin their digests in the cluster repository                                                                                                    | merge, then the cluster change                                                                                                                  |
@@ -159,6 +159,32 @@ candidate to the final version (`npm dist-tag add PACKAGE@X.Y.Z next`).
 
 Release tags in these repositories are protected and signed, so create them
 where the signing key is.
+
+### Native libraries before the release
+
+The packages with Rust code have ready-built libraries, one set for each Hew
+version, candidates included. Without them, a program that uses one needs Rust,
+and a machine without it stops with `E_NATIVE_TOOLCHAIN`. Publish them before
+the release is public.
+
+A library is keyed by its package, the Hew version, the Rust release and the
+host. It holds nothing of the SDK, so one built with the release branch's SDK
+serves the published one. The release dry run gives its builds the release's
+own version for this.
+
+1. When the release branch's `Release` run has passed, dispatch ecosystem's
+   `Publish packages` with `native_packages=all`, `native_sdk_version=X.Y.Z` and
+   `native_sdk_run` set to that run's ID. The packages for this Hew series must
+   be published already.
+2. Dispatch it again with `native_qualify=true`. It installs and uses every
+   package on a machine without Rust. Tag after it passes.
+3. If the candidate's commit changes, repeat step 2 with its new dry run. If the
+   Rust release or a part of `hew-cabi` that packages use changed, publish new
+   package versions and repeat both steps.
+4. Once the release is public, repeat step 2 without `native_sdk_run`.
+
+For a tag whose branch lacks such a run, give the tag's own `Release` run and
+start each host as soon as its SDK is uploaded.
 
 ## Platform policy
 
@@ -519,7 +545,8 @@ If the candidate changes, record its new SHA and qualify that candidate again.
 This triggers three workflows. `.github/workflows/release.yml` runs the
 complete release DAG as a dry run (every archive, package, image, npm tarball
 and the docs site, publishing nothing), so tag-time packaging fails here
-rather than on the tag. It also links a consumer against each release library
+rather than on the tag. Its artifacts report the release's version, not a
+development version, so never hand them out as the release. It also links a consumer against each release library
 and tests each packaged SDK. `.github/workflows/ci.yml` runs its complete
 suite, which qualifies Linux x86-64. `.github/workflows/release-gate.yml`
 checks the release identity and `make release-checks`, then runs:
